@@ -1,4 +1,6 @@
 import {
+  ARCHITECTURAL_STYLE_PALETTES,
+  MODULE_LABELS,
   generateModularFloorPlan,
   type ArchitecturalStyle,
   type BuildingArchetype,
@@ -217,7 +219,17 @@ const RESTAURANTE = buildCategory('restaurante', 'restaurante', 'Restaurante', [
   { suffix: 'Lounge Bar 2 Pisos', plotWidth: 16, plotDepth: 24, stories: 2, style: 'livre', modules: ['terraco_lazer', 'area_gourmet'], desc: 'Salão térreo e cobertura panorâmica para fim de tarde.', typologyTag: 'Restaurante' },
 ]);
 
-export const DEFAULT_PROJECT_TEMPLATES: CatalogProjectTemplate[] = [
+const STYLE_PRIORITY: Record<ArchitecturalStyle, number> = {
+  europeu: 0,
+  livre: 1, // Urbano / Moderno
+  americano: 2,
+  mediterraneo: 3,
+  tropical: 4,
+  japones: 5,
+  chines: 6,
+};
+
+const RAW_PROJECT_TEMPLATES: CatalogProjectTemplate[] = [
   ...COMPACT_T0_T1,
   ...VIVENDA_T2,
   ...VIVENDA_T3,
@@ -225,9 +237,153 @@ export const DEFAULT_PROJECT_TEMPLATES: CatalogProjectTemplate[] = [
   ...ANEXO_RENDA,
   ...CASA_LOJA,
   ...ESCRITORIO,
-  ...IGREJA,
   ...RESTAURANTE,
+  ...IGREJA,
 ];
+
+function isAsianStyle(style: ArchitecturalStyle): boolean {
+  return style === 'japones' || style === 'chines';
+}
+
+export const DEFAULT_PROJECT_TEMPLATES: CatalogProjectTemplate[] = [...RAW_PROJECT_TEMPLATES].sort(
+  (a, b) => {
+    // 1. Push Japanese and Chinese models to the very end
+    const aAsian = isAsianStyle(a.architecturalStyle) ? 1 : 0;
+    const bAsian = isAsianStyle(b.architecturalStyle) ? 1 : 0;
+    if (aAsian !== bAsian) return aAsian - bAsian;
+
+    // 2. Keep Igreja models after regular residential/commercial models
+    const aChurch = a.category === 'igreja' ? 1 : 0;
+    const bChurch = b.category === 'igreja' ? 1 : 0;
+    if (aChurch !== bChurch) return aChurch - bChurch;
+
+    // 3. Prioritize European, Urban/Modern (livre), and American models at the top
+    const aStyle = STYLE_PRIORITY[a.architecturalStyle] ?? 99;
+    const bStyle = STYLE_PRIORITY[b.architecturalStyle] ?? 99;
+    if (aStyle !== bStyle) return aStyle - bStyle;
+
+    return 0;
+  },
+);
+
+export type TemplateFeatureFilter =
+  | 'all'
+  | 'piscina'
+  | 'garagem'
+  | 'area_gourmet'
+  | 'escritorio_casa'
+  | 'terraco_lazer'
+  | 'varanda'
+  | 'multi_piso'
+  | 'europeu'
+  | 'urbano'
+  | 'americano';
+
+export const TEMPLATE_FEATURE_FILTERS: Array<{ id: TemplateFeatureFilter; label: string }> = [
+  { id: 'all', label: 'Todos os extras' },
+  { id: 'piscina', label: 'Com Piscina' },
+  { id: 'garagem', label: 'Com Garagem' },
+  { id: 'area_gourmet', label: 'Área Gourmet' },
+  { id: 'varanda', label: 'Varanda' },
+  { id: 'terraco_lazer', label: 'Terraço' },
+  { id: 'escritorio_casa', label: 'Escritório' },
+  { id: 'multi_piso', label: '2+ Pisos' },
+  { id: 'europeu', label: 'Europeu' },
+  { id: 'urbano', label: 'Urbano / Moderno' },
+  { id: 'americano', label: 'Americano' },
+];
+
+function normalizeSearchText(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+export function matchesTemplateFeature(
+  tpl: CatalogProjectTemplate,
+  feature: TemplateFeatureFilter,
+): boolean {
+  if (feature === 'all') return true;
+  if (feature === 'multi_piso') return tpl.stories >= 2;
+  if (feature === 'europeu') return tpl.architecturalStyle === 'europeu';
+  if (feature === 'urbano') return tpl.architecturalStyle === 'livre';
+  if (feature === 'americano') return tpl.architecturalStyle === 'americano';
+  return tpl.modules.includes(feature);
+}
+
+export function filterProjectTemplates(
+  templates: CatalogProjectTemplate[],
+  options: {
+    category: TemplateCategoryId;
+    feature?: TemplateFeatureFilter;
+    query: string;
+  },
+): CatalogProjectTemplate[] {
+  const tokens = normalizeSearchText(options.query)
+    .split(/\s+/)
+    .filter(Boolean);
+  const feature = options.feature ?? 'all';
+
+  return templates.filter((tpl) => {
+    if (options.category !== 'all' && tpl.category !== options.category) return false;
+    if (!matchesTemplateFeature(tpl, feature)) return false;
+    if (tokens.length === 0) return true;
+
+    const stylePalette = ARCHITECTURAL_STYLE_PALETTES[tpl.architecturalStyle];
+    const moduleText = tpl.modules
+      .map((m) => `${m} ${MODULE_LABELS[m] ?? ''}`)
+      .join(' ');
+    const styleAliases =
+      tpl.architecturalStyle === 'livre'
+        ? 'urbano moderno contemporaneo minimalista'
+        : tpl.architecturalStyle === 'europeu'
+          ? 'europeu europeia classico urbano'
+          : tpl.architecturalStyle === 'americano'
+            ? 'americano americana familia ilha'
+            : tpl.architecturalStyle === 'mediterraneo'
+              ? 'mediterraneo mediterranea terracota patio'
+              : tpl.architecturalStyle === 'tropical'
+                ? 'tropical fresca ventilada sombra'
+                : tpl.architecturalStyle === 'japones'
+                  ? 'japones japonesa zen oriental'
+                  : 'chines chinesa oriental pagoda';
+    const storyAliases =
+      tpl.stories === 1
+        ? '1 piso terrea terreo single'
+        : tpl.stories === 2
+          ? '2 pisos 2 andares duplex sobrado dois pisos'
+          : `${tpl.stories} pisos ${tpl.stories} andares sobrado multi`;
+
+    const haystack = normalizeSearchText(
+      [
+        tpl.title,
+        tpl.shortDesc,
+        tpl.typologyTag,
+        tpl.category,
+        stylePalette.shortLabel,
+        styleAliases,
+        moduleText,
+        storyAliases,
+        `${tpl.plotWidth}x${tpl.plotDepth}`,
+        `${tpl.plotWidth}×${tpl.plotDepth}`,
+        `${tpl.plotWidth}m`,
+        `${tpl.plotDepth}m`,
+      ].join(' '),
+    );
+
+    return tokens.every((tok) => {
+      if (tok === 'carro' || tok === 'carros' || tok === 'estacionamento' || tok === 'vaga') {
+        return haystack.includes('garagem');
+      }
+      if (tok === 'pool' || tok === 'lazer') {
+        return haystack.includes('piscina') || haystack.includes('gourmet') || haystack.includes('lazer');
+      }
+      return haystack.includes(tok);
+    });
+  });
+}
 
 export function instantiateProjectTemplate(template: CatalogProjectTemplate): FloorPlanSpec {
   const spec = generateModularFloorPlan({

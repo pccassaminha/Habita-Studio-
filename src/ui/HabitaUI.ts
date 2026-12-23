@@ -27,12 +27,19 @@ import DOMPurify from 'dompurify';
 import {
   DEFAULT_PROJECT_TEMPLATES,
   TEMPLATE_CATEGORIES,
+  TEMPLATE_FEATURE_FILTERS,
+  filterProjectTemplates,
   instantiateProjectTemplate,
   type CatalogProjectTemplate,
   type TemplateCategoryId,
+  type TemplateFeatureFilter,
 } from '../logic/projectCatalog.ts';
 import { createAutoHideScrollTopButton } from './scrollTopButton.ts';
-import { renderBookmarkIconSvg } from './saveIcon.ts';
+import {
+  renderBookmarkIconSvg,
+  renderCube3DIconSvg,
+  renderDownloadIconSvg,
+} from './saveIcon.ts';
 import { exportTechnicalA3Pdf } from '../logic/pdfExporter.ts';
 import {
   DEFAULT_PAYMENT_SETTINGS,
@@ -53,7 +60,7 @@ import {
   subscribeAuth,
   type EmailAccountProfile,
 } from '../lib/firebase.ts';
-import type { HabitaXRScene, LightingPreset } from '../scene/HabitaXRScene.ts';
+import type { BackgroundPreset, HabitaXRScene, LightingPreset } from '../scene/HabitaXRScene.ts';
 import { LayeredSvgController } from './svgEditor.ts';
 import {
   addFurnitureToFirstRoom,
@@ -72,6 +79,7 @@ import {
   type AdminUserRow,
 } from './adminView.ts';
 import { openAuthModal } from './authModal.ts';
+import { openPlanPreviewLightbox } from './planLightbox.ts';
 import { pwaManager, type PwaSyncPayload } from '../lib/pwa.ts';
 
 type PortalArea = 'home' | 'complete_profile' | 'payments' | 'user' | 'admin';
@@ -136,6 +144,7 @@ export class HabitaUI {
   private projectsLoading = false;
   private renamingProjectId: number | null = null;
   private templateCategory: TemplateCategoryId = 'all';
+  private templateFeature: TemplateFeatureFilter = 'all';
   private templateSearch = '';
   private templateShowAll = false;
   private studioViewMode: 'vitrine' | 'editor' = 'vitrine';
@@ -143,7 +152,9 @@ export class HabitaUI {
   private previewingTemplateId: string | null = null;
   private templateThumbCache = new Map<string, string>();
   private savingTemplateIds = new Set<string>();
+  private downloadingTemplateIds = new Set<string>();
   private currentLighting: LightingPreset = 'manha';
+  private currentBackground: BackgroundPreset = 'padrao';
   private currentRoofCutaway = false;
   private currentAutoRotate = true;
 
@@ -189,6 +200,10 @@ export class HabitaUI {
   private mobileDrawerEl!: HTMLElement;
   private userSubNavEl!: HTMLElement;
   private bottomDockEl!: HTMLElement;
+  private walkHudEl!: HTMLElement;
+  private walkJoystickEl!: HTMLElement;
+  private walkJoystickKnobEl!: HTMLElement;
+  private walkJoystickPointerId: number | null = null;
   private floorplanModalEl!: HTMLElement;
   private elementSheetHostEl!: HTMLElement;
   private pdfModalHostEl!: HTMLElement;
@@ -199,6 +214,7 @@ export class HabitaUI {
   constructor(root: HTMLElement, scene: HabitaXRScene) {
     this.root = root;
     this.scene = scene;
+    this.currentBackground = scene.getBackgroundPreset();
     pwaManager.start((payload) => {
       void this.syncPwaStatusToServer(payload);
     });
@@ -269,6 +285,7 @@ export class HabitaUI {
     this.totalProjectsCount = 0;
     this.savedProjects = [];
     this.savingTemplateIds.clear();
+    this.downloadingTemplateIds.clear();
     this.projectsPanelOpen = false;
     this.renamingProjectId = null;
     this.homeView?.setSavedTemplateIds([]);
@@ -459,6 +476,39 @@ export class HabitaUI {
     this.bottomDockEl.className =
       'pointer-auto fixed bottom-3 left-1/2 z-30 w-[min(940px,95vw)] -translate-x-1/2 hidden';
     this.root.append(this.bottomDockEl);
+
+    // 7b. Minimal First-Person HUD (room/floor badge + exit button, shown only in Walk mode)
+    this.walkHudEl = document.createElement('div');
+    this.walkHudEl.className =
+      'pointer-auto fixed inset-x-3 top-[6.75rem] z-30 flex items-center justify-between gap-2 hidden';
+    this.root.append(this.walkHudEl);
+
+    // 7c. Translucent Virtual Thumb Joystick (left thumb moves, right finger looks around)
+    this.walkJoystickEl = document.createElement('div');
+    this.walkJoystickEl.setAttribute('role', 'application');
+    this.walkJoystickEl.setAttribute('aria-label', 'Joystick para andar dentro da casa');
+    this.walkJoystickEl.className =
+      'pointer-auto fixed left-4 bottom-44 sm:bottom-48 z-30 h-[104px] w-[104px] rounded-full border border-[#165B68]/45 bg-[#1D232A]/45 flex items-center justify-center shadow-lg select-none touch-none hidden';
+    this.walkJoystickEl.style.touchAction = 'none';
+    this.walkJoystickEl.innerHTML = `
+      <span class="pointer-events-none absolute top-2 text-[10px] font-bold text-white/75">▲</span>
+      <span class="pointer-events-none absolute bottom-2 text-[10px] font-bold text-white/75">▼</span>
+      <span class="pointer-events-none absolute left-2 text-[10px] font-bold text-white/75">◀</span>
+      <span class="pointer-events-none absolute right-2 text-[10px] font-bold text-white/75">▶</span>
+    `;
+    this.walkJoystickKnobEl = document.createElement('div');
+    this.walkJoystickKnobEl.className =
+      'pointer-events-none h-11 w-11 rounded-full border-2 border-white bg-[#165B68]/90 shadow-md transition-transform duration-75';
+    this.walkJoystickEl.append(this.walkJoystickKnobEl);
+    this.bindVirtualJoystick();
+    this.root.append(this.walkJoystickEl);
+
+    this.scene.setWalkRoomChangedListener(() => {
+      this.renderWalkHud();
+      if (this.scene.getCameraView() === 'walk') {
+        this.renderMaquetteDock();
+      }
+    });
 
     // 8. 2D Editable Layered SVG & Terrain/Multi-Story Configurator View
     this.floorplanModalEl = document.createElement('section');
@@ -966,12 +1016,103 @@ export class HabitaUI {
     const showMaquette = isUser && this.userSubTab === 'maquette';
     this.scene.setSceneVisible(showMaquette);
 
+    const showWalkOverlay = showMaquette && this.scene.getCameraView() === 'walk';
+    this.walkHudEl.classList.toggle('hidden', !showWalkOverlay);
+    this.walkJoystickEl.classList.toggle('hidden', !showWalkOverlay);
+    if (showWalkOverlay) {
+      this.renderWalkHud();
+    } else {
+      this.scene.setWalkInput(0, 0);
+      this.walkJoystickPointerId = null;
+      this.walkJoystickKnobEl.style.transform = 'translate(0px, 0px)';
+    }
+
     const showFloorplan = isUser && this.userSubTab === 'floorplan';
     this.bottomDockEl.classList.toggle('hidden', !showMaquette);
     this.floorplanModalEl.classList.toggle('hidden', !showFloorplan);
     this.floorplanScrollTop?.setEnabled(showFloorplan);
     this.driveView.element.classList.toggle('hidden', !(isUser && this.userSubTab === 'drive'));
     this.accountViewEl.classList.toggle('hidden', !(isUser && this.userSubTab === 'account'));
+  }
+
+  private bindVirtualJoystick() {
+    const maxRadius = 32;
+    const updateFromEvent = (e: PointerEvent) => {
+      const rect = this.walkJoystickEl.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const dx = e.clientX - cx;
+      const dy = e.clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      const clamped = Math.min(dist, maxRadius);
+      const angle = Math.atan2(dy, dx);
+      const ox = dist > 0 ? Math.cos(angle) * clamped : 0;
+      const oy = dist > 0 ? Math.sin(angle) * clamped : 0;
+      this.walkJoystickKnobEl.style.transform = `translate(${ox.toFixed(1)}px, ${oy.toFixed(1)}px)`;
+      this.scene.setWalkInput(ox / maxRadius, -oy / maxRadius);
+    };
+
+    const reset = () => {
+      this.walkJoystickPointerId = null;
+      this.walkJoystickKnobEl.style.transform = 'translate(0px, 0px)';
+      this.scene.setWalkInput(0, 0);
+    };
+
+    this.walkJoystickEl.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (this.walkJoystickPointerId !== null) return;
+      this.walkJoystickPointerId = e.pointerId;
+      try {
+        this.walkJoystickEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Fallback when capture is unavailable
+      }
+      updateFromEvent(e);
+    });
+
+    this.walkJoystickEl.addEventListener('pointermove', (e) => {
+      if (this.walkJoystickPointerId !== e.pointerId) return;
+      e.stopPropagation();
+      updateFromEvent(e);
+    });
+
+    this.walkJoystickEl.addEventListener('pointerup', (e) => {
+      if (this.walkJoystickPointerId !== e.pointerId) return;
+      e.stopPropagation();
+      reset();
+    });
+
+    this.walkJoystickEl.addEventListener('pointercancel', (e) => {
+      if (this.walkJoystickPointerId !== e.pointerId) return;
+      reset();
+    });
+  }
+
+  private renderWalkHud() {
+    if (!this.walkHudEl) return;
+    const roomId = this.scene.getActiveWalkRoomId();
+    const room = roomId ? this.currentFloorPlan.rooms.find((r) => r.id === roomId) : null;
+    const floorNum = this.scene.getActiveFloor() + 1;
+    const label = room ? `${room.name} · Piso ${floorNum}` : `Exterior / Lote · Piso ${floorNum}`;
+
+    this.walkHudEl.innerHTML = `
+      <div class="max-w-[68%] truncate rounded-lg border border-[#165B68]/35 bg-white/95 px-3 py-1.5 text-xs font-semibold text-[#1D232A] shadow-sm">
+        ${escapeHtml(label)}
+      </div>
+      <button
+        type="button"
+        data-exit-walk-btn
+        class="min-h-[36px] shrink-0 rounded-lg border border-[#1D232A] bg-white/95 px-3 py-1.5 text-xs font-semibold text-[#1D232A] shadow-sm hover:bg-[#EFECE3] normal-case whitespace-nowrap"
+      >
+        Sair / Ver por fora
+      </button>
+    `;
+    this.walkHudEl.querySelector('[data-exit-walk-btn]')?.addEventListener('click', () => {
+      this.scene.setCameraView('exterior');
+      this.currentRoofCutaway = false;
+      this.renderMaquetteDock();
+      this.updateViewVisibility();
+    });
   }
 
   private refreshCompleteProfileView() {
@@ -1266,6 +1407,19 @@ export class HabitaUI {
 
   private renderMaquetteDock() {
     const cost = estimateConstructionCost(this.currentFloorPlan);
+    const camView = this.scene.getCameraView();
+    const floorCount = this.scene.getFloorCount();
+    const activeFloor = this.scene.getActiveFloor();
+    const showFloorSelector = floorCount > 1;
+    const floorButtonsHtml = showFloorSelector
+      ? `<div class="mt-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5" aria-label="Selecionar piso visível">
+          <span class="shrink-0 text-[11px] font-semibold text-[#5B6671]">Piso:</span>
+          ${Array.from({ length: floorCount }, (_, idx) => {
+            const active = camView !== 'exterior' && activeFloor === idx;
+            return `<button type="button" data-select-floor="${idx}" class="min-h-[30px] shrink-0 rounded-md px-2.5 py-0.5 text-[11px] font-semibold normal-case whitespace-nowrap ${active ? 'bg-[#165B68] text-white' : 'border border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">Piso ${idx + 1}</button>`;
+          }).join('')}
+        </div>`
+      : '';
 
     this.bottomDockEl.innerHTML = `
       <div class="flex flex-col items-center">
@@ -1307,16 +1461,32 @@ export class HabitaUI {
 
           <div class="mt-2 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 border-t border-[#ECE7DC] pt-2">
             <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">
-              <button type="button" data-cam-view="exterior" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${this.scene.getCameraView() === 'exterior' ? 'border-[#165B68] bg-[#165B68] text-white' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">Por fora</button>
-              <button type="button" data-cam-view="interior" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${this.scene.getCameraView() === 'interior' ? 'border-[#C87D2B] bg-[#C87D2B] text-white' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">Por dentro</button>
-              <button type="button" data-cam-view="walk" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${this.scene.getCameraView() === 'walk' ? 'border-[#165B68] bg-[#1D232A] text-white' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">Andar Dentro</button>
-              <button type="button" data-cam-view="top" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${this.scene.getCameraView() === 'top' ? 'border-[#165B68] bg-[#EEF6F8] text-[#165B68]' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">De cima</button>
+              <button type="button" data-cam-view="exterior" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${camView === 'exterior' ? 'border-[#165B68] bg-[#165B68] text-white' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">Por fora</button>
+              <button type="button" data-cam-view="interior" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${camView === 'interior' ? 'border-[#C87D2B] bg-[#C87D2B] text-white' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">Por dentro</button>
+              <button type="button" data-cam-view="walk" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${camView === 'walk' ? 'border-[#165B68] bg-[#1D232A] text-white' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">Andar Dentro</button>
+              <button type="button" data-cam-view="top" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${camView === 'top' ? 'border-[#165B68] bg-[#EEF6F8] text-[#165B68]' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">De cima</button>
               <button type="button" data-zoom-out aria-label="Afastar muito" class="min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2 text-sm font-bold text-[#2A323B] hover:bg-[#EFECE3]">−</button>
               <button type="button" data-zoom-in aria-label="Aproximar muito" class="min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2 text-sm font-bold text-[#2A323B] hover:bg-[#EFECE3]">+</button>
               <span class="mx-0.5 hidden sm:inline h-5 w-px bg-[#E4DFD4]"></span>
               <button type="button" data-light="manha" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium normal-case ${this.currentLighting === 'manha' ? 'border-[#165B68] bg-[#EEF6F8] text-[#165B68]' : 'border-[#D4CFC4] bg-white text-[#4A5560]'}">Manhã</button>
               <button type="button" data-light="por_do_sol" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium normal-case ${this.currentLighting === 'por_do_sol' ? 'border-[#C87D2B] bg-[#FBF2E6] text-[#9A5A16]' : 'border-[#D4CFC4] bg-white text-[#4A5560]'}">Tarde</button>
               <button type="button" data-light="noite" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium normal-case ${this.currentLighting === 'noite' ? 'border-[#1D232A] bg-[#1D232A] text-white' : 'border-[#D4CFC4] bg-white text-[#4A5560]'}">Noite</button>
+              <span class="mx-0.5 hidden sm:inline h-5 w-px bg-[#E4DFD4]"></span>
+              <div class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-1.5 py-1" role="group" aria-label="Cor de fundo 3D">
+                <span class="px-1 text-[10px] font-semibold text-[#5B6671] whitespace-nowrap">Fundo:</span>
+                <button type="button" data-bg-preset="padrao" title="Fundo padrão do estúdio" class="inline-flex min-h-[26px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold normal-case whitespace-nowrap ${this.currentBackground === 'padrao' ? 'bg-[#165B68] text-white' : 'bg-white text-[#2A323B] hover:bg-[#EFECE3]'}">
+                  <span class="inline-block h-2.5 w-2.5 rounded-full border border-[#C6BEB0] bg-[#EDEAE2]"></span>
+                  Padrão
+                </button>
+                <button type="button" data-bg-preset="branco" title="Fundo branco" class="inline-flex min-h-[26px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold normal-case whitespace-nowrap ${this.currentBackground === 'branco' ? 'bg-[#165B68] text-white' : 'bg-white text-[#2A323B] hover:bg-[#EFECE3]'}">
+                  <span class="inline-block h-2.5 w-2.5 rounded-full border border-[#9AA4AE] bg-white"></span>
+                  Branco
+                </button>
+                <button type="button" data-bg-preset="preto" title="Fundo preto" class="inline-flex min-h-[26px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold normal-case whitespace-nowrap ${this.currentBackground === 'preto' ? 'bg-[#1D232A] text-white' : 'bg-white text-[#2A323B] hover:bg-[#EFECE3]'}">
+                  <span class="inline-block h-2.5 w-2.5 rounded-full border border-[#4B5563] bg-[#090B0E]"></span>
+                  Preto
+                </button>
+              </div>
               <button type="button" data-rotate class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1 text-xs font-medium text-[#4A5560] hover:bg-[#F5F2EB] normal-case">
                 ${this.currentAutoRotate ? 'Parar giro' : 'Girar'}
               </button>
@@ -1328,27 +1498,23 @@ export class HabitaUI {
               <button type="button" data-open-drive class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg bg-[#1D232A] px-3 py-1 text-xs font-semibold text-white hover:bg-[#2F3944] normal-case">Drive</button>
             </div>
           </div>
+          ${floorButtonsHtml}
           ${
-            this.scene.getCameraView() === 'walk'
-              ? `<div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#BFD9DF] bg-[#EEF6F8] px-3 py-2">
+            camView === 'walk'
+              ? `<div class="mt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-[#BFD9DF] bg-[#EEF6F8] px-3 py-2">
                   <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                     <span class="shrink-0 text-[11px] font-semibold text-[#165B68]">Ir para:</span>
                     ${this.currentFloorPlan.rooms
-                      .slice(0, 10)
+                      .slice(0, 12)
                       .map(
                         (r) =>
                           `<button type="button" data-focus-room="${escapeHtml(r.id)}" class="min-h-[30px] shrink-0 rounded-md px-2.5 py-0.5 text-[11px] font-semibold normal-case ${this.scene.getActiveWalkRoomId() === r.id ? 'bg-[#165B68] text-white' : 'border border-[#BFD9DF] bg-white text-[#1D232A] hover:bg-[#DCEEEF]'}">${escapeHtml(r.name)}</button>`,
                       )
                       .join('')}
                   </div>
-                  <div class="flex items-center gap-1 shrink-0" aria-label="Mover dentro da casa">
-                    <button type="button" data-walk-dir="left" aria-label="Mover para a esquerda" class="min-h-[32px] min-w-[32px] rounded-md border border-[#BFD9DF] bg-white text-xs font-bold text-[#1D232A] hover:bg-[#DCEEEF]">←</button>
-                    <button type="button" data-walk-dir="forward" aria-label="Avançar dentro da casa" class="min-h-[32px] min-w-[32px] rounded-md border border-[#BFD9DF] bg-white text-xs font-bold text-[#1D232A] hover:bg-[#DCEEEF]">↑</button>
-                    <button type="button" data-walk-dir="back" aria-label="Recuar dentro da casa" class="min-h-[32px] min-w-[32px] rounded-md border border-[#BFD9DF] bg-white text-xs font-bold text-[#1D232A] hover:bg-[#DCEEEF]">↓</button>
-                    <button type="button" data-walk-dir="right" aria-label="Mover para a direita" class="min-h-[32px] min-w-[32px] rounded-md border border-[#BFD9DF] bg-white text-xs font-bold text-[#1D232A] hover:bg-[#DCEEEF]">→</button>
-                  </div>
+                  <span class="shrink-0 text-[10px] sm:text-[11px] text-[#47535E]">Use o joystick ou <strong>WASD</strong> para andar · arraste para olhar 360°</span>
                 </div>`
-              : `<p class="mt-1.5 hidden sm:block text-[11px] text-[#64707C]">Arraste para girar, use − / + (ou roda do mouse) para afastar ou aproximar, ou clique em <strong>Andar Dentro</strong> para navegar nos cômodos.</p>`
+              : `<p class="mt-1.5 hidden sm:block text-[11px] text-[#64707C]">Arraste para girar · em <strong>Por dentro</strong> e <strong>De cima</strong> o telhado esconde e as paredes frontais baixam automaticamente.</p>`
           }
         </div>
       </div>
@@ -1392,6 +1558,19 @@ export class HabitaUI {
         this.currentRoofCutaway = mode !== 'exterior';
         this.currentAutoRotate = false;
         this.renderMaquetteDock();
+        this.updateViewVisibility();
+      });
+    });
+
+    this.bottomDockEl.querySelectorAll<HTMLButtonElement>('[data-select-floor]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number.parseInt(btn.dataset.selectFloor ?? '0', 10);
+        if (!Number.isNaN(idx)) {
+          this.scene.setActiveFloor(idx);
+          this.currentRoofCutaway = true;
+          this.renderMaquetteDock();
+          this.updateViewVisibility();
+        }
       });
     });
 
@@ -1401,6 +1580,7 @@ export class HabitaUI {
         if (roomId) {
           this.scene.focusRoom(roomId);
           this.renderMaquetteDock();
+          this.updateViewVisibility();
         }
       });
     });
@@ -1427,6 +1607,16 @@ export class HabitaUI {
       btn.addEventListener('click', () => {
         this.currentLighting = btn.dataset.light as LightingPreset;
         this.scene.setLightingPreset(this.currentLighting);
+        this.renderMaquetteDock();
+      });
+    });
+
+    this.bottomDockEl.querySelectorAll<HTMLButtonElement>('[data-bg-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextBg = btn.dataset.bgPreset as BackgroundPreset;
+        if (nextBg !== 'padrao' && nextBg !== 'branco' && nextBg !== 'preto') return;
+        this.currentBackground = nextBg;
+        this.scene.setBackgroundPreset(nextBg);
         this.renderMaquetteDock();
       });
     });
@@ -2017,6 +2207,49 @@ export class HabitaUI {
     this.pdfModalHostEl.append(backdrop);
   }
 
+  private async quickDownloadTemplatePdf(tpl: CatalogProjectTemplate) {
+    if (this.downloadingTemplateIds.has(tpl.id)) return;
+    this.downloadingTemplateIds.add(tpl.id);
+    if (this.studioViewMode === 'vitrine') this.renderFloorplanEditor();
+    try {
+      const spec = instantiateProjectTemplate(tpl);
+      const result = await exportTechnicalA3Pdf(spec, {
+        floorIndex: 0,
+        clientName: this.getSignedInDisplayName() || 'Cliente Habita Studio',
+        clientPhone: this.serverPhone || this.emailUser?.phone || '—',
+      });
+      this.showToast(`PDF A3 baixado: ${result.filename}`);
+    } catch {
+      this.showToast('Não foi possível gerar o PDF A3 agora. Tente novamente.');
+    } finally {
+      this.downloadingTemplateIds.delete(tpl.id);
+      if (this.studioViewMode === 'vitrine') this.renderFloorplanEditor();
+    }
+  }
+
+  private openTemplateIn3D(tpl: CatalogProjectTemplate) {
+    const nextSpec = instantiateProjectTemplate(tpl);
+    this.ideaHistory = [];
+    this.ideaHistoryIndex = -1;
+    this.variationCounter = 0;
+    this.showFurniture2D = false;
+    this.customExtrasText = '';
+    this.projectsPanelOpen = false;
+    this.configPanelOpen = false;
+    this.isNewProjectMode = false;
+    this.newProjectTypePicked = '';
+    this.previewingTemplateId = null;
+    this.chatMessages = [
+      {
+        role: 'assistant',
+        text: `Abri a maquete 3D de "${nextSpec.title}" (${nextSpec.plotWidth}×${nextSpec.plotDepth}m). Pode explorar por fora, andar dentro ou voltar ao editor 2D quando quiser!`,
+      },
+    ];
+    this.applyNewFloorPlan(nextSpec, { pushHistory: true });
+    this.setPortal('user', 'maquette');
+    this.showToast(`Maquete 3D de "${nextSpec.title}" aberta!`);
+  }
+
   private renderFloorplanEditor() {
     const spec = this.currentFloorPlan;
     const cost = estimateConstructionCost(spec);
@@ -2089,21 +2322,36 @@ export class HabitaUI {
       return clean;
     };
 
-    const tplQuery = this.templateSearch.trim().toLowerCase();
-    const filteredTemplates = DEFAULT_PROJECT_TEMPLATES.filter((tpl) => {
-      if (this.templateCategory !== 'all' && tpl.category !== this.templateCategory) {
-        return false;
-      }
-      if (!tplQuery) return true;
-      const styleShort = ARCHITECTURAL_STYLE_PALETTES[tpl.architecturalStyle].shortLabel.toLowerCase();
-      return (
-        tpl.title.toLowerCase().includes(tplQuery) ||
-        tpl.shortDesc.toLowerCase().includes(tplQuery) ||
-        tpl.typologyTag.toLowerCase().includes(tplQuery) ||
-        styleShort.includes(tplQuery) ||
-        `${tpl.plotWidth}x${tpl.plotDepth}`.includes(tplQuery)
-      );
+    const filteredTemplates = filterProjectTemplates(DEFAULT_PROJECT_TEMPLATES, {
+      category: this.templateCategory,
+      feature: this.templateFeature,
+      query: this.templateSearch,
     });
+    const hasActiveTemplateFilter =
+      this.templateCategory !== 'all' ||
+      this.templateFeature !== 'all' ||
+      this.templateSearch.trim().length > 0;
+
+    const featureChipsHtml = `
+      <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5" aria-label="Filtrar por característica ou estilo">
+        ${TEMPLATE_FEATURE_FILTERS.map(
+          (f) => `<button
+            type="button"
+            data-tpl-feature="${f.id}"
+            class="${
+              this.templateFeature === f.id
+                ? 'min-h-[30px] rounded-full bg-[#1D232A] px-3 py-0.5 text-[11px] font-semibold text-white whitespace-nowrap normal-case shrink-0'
+                : 'min-h-[30px] rounded-full border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-0.5 text-[11px] font-medium text-[#4E5A65] hover:bg-[#ECE8DF] whitespace-nowrap normal-case shrink-0'
+            }"
+          >${escapeHtml(f.label)}</button>`,
+        ).join('')}
+        ${
+          hasActiveTemplateFilter
+            ? `<button type="button" data-tpl-clear class="min-h-[30px] rounded-full border border-[#C87D2B] bg-[#FBF2E6] px-3 py-0.5 text-[11px] font-semibold text-[#9A5A16] hover:bg-[#F6E4CE] whitespace-nowrap normal-case shrink-0">Limpar filtros</button>`
+            : ''
+        }
+      </div>
+    `;
 
     const pageSize = 9;
     const totalPages = Math.max(1, Math.ceil(filteredTemplates.length / pageSize));
@@ -2122,9 +2370,9 @@ export class HabitaUI {
           type="search"
           data-tpl-search
           value="${escapeHtml(this.templateSearch)}"
-          placeholder="Buscar T0, T2, anexo, loja, varanda, garagem..."
+          placeholder="Pesquisar piscina, garagem, T3, europeia, americana, 2 pisos..."
           aria-label="Buscar projetos padrão"
-          class="min-h-[40px] w-full sm:w-80 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-1.5 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none"
+          class="min-h-[40px] w-full sm:w-96 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-1.5 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none"
         />
         <span class="text-[11px] text-[#606B76] tabular-nums shrink-0">
           Exibindo <strong class="text-[#1D232A]">${visibleTemplates.length}</strong> de ${filteredTemplates.length} modelos
@@ -2143,6 +2391,7 @@ export class HabitaUI {
           >${escapeHtml(cat.label)}</button>`,
         ).join('')}
       </div>
+      ${featureChipsHtml}
       ${
         visibleTemplates.length === 0
           ? `<p class="rounded-xl border border-dashed border-[#D4CFC4] bg-[#FAF8F3] p-4 text-xs text-[#55606B]">Nenhum modelo encontrado para esta busca.</p>`
@@ -2278,6 +2527,7 @@ export class HabitaUI {
         : null;
       const previewIsSaved = previewTpl ? this.isTemplateSaved(previewTpl) : false;
       const previewIsSaving = previewTpl ? this.savingTemplateIds.has(previewTpl.id) : false;
+      const previewIsDownloading = previewTpl ? this.downloadingTemplateIds.has(previewTpl.id) : false;
       const previewModalHtml = previewTpl
         ? `<div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 p-0 sm:p-4" data-tpl-preview-backdrop>
             <div class="w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-[#DED9CF] bg-white p-4 sm:p-5 space-y-3.5 sm:space-y-4 shadow-2xl">
@@ -2291,11 +2541,20 @@ export class HabitaUI {
                 </div>
                 <button type="button" data-close-tpl-preview class="min-h-[38px] shrink-0 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 text-xs font-semibold text-[#2E3740] normal-case">Fechar</button>
               </div>
-              <div class="overflow-hidden rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-2 sm:p-2.5 [&_svg]:max-h-[46vh] sm:[&_svg]:max-h-[50vh] [&_svg]:w-full [&_svg]:h-auto">
+              <button
+                type="button"
+                data-expand-tpl-preview="${previewTpl.id}"
+                aria-label="Pré-visualizar planta em tela cheia com zoom"
+                class="group relative block w-full overflow-hidden rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-2 sm:p-2.5 text-left cursor-zoom-in hover:border-[#165B68] transition-colors [&_svg]:max-h-[44vh] sm:[&_svg]:max-h-[50vh] [&_svg]:w-full [&_svg]:h-auto"
+              >
                 ${getTemplateThumbSvg(previewTpl)}
-              </div>
+                <span class="pointer-events-none absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-lg bg-[#1D232A]/85 px-2.5 py-1 text-[11px] font-semibold text-white shadow">
+                  <svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+                  Pré-visualizar Zoom
+                </span>
+              </button>
               <p class="text-xs leading-relaxed text-[#55606B]">${escapeHtml(previewTpl.shortDesc)}</p>
-              <div class="flex items-center gap-2 pb-[env(safe-area-inset-bottom,0px)]">
+              <div class="flex flex-wrap items-center gap-2 pb-[env(safe-area-inset-bottom,0px)]">
                 <button
                   type="button"
                   data-save-template="${previewTpl.id}"
@@ -2311,7 +2570,23 @@ export class HabitaUI {
                 >
                   ${renderBookmarkIconSvg(previewIsSaved)}
                 </button>
-                <button type="button" data-close-tpl-preview class="hidden sm:inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#2E3740] normal-case">Continuar vendo</button>
+                <button
+                  type="button"
+                  data-download-template="${previewTpl.id}"
+                  ${previewIsDownloading ? 'disabled' : ''}
+                  class="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#9A5A16] px-4 py-2 text-xs font-semibold text-white hover:bg-[#7D4912] disabled:opacity-60 normal-case whitespace-nowrap"
+                >
+                  ${renderDownloadIconSvg(previewIsDownloading)}
+                  <span>${previewIsDownloading ? 'Baixando...' : 'Baixar PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-view3d-template="${previewTpl.id}"
+                  class="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#1D232A] bg-white px-4 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap"
+                >
+                  ${renderCube3DIconSvg()}
+                  <span>Ver 3D</span>
+                </button>
                 <button type="button" data-open-template="${previewTpl.id}" class="min-h-[44px] flex-1 sm:flex-none rounded-lg bg-[#165B68] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap">Abrir no Estúdio</button>
               </div>
             </div>
@@ -2326,7 +2601,7 @@ export class HabitaUI {
                 Vitrine do Estúdio · ${DEFAULT_PROJECT_TEMPLATES.length} Modelos
               </p>
               <h1 class="font-display text-lg sm:text-xl md:text-2xl font-bold text-[#1D232A] leading-tight">Escolha um modelo pronto ou crie o seu</h1>
-              <p class="text-xs text-[#55606B]">Veja a planta, toque no ícone de salvar para guardar nos seus projetos ou abra para editar em 2D e 3D.</p>
+              <p class="text-xs text-[#55606B]">Veja a planta, baixe o PDF A3 direto, abra a maquete 3D ou guarde nos seus projetos com um toque.</p>
             </div>
             <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
               <button type="button" data-new-project-btn class="min-h-[42px] sm:min-h-[44px] rounded-lg bg-[#165B68] px-3 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap text-center">+ Novo Projeto</button>
@@ -2344,9 +2619,9 @@ export class HabitaUI {
                 type="search"
                 data-tpl-search
                 value="${escapeHtml(this.templateSearch)}"
-                placeholder="Buscar T0, T2, anexo, loja, varanda, piscina..."
+                placeholder="Pesquisar piscina, garagem, T3, europeia, americana, 2 pisos..."
                 aria-label="Buscar projetos na vitrine"
-                class="min-h-[42px] w-full sm:w-80 rounded-lg border border-[#D4CFC4] bg-white px-3.5 py-2 text-xs text-[#1D232A] focus:border-[#165B68] focus:outline-none"
+                class="min-h-[42px] w-full sm:w-96 rounded-lg border border-[#D4CFC4] bg-white px-3.5 py-2 text-xs text-[#1D232A] focus:border-[#165B68] focus:outline-none"
               />
               <span class="text-[11px] sm:text-xs text-[#606B76] tabular-nums shrink-0">
                 Página <strong class="text-[#1D232A]">${this.templatePage}</strong> de ${totalPages} · ${filteredTemplates.length} modelos
@@ -2365,6 +2640,7 @@ export class HabitaUI {
                 >${escapeHtml(cat.label)}</button>`,
               ).join('')}
             </div>
+            ${featureChipsHtml}
           </div>
 
           ${
@@ -2376,6 +2652,7 @@ export class HabitaUI {
                       const styleShort = ARCHITECTURAL_STYLE_PALETTES[tpl.architecturalStyle].shortLabel;
                       const isSaved = this.isTemplateSaved(tpl);
                       const isSaving = this.savingTemplateIds.has(tpl.id);
+                      const isDownloading = this.downloadingTemplateIds.has(tpl.id);
                       return `<div class="flex flex-col justify-between rounded-2xl border border-[#DED9CF] bg-white overflow-hidden">
                         <button
                           type="button"
@@ -2394,20 +2671,33 @@ export class HabitaUI {
                             </div>
                             <p class="text-xs leading-relaxed text-[#55606B]">${escapeHtml(tpl.shortDesc)}</p>
                           </div>
-                          <div class="flex items-center gap-2">
-                            <button
-                              type="button"
-                              data-preview-template="${tpl.id}"
-                              class="min-h-[40px] flex-1 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap"
-                            >
-                              Ver imagem
-                            </button>
+                          <div class="flex items-center gap-1.5">
                             <button
                               type="button"
                               data-open-template="${tpl.id}"
-                              class="min-h-[40px] flex-1 rounded-lg bg-[#165B68] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap"
+                              class="min-h-[40px] flex-1 rounded-lg bg-[#165B68] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap"
                             >
                               Abrir
+                            </button>
+                            <button
+                              type="button"
+                              data-view3d-template="${tpl.id}"
+                              aria-label="Ver maquete 3D de ${escapeHtml(tpl.title)}"
+                              title="Ver maquete 3D rápido"
+                              class="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1 rounded-lg border border-[#1D232A] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap"
+                            >
+                              ${renderCube3DIconSvg()}
+                              <span>3D</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-download-template="${tpl.id}"
+                              aria-label="Baixar PDF A3 de ${escapeHtml(tpl.title)}"
+                              title="Baixar PDF A3 rápido"
+                              ${isDownloading ? 'disabled' : ''}
+                              class="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-[#9A5A16]/40 bg-[#FFF8EE] text-[#9A5A16] hover:bg-[#F9EBD7] hover:border-[#9A5A16] transition-colors active:scale-95 disabled:opacity-50"
+                            >
+                              ${renderDownloadIconSvg(isDownloading)}
                             </button>
                             <button
                               type="button"
@@ -2519,6 +2809,22 @@ export class HabitaUI {
         });
       });
 
+      this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-tpl-feature]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.templateFeature = (btn.dataset.tplFeature as TemplateFeatureFilter) || 'all';
+          this.templatePage = 1;
+          this.renderFloorplanEditor();
+        });
+      });
+
+      this.floorplanModalEl.querySelector('[data-tpl-clear]')?.addEventListener('click', () => {
+        this.templateCategory = 'all';
+        this.templateFeature = 'all';
+        this.templateSearch = '';
+        this.templatePage = 1;
+        this.renderFloorplanEditor();
+      });
+
       this.floorplanModalEl.querySelectorAll<HTMLInputElement>('[data-tpl-search]').forEach((inp) => {
         inp.addEventListener('input', () => {
           this.templateSearch = inp.value;
@@ -2560,6 +2866,29 @@ export class HabitaUI {
         btn.addEventListener('click', () => {
           this.previewingTemplateId = null;
           this.renderFloorplanEditor();
+        });
+      });
+
+      this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-expand-tpl-preview]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tplId = btn.dataset.expandTplPreview ?? '';
+          const tpl = DEFAULT_PROJECT_TEMPLATES.find((t) => t.id === tplId);
+          if (!tpl) return;
+          const previewSpec = instantiateProjectTemplate(tpl);
+          openPlanPreviewLightbox({
+            title: tpl.title,
+            subtitle: `Terreno ${tpl.plotWidth}×${tpl.plotDepth}m · ${getStoryLabel(tpl.stories)}`,
+            svgMarkup: buildEditableLayeredSvg(previewSpec, 0, {
+              showFurniture: false,
+              interactive: false,
+            }),
+            showFurniture: false,
+            onToggleFurniture: (nextShow) =>
+              buildEditableLayeredSvg(previewSpec, 0, {
+                showFurniture: nextShow,
+                interactive: false,
+              }),
+          });
         });
       });
 
@@ -2605,6 +2934,24 @@ export class HabitaUI {
           const tpl = DEFAULT_PROJECT_TEMPLATES.find((t) => t.id === tplId);
           if (!tpl) return;
           void this.saveTemplateToMyProjects(tpl);
+        });
+      });
+
+      this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-download-template]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tplId = btn.dataset.downloadTemplate ?? '';
+          const tpl = DEFAULT_PROJECT_TEMPLATES.find((t) => t.id === tplId);
+          if (!tpl) return;
+          void this.quickDownloadTemplatePdf(tpl);
+        });
+      });
+
+      this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-view3d-template]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tplId = btn.dataset.view3dTemplate ?? '';
+          const tpl = DEFAULT_PROJECT_TEMPLATES.find((t) => t.id === tplId);
+          if (!tpl) return;
+          this.openTemplateIn3D(tpl);
         });
       });
 
@@ -2857,9 +3204,19 @@ export class HabitaUI {
             <div class="rounded-2xl border border-[#DED9CF] bg-white p-3.5 md:p-4 space-y-3">
               <!-- Mode switcher bar -->
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-1 rounded-lg bg-[#F4F1EA] p-1">
-                  <button type="button" data-mode-furn="on" class="min-h-[38px] rounded-md px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap ${this.showFurniture2D ? 'bg-white text-[#1D232A]' : 'text-[#55606B]'}">Com Móveis</button>
-                  <button type="button" data-mode-furn="off" class="min-h-[38px] rounded-md px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap ${!this.showFurniture2D ? 'bg-white text-[#1D232A]' : 'text-[#55606B]'}">Sem Móveis</button>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <div class="flex items-center gap-1 rounded-lg bg-[#F4F1EA] p-1">
+                    <button type="button" data-mode-furn="on" class="min-h-[38px] rounded-md px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap ${this.showFurniture2D ? 'bg-white text-[#1D232A]' : 'text-[#55606B]'}">Com Móveis</button>
+                    <button type="button" data-mode-furn="off" class="min-h-[38px] rounded-md px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap ${!this.showFurniture2D ? 'bg-white text-[#1D232A]' : 'text-[#55606B]'}">Sem Móveis</button>
+                  </div>
+                  <button
+                    type="button"
+                    data-preview-2d-lightbox
+                    class="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#165B68] bg-[#EEF6F8] px-3 py-1 text-xs font-semibold text-[#165B68] hover:bg-[#DCEEEF] normal-case whitespace-nowrap"
+                  >
+                    <svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+                    Pré-visualizar
+                  </button>
                 </div>
 
                 <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar" role="tablist" aria-label="Escolher andar">
@@ -2869,7 +3226,7 @@ export class HabitaUI {
 
               <!-- Quick add toolbar -->
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-[#EFEAE0] pt-2.5">
-                <span class="text-[11px] sm:text-xs text-[#4E5A65]">Toque em uma porta, janela ou móvel no desenho para editar.</span>
+                <span class="text-[11px] sm:text-xs text-[#4E5A65]">Toque na planta para ampliar com zoom · toque em uma porta, janela ou móvel para editar.</span>
                 <div class="grid grid-cols-3 sm:flex items-center gap-1.5">
                   <button type="button" data-add-door class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Porta</button>
                   <button type="button" data-add-window class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Janela</button>
@@ -2877,7 +3234,18 @@ export class HabitaUI {
                 </div>
               </div>
 
-              <div data-svg-stage class="w-full overflow-x-auto rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-1.5 sm:p-2"></div>
+              <div class="relative rounded-xl border border-[#EAE5DA] bg-[#FAF8F3]">
+                <div data-svg-stage class="w-full overflow-x-auto p-1.5 sm:p-2"></div>
+                <button
+                  type="button"
+                  data-preview-2d-lightbox
+                  aria-label="Abrir planta em tela cheia com zoom"
+                  class="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-lg bg-[#1D232A]/85 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow hover:bg-[#165B68] transition-colors normal-case"
+                >
+                  <svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+                  Ampliar
+                </button>
+              </div>
             </div>
 
             <!-- Conversational Project Chat ("Chat do Projeto") -->
@@ -3078,6 +3446,22 @@ export class HabitaUI {
         this.templateShowAll = false;
         this.renderFloorplanEditor();
       });
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-tpl-feature]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.templateFeature = (btn.dataset.tplFeature as TemplateFeatureFilter) || 'all';
+        this.templateShowAll = false;
+        this.renderFloorplanEditor();
+      });
+    });
+
+    this.floorplanModalEl.querySelector('[data-tpl-clear]')?.addEventListener('click', () => {
+      this.templateCategory = 'all';
+      this.templateFeature = 'all';
+      this.templateSearch = '';
+      this.templateShowAll = false;
+      this.renderFloorplanEditor();
     });
 
     this.floorplanModalEl.querySelector('[data-tpl-more]')?.addEventListener('click', () => {
@@ -3399,6 +3783,33 @@ export class HabitaUI {
       });
     });
 
+    const openCurrentPlanLightbox = () => {
+      const activeSpec = this.currentFloorPlan;
+      const floorIdx = this.activeFloorIndex;
+      openPlanPreviewLightbox({
+        title: activeSpec.title,
+        subtitle: `${activeSpec.plotWidth.toFixed(1)}×${activeSpec.plotDepth.toFixed(1)}m · ${getFloorName(floorIdx)} (${getStoryLabel(activeSpec.stories)})`,
+        svgMarkup: buildEditableLayeredSvg(activeSpec, floorIdx, {
+          showFurniture: this.showFurniture2D,
+          selectedId: null,
+          interactive: false,
+        }),
+        showFurniture: this.showFurniture2D,
+        onToggleFurniture: (nextShow) =>
+          buildEditableLayeredSvg(activeSpec, floorIdx, {
+            showFurniture: nextShow,
+            selectedId: null,
+            interactive: false,
+          }),
+      });
+    };
+
+    this.floorplanModalEl
+      .querySelectorAll<HTMLButtonElement>('[data-preview-2d-lightbox]')
+      .forEach((btn) => {
+        btn.addEventListener('click', openCurrentPlanLightbox);
+      });
+
     const svgStage = this.floorplanModalEl.querySelector('[data-svg-stage]') as HTMLElement;
     this.svgController = new LayeredSvgController(svgStage);
     this.svgController.setOnElementTap((kind, id) => {
@@ -3411,6 +3822,7 @@ export class HabitaUI {
       this.renderFloorplanEditor();
       this.renderElementSheet();
     });
+    this.svgController.setOnCanvasTap(openCurrentPlanLightbox);
     this.svgController.mountSvg(this.currentSvgMarkup);
 
     const refreshSvgControls = () => {

@@ -1595,7 +1595,49 @@ export function buildEditableLayeredSvg(
       const ry = topPad + room.z * scale;
       const rw = room.width * scale;
       const rh = room.depth * scale;
-      return `<rect data-room-floor="${escapeXml(room.id)}" x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" fill="${escapeXml(room.floorColor)}" stroke="#222A31" stroke-width="3.2" />`;
+      const baseRect = `<rect data-room-floor="${escapeXml(room.id)}" x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" fill="${escapeXml(room.floorColor)}" stroke="#222A31" stroke-width="3.2" />`;
+      if (room.kind !== 'garage') return baseRect;
+
+      const alongZ = rh >= rw * 0.78 || room.width >= 5.4;
+      const isTwoCar =
+        (alongZ && room.width >= 5.4 && room.depth >= 3.6) ||
+        (!alongZ && room.depth >= 5.4 && room.width >= 3.6);
+      const slots = isTwoCar ? 2 : 1;
+      const carsSvg: string[] = [];
+
+      for (let i = 0; i < slots; i++) {
+        const frac = slots === 2 ? (i === 0 ? -0.25 : 0.25) : 0;
+        if (alongZ) {
+          const slotW = rw / slots;
+          const cx = rx + rw / 2 + frac * rw;
+          const cy = ry + rh / 2;
+          const cw = Math.min(slotW * 0.62, rh * 0.42);
+          const ch = Math.min(rh * 0.74, cw * 2.15);
+          carsSvg.push(
+            `<rect x="${(cx - slotW * 0.42).toFixed(1)}" y="${(ry + 6).toFixed(1)}" width="${(slotW * 0.84).toFixed(1)}" height="${Math.max(10, rh - 12).toFixed(1)}" fill="none" stroke="#9AA4AE" stroke-width="1" stroke-dasharray="4 3" />`,
+            `<g transform="translate(${cx.toFixed(1)},${cy.toFixed(1)})" pointer-events="none" opacity="0.72">
+              <rect x="${(-cw / 2).toFixed(1)}" y="${(-ch / 2).toFixed(1)}" width="${cw.toFixed(1)}" height="${ch.toFixed(1)}" rx="${(cw * 0.28).toFixed(1)}" fill="#CFD6DC" stroke="#475569" stroke-width="1.2" />
+              <rect x="${(-cw * 0.38).toFixed(1)}" y="${(-ch * 0.24).toFixed(1)}" width="${(cw * 0.76).toFixed(1)}" height="${(ch * 0.44).toFixed(1)}" rx="3" fill="#E8EEF2" stroke="#64748B" stroke-width="0.9" />
+              <line x1="${(-cw * 0.38).toFixed(1)}" y1="${(ch * 0.14).toFixed(1)}" x2="${(cw * 0.38).toFixed(1)}" y2="${(ch * 0.14).toFixed(1)}" stroke="#64748B" stroke-width="0.8" />
+            </g>`,
+          );
+        } else {
+          const slotH = rh / slots;
+          const cx = rx + rw / 2;
+          const cy = ry + rh / 2 + frac * rh;
+          const ch = Math.min(slotH * 0.62, rw * 0.42);
+          const cw = Math.min(rw * 0.74, ch * 2.15);
+          carsSvg.push(
+            `<rect x="${(rx + 6).toFixed(1)}" y="${(cy - slotH * 0.42).toFixed(1)}" width="${Math.max(10, rw - 12).toFixed(1)}" height="${(slotH * 0.84).toFixed(1)}" fill="none" stroke="#9AA4AE" stroke-width="1" stroke-dasharray="4 3" />`,
+            `<g transform="translate(${cx.toFixed(1)},${cy.toFixed(1)})" pointer-events="none" opacity="0.72">
+              <rect x="${(-cw / 2).toFixed(1)}" y="${(-ch / 2).toFixed(1)}" width="${cw.toFixed(1)}" height="${ch.toFixed(1)}" rx="${(ch * 0.28).toFixed(1)}" fill="#CFD6DC" stroke="#475569" stroke-width="1.2" />
+              <rect x="${(-cw * 0.24).toFixed(1)}" y="${(-ch * 0.38).toFixed(1)}" width="${(cw * 0.44).toFixed(1)}" height="${(ch * 0.76).toFixed(1)}" rx="3" fill="#E8EEF2" stroke="#64748B" stroke-width="0.9" />
+            </g>`,
+          );
+        }
+      }
+
+      return `${baseRect}\n    ${carsSvg.join('\n    ')}`;
     })
     .join('\n    ');
 

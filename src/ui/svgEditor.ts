@@ -18,6 +18,7 @@ export class LayeredSvgController {
   private container: HTMLElement;
   private svgEl: SVGSVGElement | null = null;
   private onElementTap: ((kind: TapTargetKind, id: string) => void) | null = null;
+  private onCanvasTap: (() => void) | null = null;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -25,6 +26,10 @@ export class LayeredSvgController {
 
   public setOnElementTap(cb: ((kind: TapTargetKind, id: string) => void) | null): void {
     this.onElementTap = cb;
+  }
+
+  public setOnCanvasTap(cb: (() => void) | null): void {
+    this.onCanvasTap = cb;
   }
 
   public mountSvg(rawSvg: string): void {
@@ -52,22 +57,30 @@ export class LayeredSvgController {
       this.svgEl.style.maxHeight = '560px';
       this.svgEl.style.display = 'block';
       this.svgEl.style.touchAction = 'manipulation';
+      if (this.onCanvasTap) {
+        this.svgEl.style.cursor = 'zoom-in';
+      }
 
       this.svgEl.addEventListener('click', (ev) => {
-        if (!this.onElementTap) return;
         const target = ev.target as Element | null;
         if (!target) return;
         const hit = target.closest('[data-opening-id], [data-furniture-id]');
-        if (!hit) return;
-        const openingId = hit.getAttribute('data-opening-id');
-        const furnId = hit.getAttribute('data-furniture-id');
-        const kindAttr = hit.getAttribute('data-element-kind');
-        if (openingId && (kindAttr === 'door' || kindAttr === 'window')) {
-          ev.stopPropagation();
-          this.onElementTap(kindAttr, openingId);
-        } else if (furnId) {
-          ev.stopPropagation();
-          this.onElementTap('furniture', furnId);
+        if (hit && this.onElementTap) {
+          const openingId = hit.getAttribute('data-opening-id');
+          const furnId = hit.getAttribute('data-furniture-id');
+          const kindAttr = hit.getAttribute('data-element-kind');
+          if (openingId && (kindAttr === 'door' || kindAttr === 'window')) {
+            ev.stopPropagation();
+            this.onElementTap(kindAttr, openingId);
+            return;
+          } else if (furnId) {
+            ev.stopPropagation();
+            this.onElementTap('furniture', furnId);
+            return;
+          }
+        }
+        if (this.onCanvasTap) {
+          this.onCanvasTap();
         }
       });
     }

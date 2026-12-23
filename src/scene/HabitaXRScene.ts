@@ -11,7 +11,20 @@ import {
 import { buildArchitecturalMaquette, type MaquetteHandles } from './maquetteBuilder.ts';
 
 export type LightingPreset = 'manha' | 'por_do_sol' | 'noite';
+export type BackgroundPreset = 'padrao' | 'branco' | 'preto';
 export type MaquetteViewMode = 'exterior' | 'interior' | 'top' | 'walk';
+
+const BG_STORAGE_KEY = 'habita_bg_preset';
+
+function readStoredBackgroundPreset(): BackgroundPreset {
+  try {
+    const v = window.localStorage.getItem(BG_STORAGE_KEY);
+    if (v === 'branco' || v === 'preto' || v === 'padrao') return v;
+  } catch {
+    // Ignore storage unavailability
+  }
+  return 'padrao';
+}
 
 export class HabitaXRScene extends xb.Script {
   private stageGroup = new THREE.Group();
@@ -27,12 +40,15 @@ export class HabitaXRScene extends xb.Script {
   private spatialStatusText!: xb.UIText;
 
   private lightingPreset: LightingPreset = 'manha';
+  private backgroundPreset: BackgroundPreset = readStoredBackgroundPreset();
   private currentFloorPlan: FloorPlanSpec = FLOORPLAN_PRESETS.casa_terrea;
 
   private autoRotate = true;
   private roofCutaway = false;
-  private roofLiftCurrent = 0;
   private viewMode: MaquetteViewMode = 'exterior';
+  private activeFloorIndex = 0;
+
+  // Orbital view state (exterior / interior / top)
   private targetYaw = -0.58;
   private currentYaw = -0.58;
   private targetPitch = 0.24;
@@ -43,20 +59,37 @@ export class HabitaXRScene extends xb.Script {
   private targetPanZ = 0;
   private currentPanX = 0;
   private currentPanZ = 0;
+
+  // First-person walkthrough state (walk)
   private walkRoomId: string | null = null;
+  private targetWalkX = 0;
+  private currentWalkX = 0;
+  private targetWalkZ = 0;
+  private currentWalkZ = 0;
+  private targetWalkYaw = 0;
+  private currentWalkYaw = 0;
+  private targetWalkPitch = 0.04;
+  private currentWalkPitch = 0.04;
+  private joystickX = 0;
+  private joystickY = 0;
+  private pressedKeys = new Set<string>();
+  private onWalkRoomChanged?: (roomId: string | null) => void;
+
   private elapsed = 0;
   private isSoftwareGl = false;
   private sceneVisible = false;
 
   private isPointerDragging = false;
+  private activePointerId: number | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
 
   private boundPointerDown!: (e: PointerEvent) => void;
   private boundPointerMove!: (e: PointerEvent) => void;
-  private boundPointerUp!: () => void;
+  private boundPointerUp!: (e: PointerEvent) => void;
   private boundWheel!: (e: WheelEvent) => void;
   private boundKeyDown!: (e: KeyboardEvent) => void;
+  private boundKeyUp!: (e: KeyboardEvent) => void;
 
   init() {
     const renderer = xb.core.renderer;
@@ -196,6 +229,8 @@ export class HabitaXRScene extends xb.Script {
 
     this.boundPointerDown = (e: PointerEvent) => {
       if (e.target !== canvas) return;
+      if (this.activePointerId !== null) return;
+      this.activePointerId = e.pointerId;
       this.isPointerDragging = true;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
@@ -203,10 +238,23 @@ export class HabitaXRScene extends xb.Script {
     };
     this.boundPointerMove = (e: PointerEvent) => {
       if (!this.isPointerDragging) return;
+      if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
+
+      if (this.viewMode === 'walk') {
+        // Street-view style drag to look 360° horizontally and tilt slightly up/down
+        this.targetWalkYaw += dx * 0.0065;
+        this.targetWalkPitch = THREE.MathUtils.clamp(
+          this.targetWalkPitch - dy * 0.0045,
+          -0.42,
+          0.48,
+        );
+        return;
+      }
+
       this.targetYaw += dx * 0.008;
       const bounds = this.getViewBounds();
       this.targetPitch = THREE.MathUtils.clamp(
@@ -215,11 +263,18 @@ export class HabitaXRScene extends xb.Script {
         bounds.maxPitch,
       );
     };
-    this.boundPointerUp = () => {
+    this.boundPointerUp = (e: PointerEvent) => {
+      if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
+      this.activePointerId = null;
       this.isPointerDragging = false;
     };
     this.boundWheel = (e: WheelEvent) => {
       if (e.target !== canvas) return;
+      if (this.viewMode === 'walk') {
+        // Mouse wheel steps forward/backward in first-person
+        this.walkStep(0, e.deltaY < 0 ? 1 : -1);
+        return;
+      }
       const bounds = this.getViewBounds();
       this.targetScale = THREE.MathUtils.clamp(
         this.targetScale - e.deltaY * 0.0012,
@@ -230,21 +285,10 @@ export class HabitaXRScene extends xb.Script {
     this.boundKeyDown = (e: KeyboardEvent) => {
       const activeTag = document.activeElement?.tagName;
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+      const k = e.key.toLowerCase();
       if (this.viewMode === 'walk') {
-        if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') {
-          this.walkStep(0, 1);
-          return;
-        }
-        if (e.key === 's' || e.key === 'S' || e.key === 'ArrowDown') {
-          this.walkStep(0, -1);
-          return;
-        }
-        if (e.key === 'a' || e.key === 'A') {
-          this.walkStep(-1, 0);
-          return;
-        }
-        if (e.key === 'd' || e.key === 'D') {
-          this.walkStep(1, 0);
+        if (k === 'w' || k === 'a' || k === 's' || k === 'd' || e.key.startsWith('Arrow')) {
+          this.pressedKeys.add(k === 'arrowup' ? 'w' : k === 'arrowdown' ? 's' : k === 'arrowleft' ? 'a' : k === 'arrowright' ? 'd' : k);
           return;
         }
       }
@@ -262,18 +306,68 @@ export class HabitaXRScene extends xb.Script {
         this.zoomBy(-0.28);
       }
     };
+    this.boundKeyUp = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      const mapped = k === 'arrowup' ? 'w' : k === 'arrowdown' ? 's' : k === 'arrowleft' ? 'a' : k === 'arrowright' ? 'd' : k;
+      this.pressedKeys.delete(mapped);
+    };
 
     window.addEventListener('pointerdown', this.boundPointerDown);
     window.addEventListener('pointermove', this.boundPointerMove);
     window.addEventListener('pointerup', this.boundPointerUp);
+    window.addEventListener('pointercancel', this.boundPointerUp);
     window.addEventListener('wheel', this.boundWheel, { passive: true });
     window.addEventListener('keydown', this.boundKeyDown);
+    window.addEventListener('keyup', this.boundKeyUp);
+  }
+
+  public setWalkRoomChangedListener(cb: (roomId: string | null) => void) {
+    this.onWalkRoomChanged = cb;
+  }
+
+  public setWalkInput(moveX: number, moveY: number) {
+    this.joystickX = THREE.MathUtils.clamp(moveX, -1, 1);
+    this.joystickY = THREE.MathUtils.clamp(moveY, -1, 1);
+  }
+
+  public getActiveFloor(): number {
+    return this.activeFloorIndex;
+  }
+
+  public getFloorCount(): number {
+    return Math.max(1, this.currentFloorPlan.stories || 1);
+  }
+
+  public setActiveFloor(floorIndex: number) {
+    const maxIdx = Math.max(0, (this.currentFloorPlan.stories || 1) - 1);
+    this.activeFloorIndex = THREE.MathUtils.clamp(Math.round(floorIndex), 0, maxIdx);
+    if (this.viewMode === 'exterior') {
+      // Switching floor from exterior opens interior cutaway cleanly on that floor
+      this.setCameraView('interior');
+    }
+    this.updateSpatialLabel();
   }
 
   public setLightingPreset(preset: LightingPreset) {
     this.lightingPreset = preset;
     this.applyLighting();
     this.updateSpatialLabel();
+  }
+
+  public getBackgroundPreset(): BackgroundPreset {
+    return this.backgroundPreset;
+  }
+
+  public setBackgroundPreset(preset: BackgroundPreset) {
+    this.backgroundPreset = preset;
+    try {
+      window.localStorage.setItem(BG_STORAGE_KEY, preset);
+    } catch {
+      // Ignore storage unavailability
+    }
+    if (this.hemiLight && xb.core?.scene) {
+      this.applyLighting();
+    }
   }
 
   public toggleAutoRotate(): boolean {
@@ -288,8 +382,13 @@ export class HabitaXRScene extends xb.Script {
   }
 
   public setCameraView(mode: MaquetteViewMode) {
+    const prevMode = this.viewMode;
     this.viewMode = mode;
     this.autoRotate = false;
+    this.joystickX = 0;
+    this.joystickY = 0;
+    this.pressedKeys.clear();
+
     if (mode === 'exterior') {
       this.roofCutaway = false;
       this.targetPitch = 0.24;
@@ -297,33 +396,42 @@ export class HabitaXRScene extends xb.Script {
       this.targetPanX = 0;
       this.targetPanZ = 0;
       this.walkRoomId = null;
+      this.onWalkRoomChanged?.(null);
     } else if (mode === 'interior') {
       this.roofCutaway = true;
       this.targetPitch = 0.56;
       this.targetScale = 1.2;
       this.targetPanX = 0;
       this.targetPanZ = 0;
+      if (prevMode === 'exterior') {
+        this.activeFloorIndex = 0;
+      }
     } else if (mode === 'walk') {
       this.roofCutaway = true;
-      this.targetPitch = 0.16;
-      this.targetScale = 2.65;
+      this.activeFloorIndex = Math.min(this.activeFloorIndex, Math.max(0, (this.currentFloorPlan.stories || 1) - 1));
       const firstRoom =
         this.currentFloorPlan.rooms.find((r) => r.kind === 'living') ??
         this.currentFloorPlan.rooms[0];
       if (firstRoom) {
         this.focusRoom(firstRoom.id);
       } else {
-        this.targetPanX = 0;
-        this.targetPanZ = 0;
+        this.targetWalkX = 0;
+        this.targetWalkZ = 0;
+        this.targetWalkYaw = 0;
+        this.targetWalkPitch = 0.04;
       }
     } else {
-      // Top-down straight over the roof / rooms
+      // Top-down straight down into the open floor (roof completely hidden!)
       this.roofCutaway = true;
-      this.targetPitch = 1.24;
-      this.targetScale = 1.12;
+      this.targetPitch = 1.28;
+      this.targetScale = 1.15;
       this.targetPanX = 0;
       this.targetPanZ = 0;
+      if (prevMode === 'exterior') {
+        this.activeFloorIndex = 0;
+      }
     }
+    this.updateSpatialLabel();
   }
 
   public focusRoom(roomId: string) {
@@ -333,15 +441,25 @@ export class HabitaXRScene extends xb.Script {
     this.viewMode = 'walk';
     this.roofCutaway = true;
     this.autoRotate = false;
-    const scale = 1.12 / Math.max(this.currentFloorPlan.plotWidth, this.currentFloorPlan.plotDepth);
+    this.activeFloorIndex = 0;
+
+    const scale = this.maquetteHandles?.scale ?? 1.12 / Math.max(this.currentFloorPlan.plotWidth, this.currentFloorPlan.plotDepth);
     const lx = (room.x + room.width / 2 - this.currentFloorPlan.plotWidth / 2) * scale;
     const lz = (room.z + room.depth / 2 - this.currentFloorPlan.plotDepth / 2) * scale;
-    this.targetPanX = -lx;
-    this.targetPanZ = -lz;
-    this.targetPitch = 0.16;
-    if (this.targetScale < 2.1) {
-      this.targetScale = 2.65;
+    this.targetWalkX = lx;
+    this.targetWalkZ = lz;
+
+    // Face slightly toward the center of the house so the user always sees walls & furniture first
+    const toCenterX = -lx;
+    const toCenterZ = -lz;
+    if (Math.hypot(toCenterX, toCenterZ) > 0.04) {
+      // Local forward is (sin(yaw), -cos(yaw))
+      this.targetWalkYaw = Math.atan2(toCenterX, -toCenterZ);
+    } else {
+      this.targetWalkYaw = 0;
     }
+    this.targetWalkPitch = 0.06;
+    this.onWalkRoomChanged?.(room.id);
   }
 
   public getActiveWalkRoomId(): string | null {
@@ -355,33 +473,54 @@ export class HabitaXRScene extends xb.Script {
     maxScale: number;
   } {
     if (this.viewMode === 'walk') {
-      return { minPitch: 0.08, maxPitch: 0.42, minScale: 1.85, maxScale: 3.8 };
+      return { minPitch: -0.42, maxPitch: 0.48, minScale: 3.5, maxScale: 8.5 };
     }
     if (this.viewMode === 'top') {
-      return { minPitch: 0.98, maxPitch: 1.28, minScale: 0.65, maxScale: 2.8 };
+      return { minPitch: 0.92, maxPitch: 1.44, minScale: 0.65, maxScale: 2.8 };
     }
     if (this.viewMode === 'interior') {
-      return { minPitch: 0.34, maxPitch: 1.22, minScale: 0.65, maxScale: 3.0 };
+      return { minPitch: 0.28, maxPitch: 1.28, minScale: 0.65, maxScale: 3.0 };
     }
-    return { minPitch: 0.14, maxPitch: 1.0, minScale: 0.58, maxScale: 2.8 };
+    return { minPitch: 0.14, maxPitch: 1.05, minScale: 0.58, maxScale: 2.8 };
+  }
+
+  private applyWalkMovement(rightDelta: number, forwardDelta: number, stepMeters: number) {
+    const scale = this.maquetteHandles?.scale ?? 1.12 / Math.max(this.currentFloorPlan.plotWidth, this.currentFloorPlan.plotDepth);
+    const step = stepMeters * scale;
+    const cos = Math.cos(this.targetWalkYaw);
+    const sin = Math.sin(this.targetWalkYaw);
+    // stageGroup.rotation.y = yaw (with XYZ order):
+    // local forward = (sin(yaw), -cos(yaw)), local right = (cos(yaw), sin(yaw))
+    const dx = (forwardDelta * sin + rightDelta * cos) * step;
+    const dz = (-forwardDelta * cos + rightDelta * sin) * step;
+
+    const halfW = (this.currentFloorPlan.plotWidth * scale) * 0.46;
+    const halfD = (this.currentFloorPlan.plotDepth * scale) * 0.46;
+    this.targetWalkX = THREE.MathUtils.clamp(this.targetWalkX + dx, -halfW, halfW);
+    this.targetWalkZ = THREE.MathUtils.clamp(this.targetWalkZ + dz, -halfD, halfD);
+
+    // Detect which room the viewer is currently standing inside
+    const worldM_X = this.targetWalkX / scale + this.currentFloorPlan.plotWidth / 2;
+    const worldM_Z = this.targetWalkZ / scale + this.currentFloorPlan.plotDepth / 2;
+    const found = this.currentFloorPlan.rooms.find(
+      (r) =>
+        worldM_X >= r.x &&
+        worldM_X <= r.x + r.width &&
+        worldM_Z >= r.z &&
+        worldM_Z <= r.z + r.depth,
+    );
+    const nextRoomId = found?.id ?? null;
+    if (nextRoomId !== this.walkRoomId) {
+      this.walkRoomId = nextRoomId;
+      this.onWalkRoomChanged?.(nextRoomId);
+    }
   }
 
   public walkStep(rightDelta: number, forwardDelta: number) {
     if (this.viewMode !== 'walk') {
       this.setCameraView('walk');
     }
-    const step = 0.1;
-    const cos = Math.cos(this.targetYaw);
-    const sin = Math.sin(this.targetYaw);
-    // Move model relative to viewer's current facing yaw
-    const dx = (-rightDelta * cos + forwardDelta * sin) * step;
-    const dz = (rightDelta * sin + forwardDelta * cos) * step;
-    const modelScale = 1.12 / Math.max(this.currentFloorPlan.plotWidth, this.currentFloorPlan.plotDepth);
-    const maxPanX = Math.max(0.18, (this.currentFloorPlan.plotWidth * modelScale) * 0.42);
-    const maxPanZ = Math.max(0.18, (this.currentFloorPlan.plotDepth * modelScale) * 0.42);
-    this.targetPanX = THREE.MathUtils.clamp(this.targetPanX + dx, -maxPanX, maxPanX);
-    this.targetPanZ = THREE.MathUtils.clamp(this.targetPanZ + dz, -maxPanZ, maxPanZ);
-    this.walkRoomId = null;
+    this.applyWalkMovement(rightDelta, forwardDelta, 0.85);
   }
 
   public getCameraView(): MaquetteViewMode {
@@ -389,6 +528,10 @@ export class HabitaXRScene extends xb.Script {
   }
 
   public zoomBy(delta: number) {
+    if (this.viewMode === 'walk') {
+      this.walkStep(0, delta > 0 ? 1 : -1);
+      return;
+    }
     const bounds = this.getViewBounds();
     this.targetScale = THREE.MathUtils.clamp(
       this.targetScale + delta,
@@ -404,7 +547,16 @@ export class HabitaXRScene extends xb.Script {
 
   public updateFloorPlan(spec: FloorPlanSpec) {
     this.currentFloorPlan = spec;
+    const maxFloor = Math.max(0, (spec.stories || 1) - 1);
+    if (this.activeFloorIndex > maxFloor) {
+      this.activeFloorIndex = 0;
+    }
     this.rebuildMaquette(spec);
+    if (this.viewMode === 'walk') {
+      const firstRoom =
+        spec.rooms.find((r) => r.kind === 'living') ?? spec.rooms[0];
+      if (firstRoom) this.focusRoom(firstRoom.id);
+    }
     this.updateSpatialLabel();
   }
 
@@ -431,33 +583,66 @@ export class HabitaXRScene extends xb.Script {
 
   private applyLighting() {
     const scene = xb.core.scene;
+    let defaultBgHex = 0xedeae2;
+    let defaultFogDensity = 0.045;
+
     if (this.lightingPreset === 'por_do_sol') {
-      scene.background = new THREE.Color(0xe6d6c5);
-      scene.fog = new THREE.FogExp2(0xe6d6c5, 0.055);
+      defaultBgHex = 0xe6d6c5;
+      defaultFogDensity = 0.055;
       this.hemiLight.color.setHex(0xffe7cf);
       this.hemiLight.groundColor.setHex(0x6e625a);
       this.hemiLight.intensity = 1.25;
       this.keyLight.color.setHex(0xffb46e);
       this.keyLight.intensity = 2.45;
       this.keyLight.position.set(3.2, 2.0, 2.4);
+      this.rimLight.intensity = 0.85;
     } else if (this.lightingPreset === 'noite') {
-      scene.background = new THREE.Color(0x1a2129);
-      scene.fog = new THREE.FogExp2(0x1a2129, 0.075);
+      defaultBgHex = 0x1a2129;
+      defaultFogDensity = 0.075;
       this.hemiLight.color.setHex(0x7d9bb8);
       this.hemiLight.groundColor.setHex(0x1d232b);
       this.hemiLight.intensity = 0.85;
       this.keyLight.color.setHex(0xffe1b8);
       this.keyLight.intensity = 1.65;
       this.keyLight.position.set(-2.0, 3.2, 2.6);
+      this.rimLight.intensity = 0.95;
     } else {
-      scene.background = new THREE.Color(0xedeae2);
-      scene.fog = new THREE.FogExp2(0xedeae2, 0.045);
+      defaultBgHex = 0xedeae2;
+      defaultFogDensity = 0.045;
       this.hemiLight.color.setHex(0xf3f7fa);
       this.hemiLight.groundColor.setHex(0x8e8679);
       this.hemiLight.intensity = 1.38;
       this.keyLight.color.setHex(0xfff4e3);
       this.keyLight.intensity = 2.3;
       this.keyLight.position.set(2.4, 3.8, 2.2);
+      this.rimLight.intensity = 0.85;
+    }
+
+    if (this.backgroundPreset === 'branco') {
+      scene.background = new THREE.Color(0xffffff);
+      scene.fog = null;
+      if (this.lightingPreset === 'noite') {
+        this.hemiLight.intensity = 1.1;
+      }
+      this.rimLight.intensity = 0.72;
+      if (xb.core.renderer?.domElement) {
+        xb.core.renderer.domElement.style.backgroundColor = '#ffffff';
+      }
+    } else if (this.backgroundPreset === 'preto') {
+      scene.background = new THREE.Color(0x090b0e);
+      scene.fog = null;
+      // Gently boost rim & hemi so roof edges, walls, and dark cars separate sharply against pure black
+      this.rimLight.intensity = Math.max(this.rimLight.intensity, 1.25);
+      this.hemiLight.intensity = Math.max(this.hemiLight.intensity, 1.15);
+      if (xb.core.renderer?.domElement) {
+        xb.core.renderer.domElement.style.backgroundColor = '#090b0e';
+      }
+    } else {
+      scene.background = new THREE.Color(defaultBgHex);
+      scene.fog = new THREE.FogExp2(defaultBgHex, defaultFogDensity);
+      if (xb.core.renderer?.domElement) {
+        xb.core.renderer.domElement.style.backgroundColor = `#${defaultBgHex.toString(16).padStart(6, '0')}`;
+      }
     }
   }
 
@@ -477,35 +662,119 @@ export class HabitaXRScene extends xb.Script {
     const dt = Math.min(0.05, xb.getDeltaTime() || 0.016);
     this.elapsed += dt;
 
-    if (this.autoRotate) {
-      this.targetYaw += dt * 0.14;
+    const isExterior = this.viewMode === 'exterior';
+    const isWalk = this.viewMode === 'walk';
+    const isCutaway = this.viewMode === 'interior' || this.viewMode === 'top';
+    const dampFactor = 1 - Math.exp(-8 * dt);
+
+    if (this.spatialCard) {
+      this.spatialCard.visible = this.sceneVisible && !isWalk;
     }
 
-    const dampFactor = 1 - Math.exp(-7 * dt);
-    this.currentYaw += (this.targetYaw - this.currentYaw) * dampFactor;
-    this.currentPitch += (this.targetPitch - this.currentPitch) * dampFactor;
-    this.currentScale += (this.targetScale - this.currentScale) * dampFactor;
-    this.currentPanX += (this.targetPanX - this.currentPanX) * dampFactor;
-    this.currentPanZ += (this.targetPanZ - this.currentPanZ) * dampFactor;
-    this.stageGroup.rotation.x = this.currentPitch;
-    this.stageGroup.rotation.y = this.currentYaw;
-    this.stageGroup.rotation.z = 0;
-    this.stageGroup.scale.setScalar(this.currentScale);
+    if (isWalk && this.maquetteHandles) {
+      // Combine continuous joystick + held keyboard keys (WASD / Arrows)
+      let moveX = this.joystickX;
+      let moveY = this.joystickY;
+      if (this.pressedKeys.has('a')) moveX -= 1;
+      if (this.pressedKeys.has('d')) moveX += 1;
+      if (this.pressedKeys.has('w')) moveY += 1;
+      if (this.pressedKeys.has('s')) moveY -= 1;
+      const mag = Math.hypot(moveX, moveY);
+      if (mag > 0.02) {
+        const clamped = Math.min(1, mag);
+        const speedMetersPerSec = 3.2;
+        this.applyWalkMovement(
+          (moveX / mag) * clamped,
+          (moveY / mag) * clamped,
+          speedMetersPerSec * dt,
+        );
+      }
 
-    // Smoothly translate the maquette root inside stageGroup so the chosen room sits centered for walkthrough
-    if (this.maquetteHandles) {
-      this.maquetteHandles.root.position.set(this.currentPanX, 0, this.currentPanZ);
+      const walkDamp = 1 - Math.exp(-10 * dt);
+      this.currentWalkX += (this.targetWalkX - this.currentWalkX) * walkDamp;
+      this.currentWalkZ += (this.targetWalkZ - this.currentWalkZ) * walkDamp;
+      this.currentWalkYaw += (this.targetWalkYaw - this.currentWalkYaw) * walkDamp;
+      this.currentWalkPitch += (this.targetWalkPitch - this.currentWalkPitch) * walkDamp;
 
-      const isWalk = this.viewMode === 'walk';
-      this.maquetteHandles.roofGroup.visible = !isWalk;
-      const targetLift = this.roofCutaway ? 0.24 : 0;
-      this.roofLiftCurrent += (targetLift - this.roofLiftCurrent) * dampFactor;
-      this.maquetteHandles.roofGroup.position.y = this.roofLiftCurrent;
+      // Keep 1 real meter ≈ 0.65 world units so rooms feel spacious and walls never clip the near plane
+      const targetWalkScale = 0.65 / this.maquetteHandles.scale;
+      this.currentScale += (targetWalkScale - this.currentScale) * dampFactor;
 
-      const baseY = xb.user.height - (isWalk ? 0.4 : 0.52);
-      const baseZ = -Math.max(isWalk ? 1.02 : 1.38, xb.user.objectDistance * (isWalk ? 0.78 : 1));
+      const eyeY = this.maquetteHandles.eyeHeight;
+      const floorY = this.maquetteHandles.floorBaseYs[this.activeFloorIndex] ?? 0.034;
+      const camPos = xb.core.camera?.position;
+      const viewerX = camPos ? camPos.x : 0;
+      const viewerY = camPos ? camPos.y : xb.user.height;
+      const viewerZ = camPos ? camPos.z : 0;
+
+      // XYZ order: Ry(yaw) spins room around vertical axis first, Rx(pitch) tilts horizon cleanly!
+      this.stageGroup.rotation.order = 'XYZ';
+      this.stageGroup.rotation.set(this.currentWalkPitch, this.currentWalkYaw, 0);
+      this.stageGroup.position.x += (viewerX - this.stageGroup.position.x) * walkDamp;
+      this.stageGroup.position.y += (viewerY - this.stageGroup.position.y) * walkDamp;
+      this.stageGroup.position.z += (viewerZ - this.stageGroup.position.z) * walkDamp;
+      this.stageGroup.scale.setScalar(this.currentScale);
+
+      this.maquetteHandles.root.position.set(
+        -this.currentWalkX,
+        -(floorY + eyeY),
+        -this.currentWalkZ,
+      );
+    } else {
+      if (this.autoRotate) {
+        this.targetYaw += dt * 0.14;
+      }
+
+      this.currentYaw += (this.targetYaw - this.currentYaw) * dampFactor;
+      this.currentPitch += (this.targetPitch - this.currentPitch) * dampFactor;
+      this.currentScale += (this.targetScale - this.currentScale) * dampFactor;
+      this.currentPanX += (this.targetPanX - this.currentPanX) * dampFactor;
+      this.currentPanZ += (this.targetPanZ - this.currentPanZ) * dampFactor;
+
+      this.stageGroup.rotation.order = 'XYZ';
+      this.stageGroup.rotation.set(this.currentPitch, this.currentYaw, 0);
+      this.stageGroup.scale.setScalar(this.currentScale);
+
+      const baseY = xb.user.height - 0.52;
+      const baseZ = -Math.max(1.38, xb.user.objectDistance);
+      this.stageGroup.position.x += (0 - this.stageGroup.position.x) * dampFactor;
       this.stageGroup.position.y += (baseY - this.stageGroup.position.y) * dampFactor;
       this.stageGroup.position.z += (baseZ - this.stageGroup.position.z) * dampFactor;
+
+      if (this.maquetteHandles) {
+        this.maquetteHandles.root.position.set(this.currentPanX, 0, this.currentPanZ);
+      }
+    }
+
+    if (this.maquetteHandles) {
+      // 1. Totally hide roof in interior, top, and walk modes — only show in exterior!
+      this.maquetteHandles.roofGroup.visible = isExterior;
+      this.maquetteHandles.roofGroup.position.y = 0;
+
+      // 2. Per-floor visibility: exterior shows all floors; interior/top/walk show 0..activeFloorIndex
+      const fGroups = this.maquetteHandles.floorGroups;
+      for (let i = 0; i < fGroups.length; i++) {
+        fGroups[i].visible = isExterior || i <= this.activeFloorIndex;
+      }
+
+      // 3. Automatic directional wall cutaway in interior/top modes
+      const camDirX = -Math.sin(this.currentYaw);
+      const camDirZ = Math.cos(this.currentYaw);
+      for (const entry of this.maquetteHandles.orientedWalls) {
+        let targetY = 1;
+        if (isCutaway && entry.floorIndex <= this.activeFloorIndex) {
+          let dot = 0;
+          if (entry.cardinal === 'south') dot = camDirZ;
+          else if (entry.cardinal === 'north') dot = -camDirZ;
+          else if (entry.cardinal === 'east') dot = camDirX;
+          else if (entry.cardinal === 'west') dot = -camDirX;
+          if (dot > 0.2) {
+            targetY = 0.1;
+          }
+        }
+        entry.currentScaleY += (targetY - entry.currentScaleY) * dampFactor;
+        entry.pivot.scale.y = entry.currentScaleY;
+      }
 
       if (this.maquetteHandles.poolWaterMesh) {
         const mat = this.maquetteHandles.poolWaterMesh.material as THREE.MeshPhysicalMaterial;
@@ -518,8 +787,10 @@ export class HabitaXRScene extends xb.Script {
     window.removeEventListener('pointerdown', this.boundPointerDown);
     window.removeEventListener('pointermove', this.boundPointerMove);
     window.removeEventListener('pointerup', this.boundPointerUp);
+    window.removeEventListener('pointercancel', this.boundPointerUp);
     window.removeEventListener('wheel', this.boundWheel);
     window.removeEventListener('keydown', this.boundKeyDown);
+    window.removeEventListener('keyup', this.boundKeyUp);
 
     if (this.maquetteHandles) disposeObject3D(this.maquetteHandles.root);
     this.textures?.dispose();
