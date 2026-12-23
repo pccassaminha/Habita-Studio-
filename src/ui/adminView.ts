@@ -1,0 +1,1151 @@
+import { formatKwanza } from '../logic/floorplan.ts';
+import {
+  DEFAULT_PAYMENT_SETTINGS,
+  PAYMENT_METHOD_LABELS,
+  buildWhatsAppDirectChatUrl,
+  isValidPaymentMethod,
+  sanitizePaymentSettingsInput,
+  type PaymentMethod,
+  type PaymentSettings,
+} from '../logic/paymentSettings.ts';
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+export interface AdminUserRow {
+  id: number;
+  email: string;
+  displayName: string;
+  phone: string;
+  authProvider?: string;
+  approvalStatus: 'pendente' | 'aprovado' | 'arquivado';
+  selectedPaymentMethod: PaymentMethod | string | null;
+  paymentConfirmedAt: string | null;
+  role: string;
+}
+
+export interface AdminBillingEntryRow {
+  id: number;
+  userId: number;
+  userName: string;
+  userEmail: string;
+  userPhone: string;
+  amountKz: number;
+  paymentMethod: string;
+  source: string;
+  notes: string;
+  paidAt: string;
+}
+
+export interface AdminBillingSummary {
+  totalBilledKz: number;
+  currentMonthBilledKz: number;
+  pendingPotentialKz: number;
+  paidClientsCount: number;
+  approvedCount: number;
+  pendingCount: number;
+  totalUsersCount: number;
+  conversionRate: number;
+  byMethod: {
+    multicaixa_express: number;
+    transferencia_iban: number;
+    referencia: number;
+    outro: number;
+  };
+  entries: AdminBillingEntryRow[];
+}
+
+export interface AdminViewCallbacks {
+  onToggleUserApproval: (
+    user: AdminUserRow,
+    nextStatus: 'pendente' | 'aprovado' | 'arquivado',
+    billing?: { amountKz: number; paymentMethod: PaymentMethod },
+  ) => Promise<void>;
+  onDeleteArchivedUser: (user: AdminUserRow) => Promise<void>;
+  onCreateManualUser: (payload: {
+    displayName: string;
+    phone: string;
+    email: string;
+    password: string;
+    approvalStatus: 'pendente' | 'aprovado';
+    amountKz: number;
+    paymentMethod: PaymentMethod;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onResetUserPassword: (
+    userId: number,
+    newPassword: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onSavePaymentSettings: (settings: PaymentSettings) => Promise<boolean>;
+  onRefreshData: () => Promise<void>;
+  onOpenUserArea: () => void;
+}
+
+type AdminTab = 'billing' | 'pending' | 'archived' | 'active' | 'settings';
+
+const EMPTY_BILLING: AdminBillingSummary = {
+  totalBilledKz: 0,
+  currentMonthBilledKz: 0,
+  pendingPotentialKz: 0,
+  paidClientsCount: 0,
+  approvedCount: 0,
+  pendingCount: 0,
+  totalUsersCount: 0,
+  conversionRate: 0,
+  byMethod: {
+    multicaixa_express: 0,
+    transferencia_iban: 0,
+    referencia: 0,
+    outro: 0,
+  },
+  entries: [],
+};
+
+export function createAdminView(callbacks: AdminViewCallbacks): {
+  element: HTMLElement;
+  update: (state: {
+    users: AdminUserRow[];
+    totalProjects: number;
+    paymentSettings: PaymentSettings;
+    billingSummary?: AdminBillingSummary | null;
+    signedInEmail: string | null;
+  }) => void;
+} {
+  const wrapper = document.createElement('section');
+  wrapper.className =
+    'pointer-auto fixed inset-x-0 top-14 bottom-0 z-30 overflow-y-auto bg-[#F6F4EF] text-[#1D232A]';
+  wrapper.setAttribute('aria-label', 'Área Administrativa do Habita Studio');
+
+  let activeTab: AdminTab = 'billing';
+  let billingPeriod: 'month' | 'all' = 'month';
+  let searchQuery = '';
+
+  let modalMode: 'none' | 'create_user' | 'reset_password' | 'approve_user' | 'delete_archived' =
+    'none';
+  let targetUser: AdminUserRow | null = null;
+
+  let currentState = {
+    users: [] as AdminUserRow[],
+    totalProjects: 0,
+    paymentSettings: { ...DEFAULT_PAYMENT_SETTINGS } as PaymentSettings,
+    billingSummary: EMPTY_BILLING as AdminBillingSummary,
+    signedInEmail: null as string | null,
+  };
+
+  const formatTimestamp = (iso: string | null): string => {
+    if (!iso) return 'Não confirmado';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
+  const closeModal = () => {
+    modalMode = 'none';
+    targetUser = null;
+    render();
+  };
+
+  const renderModal = (): HTMLElement | null => {
+    if (modalMode === 'none') return null;
+
+    const backdrop = document.createElement('div');
+    backdrop.className =
+      'fixed inset-0 z-50 flex items-center justify-center bg-[#1D232A]/60 p-4 backdrop-blur-xs';
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeModal();
+    });
+
+    const card = document.createElement('div');
+    card.className =
+      'w-full max-w-md rounded-2xl border border-[#DED9CF] bg-white p-6 shadow-2xl space-y-4';
+
+    const makeInput = (
+      id: string,
+      label: string,
+      type: string,
+      placeholder: string,
+      value = '',
+      required = true,
+    ) => {
+      const box = document.createElement('div');
+      const lbl = document.createElement('label');
+      lbl.htmlFor = id;
+      lbl.className = 'block text-xs font-semibold text-[#2E3740]';
+      lbl.textContent = label;
+      const inp = document.createElement('input');
+      inp.id = id;
+      inp.type = type;
+      inp.value = value;
+      inp.placeholder = placeholder;
+      inp.required = required;
+      inp.className =
+        'mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-sm text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none';
+      box.append(lbl, inp);
+      return { box, inp };
+    };
+
+    if (modalMode === 'create_user') {
+      const h = document.createElement('h3');
+      h.className = 'font-display text-lg font-bold text-[#1D232A]';
+      h.textContent = 'Cadastrar Usuário Manualmente';
+      const p = document.createElement('p');
+      p.className = 'text-xs text-[#606B76]';
+      p.textContent =
+        'Crie uma conta com e-mail e senha para o cliente. Se marcar como Aprovado, o pagamento entra direto no Faturamento.';
+
+      const form = document.createElement('form');
+      form.className = 'space-y-3';
+      const nameF = makeInput('adm-new-name', 'Nome completo (1 linha)', 'text', 'Ex.: João Silva');
+      const phoneF = makeInput('adm-new-phone', 'Telefone / WhatsApp', 'tel', '+244 923 000 000');
+      const emailF = makeInput('adm-new-email', 'E-mail', 'email', 'cliente@email.com');
+      const passF = makeInput('adm-new-pass', 'Senha inicial (mín. 6 caracteres)', 'password', '••••••');
+
+      const statusBox = document.createElement('div');
+      const statusLbl = document.createElement('label');
+      statusLbl.htmlFor = 'adm-new-status';
+      statusLbl.className = 'block text-xs font-semibold text-[#2E3740]';
+      statusLbl.textContent = 'Status da Conta';
+      const statusSel = document.createElement('select');
+      statusSel.id = 'adm-new-status';
+      statusSel.className =
+        'mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-sm text-[#1D232A]';
+      statusSel.innerHTML = `
+        <option value="aprovado">Aprovado (já pagou / liberar agora)</option>
+        <option value="pendente">Pendente (aguardando pagamento)</option>
+      `;
+      statusBox.append(statusLbl, statusSel);
+
+      const billingWrap = document.createElement('div');
+      billingWrap.className = 'grid grid-cols-2 gap-2.5';
+      const amtF = makeInput(
+        'adm-new-amount',
+        'Valor pago (Kz)',
+        'number',
+        String(currentState.paymentSettings.planPriceKz),
+        String(currentState.paymentSettings.planPriceKz),
+      );
+      const methBox = document.createElement('div');
+      const methLbl = document.createElement('label');
+      methLbl.htmlFor = 'adm-new-method';
+      methLbl.className = 'block text-xs font-semibold text-[#2E3740]';
+      methLbl.textContent = 'Método';
+      const methSel = document.createElement('select');
+      methSel.id = 'adm-new-method';
+      methSel.className =
+        'mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-2 text-xs text-[#1D232A]';
+      methSel.innerHTML = `
+        <option value="multicaixa_express">Multicaixa Express</option>
+        <option value="transferencia_iban">Transferência (IBAN)</option>
+        <option value="referencia">Referência</option>
+      `;
+      methBox.append(methLbl, methSel);
+      billingWrap.append(amtF.box, methBox);
+
+      statusSel.addEventListener('change', () => {
+        billingWrap.classList.toggle('hidden', statusSel.value !== 'aprovado');
+      });
+
+      const errEl = document.createElement('p');
+      errEl.className = 'text-xs font-medium text-[#B93B32] hidden';
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'flex items-center justify-end gap-2 pt-2';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className =
+        'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] normal-case';
+      cancelBtn.textContent = 'Cancelar';
+      cancelBtn.addEventListener('click', closeModal);
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className =
+        'min-h-[44px] rounded-lg bg-[#165B68] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case';
+      submitBtn.textContent = 'Cadastrar Usuário';
+      btnRow.append(cancelBtn, submitBtn);
+
+      form.append(nameF.box, phoneF.box, emailF.box, passF.box, statusBox, billingWrap, errEl, btnRow);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        errEl.classList.add('hidden');
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Salvando...';
+        const res = await callbacks.onCreateManualUser({
+          displayName: nameF.inp.value,
+          phone: phoneF.inp.value,
+          email: emailF.inp.value,
+          password: passF.inp.value,
+          approvalStatus: statusSel.value as 'pendente' | 'aprovado',
+          amountKz: Number(amtF.inp.value) || currentState.paymentSettings.planPriceKz,
+          paymentMethod: methSel.value as PaymentMethod,
+        });
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Cadastrar Usuário';
+        if (!res.ok) {
+          errEl.textContent = res.error ?? 'Erro ao cadastrar.';
+          errEl.classList.remove('hidden');
+          return;
+        }
+        closeModal();
+      });
+
+      card.append(h, p, form);
+    } else if (modalMode === 'reset_password' && targetUser) {
+      const u = targetUser;
+      const h = document.createElement('h3');
+      h.className = 'font-display text-lg font-bold text-[#1D232A]';
+      h.textContent = 'Alterar Senha do Usuário';
+      const p = document.createElement('p');
+      p.className = 'text-xs text-[#606B76]';
+      p.textContent = `Definir nova senha para ${u.displayName || u.email} (${u.email}).`;
+
+      const form = document.createElement('form');
+      form.className = 'space-y-3';
+      const passF = makeInput('adm-reset-pass', 'Nova senha (mín. 6 caracteres)', 'password', '••••••');
+      const errEl = document.createElement('p');
+      errEl.className = 'text-xs font-medium text-[#B93B32] hidden';
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'flex items-center justify-end gap-2 pt-2';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className =
+        'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] normal-case';
+      cancelBtn.textContent = 'Cancelar';
+      cancelBtn.addEventListener('click', closeModal);
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className =
+        'min-h-[44px] rounded-lg bg-[#165B68] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case';
+      submitBtn.textContent = 'Atualizar Senha';
+      btnRow.append(cancelBtn, submitBtn);
+
+      form.append(passF.box, errEl, btnRow);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        errEl.classList.add('hidden');
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Atualizando...';
+        const res = await callbacks.onResetUserPassword(u.id, passF.inp.value);
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Atualizar Senha';
+        if (!res.ok) {
+          errEl.textContent = res.error ?? 'Não foi possível alterar a senha.';
+          errEl.classList.remove('hidden');
+          return;
+        }
+        closeModal();
+      });
+
+      card.append(h, p, form);
+    } else if (modalMode === 'approve_user' && targetUser) {
+      const u = targetUser;
+      const defaultMethod: PaymentMethod =
+        u.selectedPaymentMethod && isValidPaymentMethod(u.selectedPaymentMethod)
+          ? u.selectedPaymentMethod
+          : 'multicaixa_express';
+
+      const h = document.createElement('h3');
+      h.className = 'font-display text-lg font-bold text-[#1D232A]';
+      h.textContent = 'Aprovar e Registrar Pagamento';
+      const p = document.createElement('p');
+      p.className = 'text-xs text-[#606B76]';
+      p.textContent = `Confirme o valor recebido de ${u.displayName || u.email} para liberar o estúdio e entrar no Faturamento.`;
+
+      const form = document.createElement('form');
+      form.className = 'space-y-3';
+      const amtF = makeInput(
+        'adm-app-amt',
+        'Valor confirmado (Kz)',
+        'number',
+        String(currentState.paymentSettings.planPriceKz),
+        String(currentState.paymentSettings.planPriceKz),
+      );
+      const methBox = document.createElement('div');
+      const methLbl = document.createElement('label');
+      methLbl.htmlFor = 'adm-app-method';
+      methLbl.className = 'block text-xs font-semibold text-[#2E3740]';
+      methLbl.textContent = 'Método de Pagamento';
+      const methSel = document.createElement('select');
+      methSel.id = 'adm-app-method';
+      methSel.className =
+        'mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-sm text-[#1D232A]';
+      methSel.innerHTML = `
+        <option value="multicaixa_express" ${defaultMethod === 'multicaixa_express' ? 'selected' : ''}>Multicaixa Express</option>
+        <option value="transferencia_iban" ${defaultMethod === 'transferencia_iban' ? 'selected' : ''}>Transferência (IBAN)</option>
+        <option value="referencia" ${defaultMethod === 'referencia' ? 'selected' : ''}>Pagamento por Referência</option>
+      `;
+      methBox.append(methLbl, methSel);
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'flex items-center justify-end gap-2 pt-2';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className =
+        'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] normal-case';
+      cancelBtn.textContent = 'Cancelar';
+      cancelBtn.addEventListener('click', closeModal);
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className =
+        'min-h-[44px] rounded-lg bg-[#14533C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F3F2D] normal-case';
+      submitBtn.textContent = 'Confirmar e Liberar';
+      btnRow.append(cancelBtn, submitBtn);
+
+      form.append(amtF.box, methBox, btnRow);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Aprovando...';
+        await callbacks.onToggleUserApproval(u, 'aprovado', {
+          amountKz: Number(amtF.inp.value) || currentState.paymentSettings.planPriceKz,
+          paymentMethod: methSel.value as PaymentMethod,
+        });
+        submitBtn.disabled = false;
+        closeModal();
+      });
+
+      card.append(h, p, form);
+    } else if (modalMode === 'delete_archived' && targetUser) {
+      const u = targetUser;
+      const h = document.createElement('h3');
+      h.className = 'font-display text-lg font-bold text-[#1D232A]';
+      h.textContent = 'Eliminar Transação Arquivada';
+      const p = document.createElement('p');
+      p.className = 'text-xs leading-relaxed text-[#55606B]';
+      p.textContent = `Tem certeza que deseja eliminar definitivamente o registro de ${u.displayName || u.email} (${u.email})? Esta ação não pode ser desfeita.`;
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'flex items-center justify-end gap-2 pt-3';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className =
+        'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] normal-case';
+      cancelBtn.textContent = 'Cancelar';
+      cancelBtn.addEventListener('click', closeModal);
+
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className =
+        'min-h-[44px] rounded-lg bg-[#B93B32] px-4 py-2 text-xs font-semibold text-white hover:bg-[#962D26] normal-case';
+      confirmBtn.textContent = 'Eliminar Definitivamente';
+      confirmBtn.addEventListener('click', async () => {
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'Eliminando...';
+        await callbacks.onDeleteArchivedUser(u);
+        confirmBtn.disabled = false;
+        closeModal();
+      });
+
+      btnRow.append(cancelBtn, confirmBtn);
+      card.append(h, p, btnRow);
+    }
+
+    backdrop.append(card);
+    return backdrop;
+  };
+
+  const renderBillingTab = (container: HTMLElement) => {
+    const b = currentState.billingSummary ?? EMPTY_BILLING;
+    const billedMain = billingPeriod === 'month' ? b.currentMonthBilledKz : b.totalBilledKz;
+    const billedLabel = billingPeriod === 'month' ? 'Faturado (Mês Atual)' : 'Faturado (Total Acumulado)';
+
+    const topControls = document.createElement('div');
+    topControls.className = 'flex flex-wrap items-center justify-between gap-3';
+    const subTitle = document.createElement('div');
+    subTitle.innerHTML = `
+      <h2 class="font-display text-base font-bold text-[#1D232A]">Resumo de Faturamento (Kz)</h2>
+      <p class="text-xs text-[#606B76]">Valores reais registrados nas aprovações e cadastros confirmados.</p>
+    `;
+
+    const periodToggle = document.createElement('div');
+    periodToggle.className = 'flex items-center gap-1 rounded-lg bg-[#EFECE5] p-1';
+    for (const opt of [
+      { id: 'month' as const, label: 'Mês atual' },
+      { id: 'all' as const, label: 'Total' },
+    ]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className =
+        billingPeriod === opt.id
+          ? 'min-h-[34px] rounded-md bg-white px-3 py-1 text-xs font-semibold text-[#1D232A] normal-case whitespace-nowrap'
+          : 'min-h-[34px] rounded-md px-3 py-1 text-xs font-medium text-[#55606B] normal-case whitespace-nowrap';
+      btn.textContent = opt.label;
+      btn.addEventListener('click', () => {
+        billingPeriod = opt.id;
+        render();
+      });
+      periodToggle.append(btn);
+    }
+    topControls.append(subTitle, periodToggle);
+    container.append(topControls);
+
+    // KPI Cards
+    const kpiGrid = document.createElement('div');
+    kpiGrid.className = 'grid gap-4 sm:grid-cols-2 lg:grid-cols-4';
+    const kpis = [
+      {
+        label: billedLabel,
+        value: formatKwanza(billedMain),
+        accent: 'text-[#14533C]',
+        hint: `Total histórico: ${formatKwanza(b.totalBilledKz)}`,
+      },
+      {
+        label: 'Pendente a Receber',
+        value: formatKwanza(b.pendingPotentialKz),
+        accent: 'text-[#9A5A16]',
+        hint: `${b.pendingCount} cliente(s) na fila`,
+      },
+      {
+        label: 'Clientes Pagos / Ativos',
+        value: String(b.approvedCount),
+        accent: 'text-[#165B68]',
+        hint: `${b.totalUsersCount} cadastrados no total`,
+      },
+      {
+        label: 'Taxa de Conversão',
+        value: `${b.conversionRate}%`,
+        accent: 'text-[#1D232A]',
+        hint: 'De cadastro para pago',
+      },
+    ];
+    for (const kpi of kpis) {
+      const card = document.createElement('div');
+      card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5';
+      const l = document.createElement('div');
+      l.className = 'font-mono-tech text-[11px] uppercase text-[#606B76]';
+      l.textContent = kpi.label;
+      const v = document.createElement('div');
+      v.className = `mt-2 font-display text-2xl font-bold tabular-nums ${kpi.accent}`;
+      v.textContent = kpi.value;
+      const h = document.createElement('div');
+      h.className = 'mt-1 text-[11px] text-[#6A7580]';
+      h.textContent = kpi.hint;
+      card.append(l, v, h);
+      kpiGrid.append(card);
+    }
+    container.append(kpiGrid);
+
+    const grid = document.createElement('div');
+    grid.className = 'grid gap-6 lg:grid-cols-12 items-start';
+
+    // Left: Ledger list
+    const ledgerCard = document.createElement('div');
+    ledgerCard.className =
+      'lg:col-span-8 rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-4';
+    const lh = document.createElement('div');
+    lh.innerHTML = `
+      <h3 class="font-display text-base font-bold text-[#1D232A]">Lançamentos Recebidos</h3>
+      <p class="text-xs text-[#606B76]">Histórico real de pagamentos aprovados no banco de dados.</p>
+    `;
+    ledgerCard.append(lh);
+
+    const ul = document.createElement('ul');
+    ul.className = 'divide-y divide-[#EAE5DA] border-t border-[#EAE5DA]';
+    const entries = b.entries ?? [];
+    if (entries.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'py-8 text-center text-xs text-[#606B76]';
+      empty.textContent =
+        'Ainda não há pagamentos faturados. Aprove um usuário na aba Aprovações Pendentes para registrar o primeiro lançamento.';
+      ul.append(empty);
+    } else {
+      for (const e of entries) {
+        const li = document.createElement('li');
+        li.className = 'py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2';
+        const info = document.createElement('div');
+        info.className = 'space-y-0.5 min-w-0';
+        const title = document.createElement('div');
+        title.className = 'text-sm font-semibold text-[#1D232A]';
+        title.textContent = e.userName || e.userEmail;
+        const meta = document.createElement('div');
+        meta.className = 'text-xs text-[#606B76]';
+        const mLabel = isValidPaymentMethod(e.paymentMethod)
+          ? PAYMENT_METHOD_LABELS[e.paymentMethod]
+          : e.paymentMethod;
+        meta.textContent = `${mLabel} · ${formatTimestamp(e.paidAt)}`;
+        info.append(title, meta);
+
+        const amt = document.createElement('div');
+        amt.className = 'font-mono-tech text-sm font-bold text-[#14533C] tabular-nums shrink-0';
+        amt.textContent = formatKwanza(e.amountKz);
+
+        li.append(info, amt);
+        ul.append(li);
+      }
+    }
+    ledgerCard.append(ul);
+
+    // Right: Breakdown by method
+    const breakCard = document.createElement('aside');
+    breakCard.className =
+      'lg:col-span-4 rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 space-y-4';
+    const bh = document.createElement('div');
+    bh.className = 'font-mono-tech text-[11px] uppercase text-[#165B68]';
+    bh.textContent = 'Por Método de Pagamento';
+    breakCard.append(bh);
+
+    const methods = [
+      { label: 'Multicaixa Express', amount: b.byMethod.multicaixa_express },
+      { label: 'Transferência (IBAN)', amount: b.byMethod.transferencia_iban },
+      { label: 'Pagamento por Referência', amount: b.byMethod.referencia },
+    ];
+    for (const m of methods) {
+      const pct = b.totalBilledKz > 0 ? Math.round((m.amount / b.totalBilledKz) * 100) : 0;
+      const row = document.createElement('div');
+      row.className = 'space-y-1.5';
+      const top = document.createElement('div');
+      top.className = 'flex items-center justify-between text-xs';
+      const lbl = document.createElement('span');
+      lbl.className = 'font-medium text-[#2E3740]';
+      lbl.textContent = m.label;
+      const val = document.createElement('span');
+      val.className = 'font-mono-tech font-bold text-[#1D232A] tabular-nums';
+      val.textContent = `${formatKwanza(m.amount)} (${pct}%)`;
+      top.append(lbl, val);
+
+      const bar = document.createElement('div');
+      bar.className = 'h-2 w-full rounded-full bg-[#E8E2D6] overflow-hidden';
+      const fill = document.createElement('div');
+      fill.className = 'h-full rounded-full bg-[#165B68]';
+      fill.style.width = `${pct}%`;
+      bar.append(fill);
+
+      row.append(top, bar);
+      breakCard.append(row);
+    }
+
+    const projStat = document.createElement('div');
+    projStat.className = 'border-t border-[#E6E0D3] pt-3 text-[11px] text-[#606B76] tabular-nums';
+    projStat.textContent = `Projetos criados na plataforma: ${currentState.totalProjects}`;
+    breakCard.append(projStat);
+
+    grid.append(ledgerCard, breakCard);
+    container.append(grid);
+  };
+
+  const renderUserRows = (
+    container: HTMLElement,
+    users: AdminUserRow[],
+    mode: 'pending' | 'archived' | 'active',
+  ) => {
+    const card = document.createElement('div');
+    card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-4';
+
+    const header = document.createElement('div');
+    header.className = 'flex flex-wrap items-center justify-between gap-3';
+    const titleBox = document.createElement('div');
+    const h2 = document.createElement('h2');
+    h2.className = 'font-display text-base font-bold text-[#1D232A]';
+    h2.textContent =
+      mode === 'pending'
+        ? `Fila de Aprovações Pendentes (${users.length})`
+        : mode === 'archived'
+          ? `Arquivados / Recusados (${users.length})`
+          : `Clientes Ativos e Faturados (${users.length})`;
+    const p = document.createElement('p');
+    p.className = 'text-xs text-[#606B76]';
+    p.textContent =
+      mode === 'pending'
+        ? 'Confira o talão no WhatsApp. Aprove quem pagou ou recuse quem ainda não efetuou o pagamento.'
+        : mode === 'archived'
+          ? 'Pedidos recusados por falta de pagamento. Se o cliente pagar depois, confirme o pagamento aqui — ou elimine a transação.'
+          : 'Contas com acesso completo ao Habita Studio. Você pode redefinir senhas de contas por e-mail.';
+    titleBox.append(h2, p);
+
+    const searchInput = document.createElement('input');
+    searchInput.type = 'search';
+    searchInput.value = searchQuery;
+    searchInput.placeholder = 'Buscar nome, telefone ou e-mail...';
+    searchInput.setAttribute('aria-label', 'Buscar usuário');
+    searchInput.className =
+      'min-h-[40px] w-full sm:w-64 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-1.5 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none';
+    searchInput.addEventListener('input', () => {
+      searchQuery = searchInput.value;
+      render();
+    });
+
+    header.append(titleBox, searchInput);
+    card.append(header);
+
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = users.filter((u) => {
+      if (!q) return true;
+      return (
+        u.displayName.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        (u.phone || '').toLowerCase().includes(q)
+      );
+    });
+
+    const ul = document.createElement('ul');
+    ul.className = 'divide-y divide-[#EAE5DA] border-t border-[#EAE5DA]';
+
+    if (filtered.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'py-10 text-center text-xs text-[#606B76]';
+      empty.textContent =
+        mode === 'pending'
+          ? 'Nenhum usuário aguardando aprovação neste momento.'
+          : mode === 'archived'
+            ? 'Nenhuma transação recusada ou arquivada.'
+            : 'Nenhum cliente ativo encontrado com este filtro.';
+      ul.append(empty);
+    } else {
+      for (const u of filtered) {
+        const li = document.createElement('li');
+        li.className = 'py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3';
+
+        const info = document.createElement('div');
+        info.className = 'space-y-1 min-w-0';
+
+        const topRow = document.createElement('div');
+        topRow.className = 'flex flex-wrap items-center gap-x-2.5 gap-y-1';
+        const nm = document.createElement('span');
+        nm.className = 'font-display text-sm font-bold text-[#1D232A]';
+        nm.textContent = u.displayName || u.email;
+        const prov = document.createElement('span');
+        prov.className = 'font-mono-tech text-[10px] uppercase text-[#64707C]';
+        prov.textContent = u.authProvider === 'email' ? 'E-mail' : 'Google';
+        topRow.append(nm, prov);
+
+        const contact = document.createElement('div');
+        contact.className = 'flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[#55606B]';
+        const em = document.createElement('span');
+        em.className = 'truncate';
+        em.textContent = u.email;
+        contact.append(em);
+        if (u.phone) {
+          const wa = buildWhatsAppDirectChatUrl(
+            u.phone,
+            `Olá ${u.displayName || ''}, estamos a falar do suporte Habita Studio.`,
+          );
+          if (wa) {
+            const a = document.createElement('a');
+            a.href = wa;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.className = 'font-medium text-[#1D6B4F] hover:underline tabular-nums';
+            a.textContent = `WhatsApp: ${u.phone}`;
+            contact.append(a);
+          } else {
+            const sp = document.createElement('span');
+            sp.className = 'tabular-nums';
+            sp.textContent = u.phone;
+            contact.append(sp);
+          }
+        }
+
+        const pay = document.createElement('div');
+        pay.className = 'font-mono-tech text-[11px] text-[#165B68]';
+        const mLabel =
+          u.selectedPaymentMethod && isValidPaymentMethod(u.selectedPaymentMethod)
+            ? PAYMENT_METHOD_LABELS[u.selectedPaymentMethod]
+            : 'Método não informado';
+        pay.textContent = `${mLabel} · ${formatTimestamp(u.paymentConfirmedAt)}`;
+
+        info.append(topRow, contact, pay);
+
+        const btns = document.createElement('div');
+        btns.className = 'flex flex-wrap items-center gap-2 shrink-0';
+
+        if (mode === 'pending') {
+          const approveBtn = document.createElement('button');
+          approveBtn.type = 'button';
+          approveBtn.className =
+            'min-h-[44px] rounded-lg bg-[#14533C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F3F2D] normal-case whitespace-nowrap';
+          approveBtn.textContent = 'Aprovar e Faturar';
+          approveBtn.addEventListener('click', () => {
+            targetUser = u;
+            modalMode = 'approve_user';
+            render();
+          });
+
+          const refuseBtn = document.createElement('button');
+          refuseBtn.type = 'button';
+          refuseBtn.className =
+            'min-h-[44px] rounded-lg border border-[#E6C5C2] bg-white px-4 py-2 text-xs font-semibold text-[#B93B32] hover:bg-[#FDF2F2] normal-case whitespace-nowrap';
+          refuseBtn.textContent = 'Recusar';
+          refuseBtn.addEventListener('click', () => {
+            void callbacks.onToggleUserApproval(u, 'arquivado');
+          });
+          btns.append(approveBtn, refuseBtn);
+        } else if (mode === 'archived') {
+          const confirmBtn = document.createElement('button');
+          confirmBtn.type = 'button';
+          confirmBtn.className =
+            'min-h-[44px] rounded-lg bg-[#14533C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F3F2D] normal-case whitespace-nowrap';
+          confirmBtn.textContent = 'Confirmar Pagamento';
+          confirmBtn.addEventListener('click', () => {
+            targetUser = u;
+            modalMode = 'approve_user';
+            render();
+          });
+
+          const restoreBtn = document.createElement('button');
+          restoreBtn.type = 'button';
+          restoreBtn.className =
+            'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3.5 py-2 text-xs font-semibold text-[#47535E] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
+          restoreBtn.textContent = 'Voltar p/ Pendente';
+          restoreBtn.addEventListener('click', () => {
+            void callbacks.onToggleUserApproval(u, 'pendente');
+          });
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className =
+            'min-h-[44px] rounded-lg border border-[#E6C5C2] bg-white px-3.5 py-2 text-xs font-semibold text-[#B93B32] hover:bg-[#FDF2F2] normal-case whitespace-nowrap';
+          delBtn.textContent = 'Eliminar';
+          delBtn.addEventListener('click', () => {
+            targetUser = u;
+            modalMode = 'delete_archived';
+            render();
+          });
+
+          btns.append(confirmBtn, restoreBtn, delBtn);
+        } else {
+          if (u.authProvider === 'email') {
+            const pwdBtn = document.createElement('button');
+            pwdBtn.type = 'button';
+            pwdBtn.className =
+              'min-h-[44px] rounded-lg border border-[#165B68] bg-white px-3.5 py-2 text-xs font-semibold text-[#165B68] hover:bg-[#EEF6F8] normal-case whitespace-nowrap';
+            pwdBtn.textContent = 'Alterar Senha';
+            pwdBtn.addEventListener('click', () => {
+              targetUser = u;
+              modalMode = 'reset_password';
+              render();
+            });
+            btns.append(pwdBtn);
+          }
+          const revertBtn = document.createElement('button');
+          revertBtn.type = 'button';
+          revertBtn.className =
+            'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3.5 py-2 text-xs font-semibold text-[#47535E] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
+          revertBtn.textContent = 'Voltar p/ Pendente';
+          revertBtn.addEventListener('click', () => {
+            void callbacks.onToggleUserApproval(u, 'pendente');
+          });
+          btns.append(revertBtn);
+        }
+
+        li.append(info, btns);
+        ul.append(li);
+      }
+    }
+
+    card.append(ul);
+    container.append(card);
+  };
+
+  const renderSettingsTab = (container: HTMLElement) => {
+    const s = currentState.paymentSettings;
+    const layout = document.createElement('div');
+    layout.className = 'grid gap-6 lg:grid-cols-12 items-start';
+
+    const formCard = document.createElement('div');
+    formCard.className =
+      'lg:col-span-7 rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-5';
+
+    const head = document.createElement('div');
+    const h2 = document.createElement('h2');
+    h2.className = 'font-display text-lg font-bold text-[#1D232A]';
+    h2.textContent = 'Configurações de Pagamento & Suporte';
+    const desc = document.createElement('p');
+    desc.className = 'mt-1 text-xs text-[#606B76]';
+    desc.textContent =
+      'Os dados abaixo aparecem na página de Pagamentos dos usuários e definem o WhatsApp que recebe os comprovativos.';
+    head.append(h2, desc);
+
+    const form = document.createElement('form');
+    form.className = 'space-y-4';
+    form.setAttribute('data-admin-payment-settings-form', 'true');
+
+    const makeField = (opts: {
+      id: string;
+      label: string;
+      value: string;
+      placeholder: string;
+      type?: string;
+    }) => {
+      const box = document.createElement('div');
+      const lbl = document.createElement('label');
+      lbl.htmlFor = opts.id;
+      lbl.className = 'block text-xs font-semibold text-[#2E3740]';
+      lbl.textContent = opts.label;
+      const input = document.createElement('input');
+      input.id = opts.id;
+      input.type = opts.type ?? 'text';
+      input.value = opts.value;
+      input.placeholder = opts.placeholder;
+      input.required = true;
+      input.className =
+        'mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-sm text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none';
+      box.append(lbl, input);
+      return { box, input };
+    };
+
+    const priceField = makeField({
+      id: 'cfg-plan-price',
+      label: 'Valor do Acesso Vitalício em Kwanzas (Kz)',
+      type: 'number',
+      value: String(s.planPriceKz),
+      placeholder: '4900',
+    });
+    const whatsappField = makeField({
+      id: 'cfg-whatsapp',
+      label: 'WhatsApp / Suporte (recebe comprovativos)',
+      value: s.whatsappSupportNumber,
+      placeholder: '+244 923 000 410',
+    });
+    const ibanField = makeField({
+      id: 'cfg-iban',
+      label: 'IBAN',
+      value: s.iban,
+      placeholder: 'AO06 0040 0000 4829 1034 1015 8',
+    });
+    const holderField = makeField({
+      id: 'cfg-iban-holder',
+      label: 'Titular da Conta',
+      value: s.ibanHolder,
+      placeholder: 'Habita Studio Angola, Lda',
+    });
+    const bankField = makeField({
+      id: 'cfg-bank-name',
+      label: 'Nome do Banco (pequeno)',
+      value: s.bankName,
+      placeholder: 'Banco BAI',
+    });
+    const mcxField = makeField({
+      id: 'cfg-mcx-number',
+      label: 'Número Multicaixa Express',
+      value: s.multicaixaExpressNumber,
+      placeholder: '923 000 410',
+    });
+    const entityCodeField = makeField({
+      id: 'cfg-entity-code',
+      label: 'Entidade (código)',
+      value: s.referenceEntityCode,
+      placeholder: '00348',
+    });
+    const refNumberField = makeField({
+      id: 'cfg-reference-number',
+      label: 'Referência',
+      value: s.referenceNumber,
+      placeholder: '840 192 305',
+    });
+    const entityNameField = makeField({
+      id: 'cfg-entity-name',
+      label: 'Nome da Entidade (confirmação do cliente)',
+      value: s.referenceEntityName,
+      placeholder: 'HABITA STUDIO TECNOLOGIA LDA',
+    });
+
+    const row1 = document.createElement('div');
+    row1.className = 'grid gap-3 sm:grid-cols-2';
+    row1.append(priceField.box, whatsappField.box);
+
+    const row2 = document.createElement('div');
+    row2.className = 'grid gap-3 sm:grid-cols-2';
+    row2.append(holderField.box, bankField.box);
+
+    const row3 = document.createElement('div');
+    row3.className = 'grid gap-3 sm:grid-cols-2';
+    row3.append(entityCodeField.box, refNumberField.box);
+
+    const errMsg = document.createElement('p');
+    errMsg.className = 'text-xs font-medium text-[#B93B32] hidden';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'submit';
+    saveBtn.className =
+      'min-h-[44px] rounded-xl bg-[#165B68] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap';
+    saveBtn.textContent = 'Salvar Configurações';
+
+    form.append(row1, ibanField.box, row2, mcxField.box, row3, entityNameField.box, errMsg, saveBtn);
+    formCard.append(head, form);
+
+    const previewCard = document.createElement('aside');
+    previewCard.className =
+      'lg:col-span-5 rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 space-y-3 text-xs';
+    previewCard.innerHTML = `
+      <div class="font-mono-tech text-[11px] uppercase text-[#165B68]">Dados Ativos no App</div>
+      <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1">
+        <div class="font-semibold text-[#1D232A]">WhatsApp de Suporte</div>
+        <div class="font-mono-tech text-sm font-bold text-[#1D6B4F] tabular-nums">${escapeHtml(s.whatsappSupportNumber)}</div>
+      </div>
+      <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1">
+        <div class="font-semibold text-[#1D232A]">Transferência (IBAN) · ${formatKwanza(s.planPriceKz)}</div>
+        <div class="font-mono-tech text-xs text-[#165B68] break-all">${escapeHtml(s.iban)}</div>
+        <div class="text-xs font-medium text-[#1D232A]">${escapeHtml(s.ibanHolder)}</div>
+        <div class="text-[11px] text-[#64707C]">${escapeHtml(s.bankName)}</div>
+      </div>
+      <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1">
+        <div class="font-semibold text-[#1D232A]">Multicaixa Express</div>
+        <div class="font-mono-tech text-sm font-bold text-[#165B68] tabular-nums">${escapeHtml(s.multicaixaExpressNumber)}</div>
+      </div>
+      <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1">
+        <div class="font-semibold text-[#1D232A]">Referência</div>
+        <div class="font-mono-tech text-xs text-[#1D232A] tabular-nums">Entidade: ${escapeHtml(s.referenceEntityCode)} · Ref: ${escapeHtml(s.referenceNumber)}</div>
+        <div class="text-[11px] text-[#9A5A16] font-semibold">${escapeHtml(s.referenceEntityName)}</div>
+      </div>
+    `;
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const check = sanitizePaymentSettingsInput({
+        planPriceKz: priceField.input.value,
+        whatsappSupportNumber: whatsappField.input.value,
+        iban: ibanField.input.value,
+        ibanHolder: holderField.input.value,
+        bankName: bankField.input.value,
+        multicaixaExpressNumber: mcxField.input.value,
+        referenceEntityCode: entityCodeField.input.value,
+        referenceEntityName: entityNameField.input.value,
+        referenceNumber: refNumberField.input.value,
+      });
+
+      if (!check.valid) {
+        errMsg.textContent = Object.values(check.errors)[0] ?? 'Verifique os campos obrigatórios.';
+        errMsg.classList.remove('hidden');
+        return;
+      }
+      errMsg.classList.add('hidden');
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Salvando...';
+      await callbacks.onSavePaymentSettings(check.data);
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Salvar Configurações';
+    });
+
+    layout.append(formCard, previewCard);
+    container.append(layout);
+  };
+
+  const render = () => {
+    const clientUsers = currentState.users.filter((u) => u.role !== 'admin');
+    const pendingUsers = clientUsers.filter((u) => u.approvalStatus === 'pendente');
+    const archivedUsers = clientUsers.filter((u) => u.approvalStatus === 'arquivado');
+    const activeUsers = clientUsers.filter((u) => u.approvalStatus === 'aprovado');
+
+    wrapper.innerHTML = '';
+    const container = document.createElement('div');
+    container.className = 'mx-auto max-w-7xl px-4 py-6 md:px-10 space-y-6';
+
+    // Top bar
+    const topBar = document.createElement('div');
+    topBar.className =
+      'flex flex-wrap items-center justify-between gap-4 border-b border-[#DED9CF] pb-5';
+    const titleBox = document.createElement('div');
+    titleBox.innerHTML = `
+      <p class="font-mono-tech text-[11px] uppercase tracking-[0.14em] text-[#9A5A16]">Área Exclusiva do Administrador</p>
+      <h1 class="mt-1 font-display text-2xl md:text-3xl font-bold text-[#1D232A]">Painel Administrativo</h1>
+      <p class="mt-1 text-xs text-[#55606B]">${currentState.signedInEmail ? `Conectado como ${escapeHtml(currentState.signedInEmail)}` : 'Dados sincronizados com PostgreSQL'}</p>
+    `;
+
+    const actions = document.createElement('div');
+    actions.className = 'flex flex-wrap items-center gap-2';
+
+    const createBtn = document.createElement('button');
+    createBtn.type = 'button';
+    createBtn.className =
+      'min-h-[44px] rounded-lg bg-[#9A5A16] px-4 py-2 text-xs font-semibold text-white hover:bg-[#7D4912] normal-case whitespace-nowrap';
+    createBtn.textContent = '+ Cadastrar Usuário';
+    createBtn.addEventListener('click', () => {
+      modalMode = 'create_user';
+      targetUser = null;
+      render();
+    });
+
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className =
+      'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE4] normal-case whitespace-nowrap';
+    refreshBtn.textContent = 'Atualizar';
+    refreshBtn.addEventListener('click', () => {
+      void callbacks.onRefreshData();
+    });
+
+    const studioBtn = document.createElement('button');
+    studioBtn.type = 'button';
+    studioBtn.className =
+      'min-h-[44px] rounded-lg bg-[#165B68] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap';
+    studioBtn.textContent = 'Meu Estúdio';
+    studioBtn.addEventListener('click', () => callbacks.onOpenUserArea());
+
+    actions.append(createBtn, refreshBtn, studioBtn);
+    topBar.append(titleBox, actions);
+    container.append(topBar);
+
+    // 4 well-separated Tabs
+    const tabBar = document.createElement('div');
+    tabBar.className = 'flex items-center gap-2 overflow-x-auto pb-1';
+    tabBar.setAttribute('role', 'tablist');
+    const tabs: { id: AdminTab; label: string }[] = [
+      { id: 'billing', label: 'Faturamento' },
+      { id: 'pending', label: `Aprovações Pendentes (${pendingUsers.length})` },
+      { id: 'archived', label: `Arquivados (${archivedUsers.length})` },
+      { id: 'active', label: `Clientes Ativos (${activeUsers.length})` },
+      { id: 'settings', label: 'Configurações' },
+    ];
+    for (const t of tabs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(activeTab === t.id));
+      btn.className =
+        activeTab === t.id
+          ? 'min-h-[44px] rounded-lg bg-[#1D232A] px-4 py-2 text-xs font-semibold text-white normal-case whitespace-nowrap shrink-0'
+          : 'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] hover:bg-[#EFECE3] normal-case whitespace-nowrap shrink-0';
+      btn.textContent = t.label;
+      btn.addEventListener('click', () => {
+        activeTab = t.id;
+        render();
+      });
+      tabBar.append(btn);
+    }
+    container.append(tabBar);
+
+    if (activeTab === 'billing') {
+      renderBillingTab(container);
+    } else if (activeTab === 'pending') {
+      renderUserRows(container, pendingUsers, 'pending');
+    } else if (activeTab === 'archived') {
+      renderUserRows(container, archivedUsers, 'archived');
+    } else if (activeTab === 'active') {
+      renderUserRows(container, activeUsers, 'active');
+    } else {
+      renderSettingsTab(container);
+    }
+
+    wrapper.append(container);
+
+    const modalEl = renderModal();
+    if (modalEl) wrapper.append(modalEl);
+  };
+
+  render();
+
+  return {
+    element: wrapper,
+    update(next) {
+      currentState = {
+        ...next,
+        billingSummary: next.billingSummary ?? EMPTY_BILLING,
+      };
+      render();
+    },
+  };
+}

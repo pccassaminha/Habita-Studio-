@@ -1,0 +1,8 @@
+{
+  "name": "Habita Studio",
+  "description": "Estúdio de arquitetura em 2D com camadas editáveis, maquetes 3D interativas em XR, diorama de ilha em tempo real, salvamento direto no Google Drive, Gmail e lista de espera da torrefação.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,2 @@
+# Cloudflare Pages SPA fallback (preserva assets estáticos e rotas /api/* quando houver proxy)
+/*    /index.html   200

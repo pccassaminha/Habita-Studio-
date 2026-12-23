@@ -1,0 +1,177 @@
+@import "tailwindcss";
+
+:root {
+  --studio-bg: #f6f4ef;
+  --studio-surface: #ffffff;
+  --studio-ink: #1d232a;
+  --studio-muted: #55606b;
+  --studio-border: #ded9cf;
+  --studio-teal: #165b68;
+  --studio-teal-dark: #0f434d;
+  --studio-amber: #c87d2b;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background-color: #edeae2;
+  color: var(--studio-ink);
+  overscroll-behavior: none;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: 'Space Grotesk', 'Inter', sans-serif;
+}
+
+.font-mono-tech {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Keep XR Blocks canvas full-bleed behind our lightweight studio overlay */
+canvas {
+  display: block;
+}
+
+/* Reposition XR Blocks Enter XR wrapper to bottom-right so it never blocks top nav or center 3D */
+#XRButtonWrapper {
+  position: fixed !important;
+  top: auto !important;
+  left: auto !important;
+  right: 16px !important;
+  bottom: 16px !important;
+  width: auto !important;
+  height: auto !important;
+  z-index: 2147483641 !important;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+#XRButtonWrapper h1 {
+  display: none;
+}
+
+.XRButton {
+  pointer-events: auto;
+  background: #1d232a !important;
+  color: #f6f4ef !important;
+  border: 1px solid #39434e !important;
+  border-radius: 10px !important;
+  padding: 10px 16px !important;
+  min-width: auto !important;
+  font-family: 'Space Grotesk', sans-serif !important;
+  font-size: 0.82rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.02em;
+  text-transform: none !important;
+  display: inline-flex !important;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 6px 20px rgba(20, 26, 32, 0.22);
+}
+
+.XRButton::after {
+  width: 14px !important;
+  height: 14px !important;
+  filter: invert(1);
+}
+
+/* Official-style Sign in with Google button */
+.gsi-material-button {
+  -webkit-user-select: none;
+  user-select: none;
+  background-color: #ffffff;
+  border: 1px solid #d5d1c7;
+  border-radius: 8px;
+  color: #1f1f1f;
+  cursor: pointer;
+  font-family: 'Inter', Roboto, sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  height: 36px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+  text-transform: none;
+}
+
+.gsi-material-button:hover {
+  background-color: #f5f3ee;
+  border-color: #b8b2a6;
+}
+
+.gsi-material-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.gsi-material-button-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+#app-overlay-root {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483640;
+  pointer-events: none;
+}
+
+.pointer-auto {
+  pointer-events: auto;
+}
+
+/* Clean touch-friendly horizontal scroll strips on mobile */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  #XRButtonWrapper {
+    right: 12px !important;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  .XRButton {
+    padding: 8px 12px !important;
+    font-size: 0.75rem !important;
+  }
+
+  section,
+  div {
+    scrollbar-width: thin;
+  }
+
+  section::-webkit-scrollbar,
+  div::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+
+  section::-webkit-scrollbar-thumb,
+  div::-webkit-scrollbar-thumb {
+    background: rgba(29, 35, 42, 0.22);
+    border-radius: 999px;
+  }
+}
+

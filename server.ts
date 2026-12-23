@@ -1,0 +1,1190 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GoogleGenAI } from '@google/genai';
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  completeUserProfile,
+  countAllProjects,
+  createAdminUser,
+  createProjectForUser,
+  deleteArchivedUserTransaction,
+  deleteProjectForUid,
+  findEmailUserForLogin,
+  getBillingSummary,
+  getOrCreateUser,
+  getPaymentSettings,
+  listAllUsers,
+  listProjectsForUid,
+  recordUserPaymentConfirmation,
+  registerEmailUser,
+  savePaymentSettings,
+  setUserApprovalStatus,
+  updateProjectForUid,
+  updateUserDriveFolder,
+  updateUserPasswordHash,
+} from './src/db/queries.ts';
+import {
+  normalizeOneLineName,
+  normalizePhone,
+  validateCompleteProfileInput,
+  validateLoginInput,
+  validateRegisterInput,
+} from './src/logic/validation.ts';
+import {
+  buildWhatsAppPaymentMessage,
+  buildWhatsAppPaymentUrl,
+  isValidPaymentMethod,
+  sanitizePaymentSettingsInput,
+  type PaymentMethod,
+} from './src/logic/paymentSettings.ts';
+import {
+  ARCHETYPE_LABELS,
+  ARCHITECTURAL_STYLE_LABELS,
+  ARCHITECTURAL_STYLE_PROMPTS,
+  BUILDING_TYPE_LABELS,
+  LAYOUT_STRATEGIES,
+  MODULE_LABELS,
+  normalizeFloorPlanSpec,
+  type ArchitecturalStyle,
+  type BuildingArchetype,
+  type BuildingType,
+  type ProjectModule,
+} from './src/logic/floorplan.ts';
+import { hashPassword, signSessionToken, verifyPassword } from './src/lib/sessionAuth.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env['PORT'] || 3000);
+const isProduction = process.env['NODE_ENV'] === 'production';
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env['GEMINI_API_KEY'];
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+const isVercel = Boolean(process.env['VERCEL']);
+
+export const app = express();
+app.use(express.json({ limit: '4mb' }));
+
+// Optional CORS allowlist for split deployments (e.g. Cloudflare Pages frontend -> Vercel/Node API)
+const allowedOrigins = new Set(
+  String(process.env['ALLOWED_ORIGINS'] ?? '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean),
+);
+if (allowedOrigins.size > 0) {
+  app.use((req, res, next) => {
+    const origin = String(req.headers.origin ?? '');
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'habita-studio' });
+});
+
+function registerRoutes() {
+
+  // Public non-sensitive plan price for the landing page
+  app.get('/api/public-plan', async (_req, res) => {
+    try {
+      const settings = await getPaymentSettings();
+      res.json({ planPriceKz: settings.planPriceKz });
+    } catch (error) {
+      console.error('GET /api/public-plan failed:', error);
+      res.json({ planPriceKz: 4900 });
+    }
+  });
+
+  // =========================================================================
+  // Email/Password Registration & Login (Cloud SQL PostgreSQL + scrypt)
+  // =========================================================================
+  app.post('/api/auth/register', async (req, res) => {
+    try {
+      const displayName = normalizeOneLineName(String(req.body?.displayName ?? ''));
+      const phone = normalizePhone(String(req.body?.phone ?? ''));
+      const email = String(req.body?.email ?? '').trim().toLowerCase();
+      const password = String(req.body?.password ?? '');
+      const check = validateRegisterInput({ displayName, phone, email, password });
+      if (!check.valid) {
+        const firstErr = Object.values(check.errors)[0] ?? 'Verifique os dados informados.';
+        res.status(400).json({ error: firstErr, errors: check.errors });
+        return;
+      }
+
+      const passwordHash = hashPassword(password);
+      const user = await registerEmailUser({ displayName, phone, email, passwordHash });
+      const token = signSessionToken({
+        uid: user.uid,
+        email: user.email,
+        name: user.displayName,
+      });
+      res.status(201).json({ token, user });
+    } catch (error: unknown) {
+      const statusCode = (error as { statusCode?: number })?.statusCode ?? 500;
+      const message = error instanceof Error ? error.message : 'Erro ao criar conta.';
+      if (statusCode >= 500) {
+        console.error('POST /api/auth/register failed:', error);
+      }
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    try {
+      const email = String(req.body?.email ?? '').trim().toLowerCase();
+      const password = String(req.body?.password ?? '');
+      const check = validateLoginInput({ email, password });
+      if (!check.valid) {
+        res.status(400).json({ error: 'Informe um e-mail e senha válidos.' });
+        return;
+      }
+
+      const account = await findEmailUserForLogin(email);
+      if (!account || !verifyPassword(password, account.passwordHash)) {
+        res.status(401).json({ error: 'E-mail ou senha inválidos.' });
+        return;
+      }
+
+      const { passwordHash: _omitted, ...safeUser } = account;
+      const token = signSessionToken({
+        uid: safeUser.uid,
+        email: safeUser.email,
+        name: safeUser.displayName,
+      });
+      res.json({ token, user: safeUser });
+    } catch (error: unknown) {
+      console.error('POST /api/auth/login failed:', error);
+      res.status(500).json({ error: 'Não foi possível entrar agora. Tente novamente.' });
+    }
+  });
+
+  // =========================================================================
+  // Authenticated User Profile, Onboarding & Payment Confirmation
+  // =========================================================================
+  app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      const displayName = req.user!.name ?? '';
+      const profile = await getOrCreateUser(uid, email, displayName);
+      res.json({ user: profile });
+    } catch (error: unknown) {
+      console.error('GET /api/me failed:', error);
+      const message = error instanceof Error ? error.message : 'Erro ao carregar perfil.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/me/complete-profile', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const displayName = normalizeOneLineName(String(req.body?.displayName ?? ''));
+      const phone = normalizePhone(String(req.body?.phone ?? ''));
+      const check = validateCompleteProfileInput({ displayName, phone });
+      if (!check.valid) {
+        const firstErr = Object.values(check.errors)[0] ?? 'Preencha nome completo e telefone.';
+        res.status(400).json({ error: firstErr, errors: check.errors });
+        return;
+      }
+
+      await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      const updated = await completeUserProfile(req.user!.uid, displayName, phone);
+      res.json({ user: updated });
+    } catch (error: unknown) {
+      console.error('POST /api/me/complete-profile failed:', error);
+      const message = error instanceof Error ? error.message : 'Erro ao salvar dados.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/me/change-password', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const currentPassword = String(req.body?.currentPassword ?? '');
+      const newPassword = String(req.body?.newPassword ?? '');
+      if (!currentPassword || !newPassword) {
+        res.status(400).json({ error: 'Preencha a senha atual e a nova senha.' });
+        return;
+      }
+      if (newPassword.length < 6) {
+        res.status(400).json({ error: 'A nova senha deve ter pelo menos 6 caracteres.' });
+        return;
+      }
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (me.authProvider !== 'email') {
+        res.status(400).json({
+          error: 'Sua conta entra com Google. A senha é gerenciada diretamente pela sua conta Google.',
+        });
+        return;
+      }
+      const account = await findEmailUserForLogin(me.email);
+      if (!account || !verifyPassword(currentPassword, account.passwordHash)) {
+        res.status(401).json({ error: 'A senha atual está incorreta.' });
+        return;
+      }
+      await updateUserPasswordHash(account.id, hashPassword(newPassword));
+      res.json({ ok: true });
+    } catch (error: unknown) {
+      console.error('POST /api/me/change-password failed:', error);
+      const message = error instanceof Error ? error.message : 'Erro ao alterar senha.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.get('/api/payment-settings', requireAuth, async (_req: AuthRequest, res) => {
+    try {
+      const settings = await getPaymentSettings();
+      res.json({ settings });
+    } catch (error: unknown) {
+      console.error('GET /api/payment-settings failed:', error);
+      res.status(500).json({ error: 'Não foi possível carregar os dados de pagamento.' });
+    }
+  });
+
+  app.post('/api/me/confirm-payment', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const rawMethod = req.body?.method;
+      if (!isValidPaymentMethod(rawMethod)) {
+        res.status(400).json({ error: 'Selecione um método de pagamento válido.' });
+        return;
+      }
+
+      const existing = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        req.user!.name ?? '',
+      );
+      if (!existing.displayName || !existing.phone) {
+        res.status(400).json({
+          error: 'Complete seu nome completo e número de telefone antes de confirmar.',
+        });
+        return;
+      }
+
+      const [updated, settings] = await Promise.all([
+        recordUserPaymentConfirmation(req.user!.uid, rawMethod),
+        getPaymentSettings(),
+      ]);
+
+      const message = buildWhatsAppPaymentMessage({
+        displayName: updated?.displayName ?? existing.displayName,
+        phone: updated?.phone ?? existing.phone,
+        email: updated?.email ?? existing.email,
+        method: rawMethod,
+        planPriceKz: settings.planPriceKz,
+        referenceEntityName: settings.referenceEntityName,
+      });
+      const whatsappUrl = buildWhatsAppPaymentUrl(settings.whatsappSupportNumber, message);
+
+      res.json({
+        user: updated,
+        whatsappUrl,
+        whatsappMessage: message,
+      });
+    } catch (error: unknown) {
+      console.error('POST /api/me/confirm-payment failed:', error);
+      const message =
+        error instanceof Error ? error.message : 'Erro ao confirmar pagamento.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/me/drive-folder', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        req.user!.name ?? '',
+      );
+      if (user.role !== 'admin' && user.approvalStatus !== 'aprovado') {
+        res.status(403).json({ error: 'Acesso disponível após aprovação do pagamento.' });
+        return;
+      }
+      const driveFolderId = String(req.body?.driveFolderId ?? '').trim();
+      if (!driveFolderId) {
+        res.status(400).json({ error: 'ID da pasta do Google Drive é obrigatório.' });
+        return;
+      }
+      const updated = await updateUserDriveFolder(req.user!.uid, driveFolderId);
+      res.json({ user: updated });
+    } catch (error: unknown) {
+      console.error('POST /api/me/drive-folder failed:', error);
+      const message =
+        error instanceof Error ? error.message : 'Erro ao vincular pasta do Drive.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // =========================================================================
+  // Admin User Approval & Payment/WhatsApp Settings (Admin Role Required)
+  // =========================================================================
+  app.get('/api/admin/overview', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (me.role !== 'admin') {
+        res.status(403).json({ error: 'Acesso restrito a administradores.' });
+        return;
+      }
+      const settings = await getPaymentSettings();
+      const [userRows, totalProjects, billingSummary] = await Promise.all([
+        listAllUsers(),
+        countAllProjects(),
+        getBillingSummary(settings.planPriceKz),
+      ]);
+      res.json({ users: userRows, totalProjects, paymentSettings: settings, billingSummary });
+    } catch (error: unknown) {
+      console.error('GET /api/admin/overview failed:', error);
+      res.status(500).json({ error: 'Erro ao carregar resumo administrativo.' });
+    }
+  });
+
+  app.get('/api/admin/billing-summary', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (me.role !== 'admin') {
+        res.status(403).json({ error: 'Acesso restrito a administradores.' });
+        return;
+      }
+      const settings = await getPaymentSettings();
+      const billingSummary = await getBillingSummary(settings.planPriceKz);
+      res.json({ billingSummary, planPriceKz: settings.planPriceKz });
+    } catch (error: unknown) {
+      console.error('GET /api/admin/billing-summary failed:', error);
+      res.status(500).json({ error: 'Erro ao carregar faturamento.' });
+    }
+  });
+
+  app.post('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (me.role !== 'admin') {
+        res.status(403).json({ error: 'Acesso restrito a administradores.' });
+        return;
+      }
+      const displayName = normalizeOneLineName(String(req.body?.displayName ?? ''));
+      const phone = normalizePhone(String(req.body?.phone ?? ''));
+      const email = String(req.body?.email ?? '').trim().toLowerCase();
+      const password = String(req.body?.password ?? '');
+      const check = validateRegisterInput({ displayName, phone, email, password });
+      if (!check.valid) {
+        const firstErr = Object.values(check.errors)[0] ?? 'Verifique os dados informados.';
+        res.status(400).json({ error: firstErr, errors: check.errors });
+        return;
+      }
+
+      const approvalStatus: 'pendente' | 'aprovado' =
+        req.body?.approvalStatus === 'aprovado' ? 'aprovado' : 'pendente';
+      const settings = await getPaymentSettings();
+      const rawAmt = Number(req.body?.amountKz);
+      const amountKz =
+        approvalStatus === 'aprovado'
+          ? Number.isFinite(rawAmt) && rawAmt >= 0
+            ? Math.round(rawAmt)
+            : settings.planPriceKz
+          : 0;
+      const paymentMethod: PaymentMethod = isValidPaymentMethod(req.body?.paymentMethod)
+        ? req.body.paymentMethod
+        : 'multicaixa_express';
+      const notes = String(req.body?.notes ?? '').trim().slice(0, 240);
+
+      const passwordHash = hashPassword(password);
+      const user = await createAdminUser({
+        displayName,
+        phone,
+        email,
+        passwordHash,
+        approvalStatus,
+        amountKz,
+        paymentMethod,
+        notes: notes || 'Cadastro manual pelo administrador',
+      });
+      res.status(201).json({ user });
+    } catch (error: unknown) {
+      const statusCode = (error as { statusCode?: number })?.statusCode ?? 500;
+      const message = error instanceof Error ? error.message : 'Erro ao cadastrar usuário.';
+      if (statusCode >= 500) {
+        console.error('POST /api/admin/users failed:', error);
+      }
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.patch('/api/admin/users/:id/password', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (me.role !== 'admin') {
+        res.status(403).json({ error: 'Acesso restrito a administradores.' });
+        return;
+      }
+      const userId = Number.parseInt(String(req.params.id), 10);
+      const newPassword = String(req.body?.newPassword ?? '');
+      if (!Number.isFinite(userId)) {
+        res.status(400).json({ error: 'ID de usuário inválido.' });
+        return;
+      }
+      if (newPassword.length < 6) {
+        res.status(400).json({ error: 'A nova senha deve ter pelo menos 6 caracteres.' });
+        return;
+      }
+      const passwordHash = hashPassword(newPassword);
+      const updated = await updateUserPasswordHash(userId, passwordHash);
+      res.json({ user: updated });
+    } catch (error: unknown) {
+      const statusCode = (error as { statusCode?: number })?.statusCode ?? 500;
+      const message = error instanceof Error ? error.message : 'Erro ao alterar senha.';
+      if (statusCode >= 500) {
+        console.error('PATCH /api/admin/users/:id/password failed:', error);
+      }
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.get('/api/admin/users', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (me.role !== 'admin') {
+        res.status(403).json({ error: 'Acesso restrito a administradores.' });
+        return;
+      }
+      const rows = await listAllUsers();
+      res.json({ users: rows });
+    } catch (error: unknown) {
+      console.error('GET /api/admin/users failed:', error);
+      const message = error instanceof Error ? error.message : 'Erro ao listar usuários.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.put('/api/admin/payment-settings', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (me.role !== 'admin') {
+        res.status(403).json({ error: 'Acesso restrito a administradores.' });
+        return;
+      }
+      const check = sanitizePaymentSettingsInput(req.body ?? {});
+      if (!check.valid) {
+        const firstErr =
+          Object.values(check.errors)[0] ?? 'Verifique os dados de pagamento informados.';
+        res.status(400).json({ error: firstErr, errors: check.errors });
+        return;
+      }
+      const saved = await savePaymentSettings(check.data);
+      res.json({ settings: saved });
+    } catch (error: unknown) {
+      console.error('PUT /api/admin/payment-settings failed:', error);
+      const message =
+        error instanceof Error ? error.message : 'Erro ao salvar dados de pagamento.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.patch('/api/admin/users/:id/approval', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (me.role !== 'admin') {
+        res.status(403).json({ error: 'Acesso restrito a administradores.' });
+        return;
+      }
+      const userId = Number.parseInt(String(req.params.id), 10);
+      const status = req.body?.approvalStatus;
+      if (
+        !Number.isInteger(userId) ||
+        userId <= 0 ||
+        (status !== 'pendente' && status !== 'aprovado' && status !== 'arquivado')
+      ) {
+        res.status(400).json({ error: 'Parâmetros de aprovação inválidos.' });
+        return;
+      }
+      const settings = await getPaymentSettings();
+      const rawAmount = Number(req.body?.amountKz);
+      const amountKz =
+        status === 'aprovado'
+          ? Number.isFinite(rawAmount) && rawAmount > 0
+            ? Math.round(rawAmount)
+            : settings.planPriceKz
+          : 0;
+      const paymentMethod = isValidPaymentMethod(req.body?.paymentMethod)
+        ? req.body.paymentMethod
+        : undefined;
+      const notes =
+        typeof req.body?.notes === 'string' && req.body.notes.trim()
+          ? req.body.notes.trim().slice(0, 240)
+          : undefined;
+
+      const updated = await setUserApprovalStatus(userId, status, {
+        amountKz,
+        paymentMethod,
+        notes,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Usuário não encontrado.' });
+        return;
+      }
+      res.json({ user: updated });
+    } catch (error: unknown) {
+      console.error('PATCH /api/admin/users/:id/approval failed:', error);
+      const message = error instanceof Error ? error.message : 'Erro ao aprovar usuário.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.delete('/api/admin/users/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (me.role !== 'admin') {
+        res.status(403).json({ error: 'Acesso restrito a administradores.' });
+        return;
+      }
+      const userId = Number.parseInt(String(req.params.id), 10);
+      if (!Number.isInteger(userId) || userId <= 0) {
+        res.status(400).json({ error: 'Identificador inválido.' });
+        return;
+      }
+      if (userId === me.id) {
+        res.status(400).json({ error: 'Não é possível eliminar a sua própria conta.' });
+        return;
+      }
+      const outcome = await deleteArchivedUserTransaction(userId);
+      if (!outcome.deleted) {
+        if (outcome.reason === 'not_found') {
+          res.status(404).json({ error: 'Transação não encontrada.' });
+          return;
+        }
+        if (outcome.reason === 'forbidden_admin') {
+          res.status(403).json({ error: 'Não é possível eliminar uma conta de administrador.' });
+          return;
+        }
+        res.status(400).json({
+          error: 'Recuse e mova para Arquivados antes de eliminar esta transação.',
+        });
+        return;
+      }
+      res.json({ deleted: true, email: outcome.email });
+    } catch (error: unknown) {
+      console.error('DELETE /api/admin/users/:id failed:', error);
+      const message =
+        error instanceof Error ? error.message : 'Erro ao eliminar transação arquivada.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // =========================================================================
+  // Projects linked to Google Drive (Approved Users or Admin Only)
+  // =========================================================================
+  app.get('/api/projects', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const user = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (user.role !== 'admin' && user.approvalStatus !== 'aprovado') {
+        res.status(403).json({ error: 'Acesso disponível após aprovação do pagamento.' });
+        return;
+      }
+      const rows = await listProjectsForUid(req.user!.uid);
+      res.json({ projects: rows });
+    } catch (error: unknown) {
+      console.error('GET /api/projects failed:', error);
+      const message = error instanceof Error ? error.message : 'Erro ao listar projetos.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/projects', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const user = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (user.role !== 'admin' && user.approvalStatus !== 'aprovado') {
+        res.status(403).json({ error: 'Acesso disponível após aprovação do pagamento.' });
+        return;
+      }
+      const title = String(req.body?.title ?? '').trim();
+      if (!title) {
+        res.status(400).json({ error: 'Informe um título para o projeto.' });
+        return;
+      }
+      const saved = await createProjectForUser({
+        userId: user.id,
+        title,
+        projectType: String(req.body?.projectType ?? 'casa'),
+        driveFileId: String(req.body?.driveFileId ?? ''),
+        driveWebViewLink: String(req.body?.driveWebViewLink ?? ''),
+        summary: String(req.body?.summary ?? ''),
+        payloadJson:
+          typeof req.body?.payloadJson === 'string'
+            ? req.body.payloadJson
+            : JSON.stringify(req.body?.payload ?? {}),
+      });
+      res.status(201).json({ project: saved });
+    } catch (error: unknown) {
+      console.error('POST /api/projects failed:', error);
+      const message = error instanceof Error ? error.message : 'Erro ao salvar projeto.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.patch('/api/projects/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const user = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (user.role !== 'admin' && user.approvalStatus !== 'aprovado') {
+        res.status(403).json({ error: 'Acesso disponível após aprovação do pagamento.' });
+        return;
+      }
+      const id = Number.parseInt(String(req.params.id), 10);
+      if (!Number.isFinite(id)) {
+        res.status(400).json({ error: 'ID de projeto inválido.' });
+        return;
+      }
+      const title = typeof req.body?.title === 'string' ? req.body.title.trim() : undefined;
+      const summary = typeof req.body?.summary === 'string' ? req.body.summary : undefined;
+      const projectType = typeof req.body?.projectType === 'string' ? req.body.projectType : undefined;
+      const payloadJson =
+        typeof req.body?.payloadJson === 'string'
+          ? req.body.payloadJson
+          : req.body?.payload !== undefined
+            ? JSON.stringify(req.body.payload)
+            : undefined;
+
+      if (title !== undefined && !title) {
+        res.status(400).json({ error: 'O nome do projeto não pode ficar vazio.' });
+        return;
+      }
+
+      const updated = await updateProjectForUid(req.user!.uid, id, {
+        title,
+        summary,
+        projectType,
+        payloadJson,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Projeto não encontrado.' });
+        return;
+      }
+      res.json({ project: updated });
+    } catch (error: unknown) {
+      console.error('PATCH /api/projects/:id failed:', error);
+      const message = error instanceof Error ? error.message : 'Erro ao atualizar projeto.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.delete('/api/projects/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const id = Number.parseInt(String(req.params.id), 10);
+      if (!Number.isFinite(id)) {
+        res.status(400).json({ error: 'ID de projeto inválido.' });
+        return;
+      }
+      const deleted = await deleteProjectForUid(req.user!.uid, id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Projeto não encontrado.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error: unknown) {
+      console.error('DELETE /api/projects/:id failed:', error);
+      const message = error instanceof Error ? error.message : 'Erro ao excluir projeto.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // =========================================================================
+  // Server-side Gemini Intelligence (Approved Users or Admin Only)
+  // =========================================================================
+  app.post('/api/ai/floorplan', requireAuth, async (req: AuthRequest, res) => {
+    const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+    if (me.role !== 'admin' && me.approvalStatus !== 'aprovado') {
+      res.status(403).json({ error: 'Acesso disponível após aprovação do pagamento.' });
+      return;
+    }
+
+    const brief = String(req.body?.prompt ?? '').trim();
+    const projectName = String(req.body?.projectName ?? '').trim().slice(0, 90);
+    const customExtras = String(req.body?.customExtras ?? '').trim().slice(0, 280);
+    const previousSummary = String(req.body?.previousSummary ?? '').trim().slice(0, 420);
+    const rawVariation = Number(req.body?.variationIndex);
+    const variationIndex =
+      Number.isFinite(rawVariation) && rawVariation >= 0 ? Math.floor(rawVariation) : 0;
+    const rawSeed = Number(req.body?.seed);
+    const seed =
+      Number.isFinite(rawSeed) && rawSeed > 0
+        ? Math.floor(rawSeed) % 2_000_000_000
+        : Math.floor(Math.random() * 1_000_000_000) + 1;
+
+    const rawStyle = String(req.body?.architecturalStyle ?? 'livre');
+    const architecturalStyle: ArchitecturalStyle =
+      rawStyle in ARCHITECTURAL_STYLE_LABELS ? (rawStyle as ArchitecturalStyle) : 'livre';
+
+    const rawType = String(req.body?.buildingType ?? 'casa');
+    const buildingType: BuildingType =
+      rawType in BUILDING_TYPE_LABELS ? (rawType as BuildingType) : 'casa';
+    const rawArchetype = String(req.body?.archetype ?? '');
+    const archetype: BuildingArchetype | undefined =
+      rawArchetype in ARCHETYPE_LABELS ? (rawArchetype as BuildingArchetype) : undefined;
+    const rawModules = Array.isArray(req.body?.modules) ? req.body.modules : [];
+    const modules: ProjectModule[] = rawModules.filter(
+      (m: unknown): m is ProjectModule => typeof m === 'string' && m in MODULE_LABELS,
+    );
+
+    const requestedWidth = Number(req.body?.plotWidth);
+    const requestedDepth = Number(req.body?.plotDepth);
+    const requestedStories = Number(req.body?.stories);
+    const safeWidth =
+      Number.isFinite(requestedWidth) && requestedWidth >= 6 && requestedWidth <= 60
+        ? Math.round(requestedWidth * 10) / 10
+        : null;
+    const safeDepth =
+      Number.isFinite(requestedDepth) && requestedDepth >= 8 && requestedDepth <= 80
+        ? Math.round(requestedDepth * 10) / 10
+        : null;
+    const safeStories =
+      Number.isFinite(requestedStories) && requestedStories >= 1 && requestedStories <= 10
+        ? Math.round(requestedStories)
+        : null;
+
+    if (!brief && !customExtras && modules.length === 0) {
+      res.status(400).json({ error: 'Descreva sua ideia ou escolha ao menos um extra para gerar a planta.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Chave Gemini não configurada no servidor. Verifique Configurações > Segredos.',
+      });
+      return;
+    }
+
+    const strategy = LAYOUT_STRATEGIES[variationIndex % LAYOUT_STRATEGIES.length];
+
+    try {
+      const moduleLabelsText =
+        modules.length > 0 ? modules.map((m) => MODULE_LABELS[m]).join(', ') : 'nenhum extra marcado';
+      const constraints = [
+        projectName ? `Nome escolhido pelo cliente para o projeto: "${projectName}".` : '',
+        `Tipo de edificação: ${BUILDING_TYPE_LABELS[buildingType]} (${buildingType}).`,
+        archetype ? `Base sugerida: ${ARCHETYPE_LABELS[archetype]}.` : '',
+        `Estilo arquitetônico internacional (opcional): ${ARCHITECTURAL_STYLE_LABELS[architecturalStyle]}. ${ARCHITECTURAL_STYLE_PROMPTS[architecturalStyle]}`,
+        `Estratégia espacial desta opção (Ideia #${variationIndex + 1} — ${strategy.label}): ${strategy.instruction}`,
+        `Extras selecionados: ${moduleLabelsText}.`,
+        customExtras ? `Extras e cômodos pedidos livremente pelo cliente: ${customExtras}.` : '',
+        safeWidth && safeDepth
+          ? `Dimensões exatas do lote: ${safeWidth}m de largura por ${safeDepth}m de comprimento.`
+          : '',
+        safeStories
+          ? `Quantidade de pavimentos: ${safeStories} (1=Térreo, 2=Térreo+1º Andar, ..., até ${safeStories} pisos).`
+          : '',
+        previousSummary
+          ? `OBRIGATÓRIO VARIAR: NÃO repita o mesmo desenho anterior (${previousSummary}). Proponha uma distribuição espacial realmente diferente, mudando posição das zonas, orientação da sala/cozinha/quartos e proporções.`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'Você é um arquiteto premiado do Habita Studio com domínio de arquitetura contemporânea da Europa, Estados Unidos, Mediterrâneo, Japão e Trópicos. Sua missão é criar plantas baixas originais, humanas e NÃO padronizadas (nunca repita o mesmo retângulo genérico). Respeite rigorosamente as dimensões em metros do lote, com 5 a 12 compartimentos SEM sobreposição (cada x+width <= plotWidth-0.6 e z+depth <= plotDepth-0.6, mínimo 0.6m de recuo). Paredes externas 0.20m e internas 0.15m. Use kinds válidos: living, kitchen, bedroom, bath, office, terrace, nave, altar, retail, storage, dining, garage, corridor, closet, annex. Tudo em Português.',
+        input: `${constraints} Pedido do cliente: ${brief || 'Crie uma planta moderna, funcional e bem iluminada para este terreno.'}`,
+        generation_config: { seed },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              subtitle: { type: 'string' },
+              plotWidth: { type: 'number' },
+              plotDepth: { type: 'number' },
+              wallHeight: { type: 'number' },
+              stories: { type: 'integer' },
+              hasPool: { type: 'boolean' },
+              hasPergola: { type: 'boolean' },
+              wallColor: { type: 'string' },
+              roofColor: { type: 'string' },
+              accentColor: { type: 'string' },
+              memorial: { type: 'string' },
+              rooms: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    name: { type: 'string' },
+                    x: { type: 'number' },
+                    z: { type: 'number' },
+                    width: { type: 'number' },
+                    depth: { type: 'number' },
+                    kind: { type: 'string' },
+                    floorColor: { type: 'string' },
+                  },
+                  required: ['id', 'name', 'x', 'z', 'width', 'depth', 'kind', 'floorColor'],
+                },
+              },
+            },
+            required: [
+              'title',
+              'subtitle',
+              'plotWidth',
+              'plotDepth',
+              'wallHeight',
+              'stories',
+              'hasPool',
+              'hasPergola',
+              'wallColor',
+              'roofColor',
+              'accentColor',
+              'memorial',
+              'rooms',
+            ],
+          },
+        },
+      });
+
+      const raw = interaction.output_text?.trim();
+      if (!raw) {
+        res.status(502).json({ error: 'A IA não retornou uma planta válida.' });
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      const normalized = normalizeFloorPlanSpec(parsed, {
+        title: projectName || undefined,
+        buildingType,
+        archetype,
+        architecturalStyle,
+        layoutStrategy: strategy.label,
+        customExtras: customExtras || undefined,
+        modules,
+        plotWidth: safeWidth ?? undefined,
+        plotDepth: safeDepth ?? undefined,
+        stories: safeStories ?? undefined,
+      });
+      res.json({ floorplan: normalized, strategy: strategy.label, seed });
+    } catch (error: unknown) {
+      console.error('POST /api/ai/floorplan failed:', error);
+      res.status(502).json({
+        error: 'Não foi possível gerar a planta com Gemini agora. Tente novamente.',
+      });
+    }
+  });
+
+  app.post('/api/ai/chat-floorplan', requireAuth, async (req: AuthRequest, res) => {
+    const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+    if (me.role !== 'admin' && me.approvalStatus !== 'aprovado') {
+      res.status(403).json({ error: 'Acesso disponível após aprovação do pagamento.' });
+      return;
+    }
+
+    const message = String(req.body?.message ?? '').trim().slice(0, 600);
+    if (!message) {
+      res.status(400).json({ error: 'Escreva o que você deseja no projeto.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Chave Gemini não configurada no servidor. Verifique Configurações > Segredos.',
+      });
+      return;
+    }
+
+    const currentPlan = req.body?.currentFloorPlan && typeof req.body.currentFloorPlan === 'object'
+      ? req.body.currentFloorPlan
+      : null;
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-6) : [];
+    const historySummary = rawHistory
+      .map((m: { role?: unknown; text?: unknown }) => {
+        const who = m?.role === 'assistant' ? 'Arquiteto' : 'Cliente';
+        return `${who}: ${String(m?.text ?? '').trim().slice(0, 220)}`;
+      })
+      .filter(Boolean)
+      .join('\n');
+
+    const currentSummary = currentPlan
+      ? `Projeto atual: "${String(currentPlan.title ?? 'Projeto')}", tipo=${String(currentPlan.buildingType ?? 'casa')}, estilo=${String(currentPlan.architecturalStyle ?? 'livre')}, lote=${Number(currentPlan.plotWidth) || 12}m x ${Number(currentPlan.plotDepth) || 18}m, pisos=${Number(currentPlan.stories) || 1}, piscina=${Boolean(currentPlan.hasPool)}. Cômodos atuais: ${
+          Array.isArray(currentPlan.rooms)
+            ? currentPlan.rooms
+                .slice(0, 14)
+                .map((r: { name?: unknown; x?: unknown; z?: unknown; width?: unknown; depth?: unknown; kind?: unknown }) =>
+                  `${String(r?.name ?? '')}(${Number(r?.x ?? 0).toFixed(1)},${Number(r?.z ?? 0).toFixed(1)} ${Number(r?.width ?? 0).toFixed(1)}x${Number(r?.depth ?? 0).toFixed(1)} ${String(r?.kind ?? '')})`,
+                )
+                .join('; ')
+            : 'nenhum'
+        }.`
+      : '';
+
+    const seed = Math.floor(Math.random() * 1_900_000_000) + 1;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'Você é o arquiteto simpático e direto do Habita Studio, falando em Português simples com pessoas leigas. ' +
+          'Quando o cliente pedir para criar, alterar, mudar o estilo (livre, europeu, americano, tropical, mediterraneo, japones), adicionar cômodos, piscina, loja, anexo, varanda ou mudar andares/medidas: defina shouldUpdatePlan=true e retorne uma planta COMPLETA e coerente em floorplan (5 a 12 cômodos SEM sobreposição, respeitando x+width <= plotWidth-0.6 e z+depth <= plotDepth-0.6, recuo mínimo 0.6m). ' +
+          'Quando o cliente apenas fizer uma dúvida ou pergunta de opinião (sem pedir mudança na planta): defina shouldUpdatePlan=false e responda de forma útil e curta em reply (2 a 3 frases). ' +
+          'Tipos válidos (buildingType): casa, igreja, escritorio, loja, restaurante. Estilos válidos (architecturalStyle): livre, europeu, americano, tropical, mediterraneo, japones. Kinds válidos: living, kitchen, bedroom, bath, office, terrace, nave, altar, retail, storage, dining, garage, corridor, closet, annex. ' +
+          'Responda sempre de forma calorosa, curta e clara em Português.',
+        input: [
+          currentSummary,
+          historySummary ? `Histórico recente:\n${historySummary}` : '',
+          `Nova mensagem do cliente: ${message}`,
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        generation_config: { seed },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              reply: { type: 'string' },
+              shouldUpdatePlan: { type: 'boolean' },
+              floorplan: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  subtitle: { type: 'string' },
+                  buildingType: { type: 'string' },
+                  architecturalStyle: { type: 'string' },
+                  plotWidth: { type: 'number' },
+                  plotDepth: { type: 'number' },
+                  wallHeight: { type: 'number' },
+                  stories: { type: 'integer' },
+                  hasPool: { type: 'boolean' },
+                  hasPergola: { type: 'boolean' },
+                  wallColor: { type: 'string' },
+                  roofColor: { type: 'string' },
+                  accentColor: { type: 'string' },
+                  memorial: { type: 'string' },
+                  rooms: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        id: { type: 'string' },
+                        name: { type: 'string' },
+                        x: { type: 'number' },
+                        z: { type: 'number' },
+                        width: { type: 'number' },
+                        depth: { type: 'number' },
+                        kind: { type: 'string' },
+                        floorColor: { type: 'string' },
+                      },
+                      required: ['id', 'name', 'x', 'z', 'width', 'depth', 'kind', 'floorColor'],
+                    },
+                  },
+                },
+                required: ['rooms'],
+              },
+            },
+            required: ['reply', 'shouldUpdatePlan'],
+          },
+        },
+      });
+
+      const raw = interaction.output_text?.trim();
+      if (!raw) {
+        res.status(502).json({ error: 'Não recebi resposta agora. Tente novamente.' });
+        return;
+      }
+      const parsed = JSON.parse(raw) as {
+        reply?: string;
+        shouldUpdatePlan?: boolean;
+        floorplan?: Record<string, unknown>;
+      };
+
+      const reply = String(parsed.reply ?? '').trim() || 'Entendido! Atualizei seu projeto.';
+      const rawFp = parsed.floorplan;
+      const hasValidRooms =
+        Boolean(parsed.shouldUpdatePlan) &&
+        rawFp &&
+        Array.isArray(rawFp.rooms) &&
+        rawFp.rooms.length >= 3;
+
+      if (!hasValidRooms || !rawFp) {
+        res.json({ reply, shouldUpdatePlan: false });
+        return;
+      }
+
+      const candidateStyle = String(rawFp.architecturalStyle ?? currentPlan?.architecturalStyle ?? 'livre');
+      const architecturalStyle: ArchitecturalStyle =
+        candidateStyle in ARCHITECTURAL_STYLE_LABELS
+          ? (candidateStyle as ArchitecturalStyle)
+          : 'livre';
+      const candidateType = String(rawFp.buildingType ?? currentPlan?.buildingType ?? 'casa');
+      const buildingType: BuildingType =
+        candidateType in BUILDING_TYPE_LABELS ? (candidateType as BuildingType) : 'casa';
+
+      const normalized = normalizeFloorPlanSpec(rawFp, {
+        title: String(currentPlan?.title ?? rawFp.title ?? '').trim() || undefined,
+        buildingType,
+        architecturalStyle,
+        layoutStrategy: 'Chat do Projeto',
+      });
+      res.json({ reply, shouldUpdatePlan: true, floorplan: normalized });
+    } catch (error: unknown) {
+      console.error('POST /api/ai/chat-floorplan failed:', error);
+      res.status(502).json({
+        error: 'Não consegui responder agora no chat. Tente novamente em instantes.',
+      });
+    }
+  });
+
+  app.post('/api/ai/svg-layers', requireAuth, async (req: AuthRequest, res) => {
+    const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+    if (me.role !== 'admin' && me.approvalStatus !== 'aprovado') {
+      res.status(403).json({ error: 'Acesso disponível após aprovação do pagamento.' });
+      return;
+    }
+
+    const prompt = String(req.body?.prompt ?? '').trim();
+    if (!prompt) {
+      res.status(400).json({ error: 'Descreva o desenho arquitetônico em camadas SVG.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Chave Gemini não configurada no servidor.',
+      });
+      return;
+    }
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'Você gera ilustrações arquitetônicas vetoriais limpas em SVG (viewBox="0 0 720 480") com 4 a 5 camadas <g id="layer-..." data-layer-name="..."> bem organizadas e textos <text data-editable-text="true"> em Português. Responda APENAS com JSON contendo { "title": string, "svg": string }.',
+        input: `Gere um desenho arquitetônico em camadas SVG editáveis: ${prompt}`,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              svg: { type: 'string' },
+            },
+            required: ['title', 'svg'],
+          },
+        },
+      });
+
+      const raw = interaction.output_text?.trim();
+      if (!raw) {
+        res.status(502).json({ error: 'A IA não retornou um SVG válido.' });
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      res.json({ title: parsed.title, svg: parsed.svg });
+    } catch (error: unknown) {
+      console.error('POST /api/ai/svg-layers failed:', error);
+      res.status(502).json({ error: 'Falha ao gerar camadas SVG com IA.' });
+    }
+  });
+
+  app.post('/api/ai/email-draft', requireAuth, async (req: AuthRequest, res) => {
+    const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+    if (me.role !== 'admin' && me.approvalStatus !== 'aprovado') {
+      res.status(403).json({ error: 'Acesso disponível após aprovação do pagamento.' });
+      return;
+    }
+
+    const projectTitle = String(req.body?.projectTitle ?? 'Projeto Residencial');
+    const summary = String(req.body?.summary ?? '');
+    const driveLink = String(req.body?.driveLink ?? '');
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({ error: 'Chave Gemini não configurada no servidor.' });
+      return;
+    }
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'Redija um e-mail profissional, cordial e objetivo em Português em nome de um estúdio de arquitetura (Habita Studio) apresentando um projeto ao cliente. Retorne JSON { "subject": string, "body": string }.',
+        input: `Projeto: ${projectTitle}. Resumo: ${summary}. Link no Google Drive: ${driveLink || '(será anexado)'}.`,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              subject: { type: 'string' },
+              body: { type: 'string' },
+            },
+            required: ['subject', 'body'],
+          },
+        },
+      });
+      const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+      res.json({ subject: parsed.subject, body: parsed.body });
+    } catch (error: unknown) {
+      console.error('POST /api/ai/email-draft failed:', error);
+      res.status(502).json({ error: 'Não foi possível gerar o rascunho de e-mail com IA.' });
+    }
+  });
+
+}
+
+registerRoutes();
+
+async function startServer() {
+  if (isProduction) {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Habita Studio server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+if (!isVercel) {
+  startServer().catch((err) => {
+    console.error('Failed to start Habita Studio server:', err);
+    process.exit(1);
+  });
+}
+
+export default app;

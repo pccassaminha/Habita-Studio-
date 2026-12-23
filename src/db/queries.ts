@@ -1,0 +1,776 @@
+import crypto from 'node:crypto';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { db } from './index.ts';
+import { billingEntries, paymentSettings, projects, users } from './schema.ts';
+import {
+  DEFAULT_PAYMENT_SETTINGS,
+  type PaymentMethod,
+  type PaymentSettings,
+} from '../logic/paymentSettings.ts';
+
+const ADMIN_EMAILS = new Set(['grupocassaminha@gmail.com']);
+
+const SAFE_USER_COLUMNS = {
+  id: users.id,
+  uid: users.uid,
+  email: users.email,
+  displayName: users.displayName,
+  phone: users.phone,
+  authProvider: users.authProvider,
+  role: users.role,
+  approvalStatus: users.approvalStatus,
+  selectedPaymentMethod: users.selectedPaymentMethod,
+  paymentConfirmedAt: users.paymentConfirmedAt,
+  paymentReference: users.paymentReference,
+  driveFolderId: users.driveFolderId,
+  createdAt: users.createdAt,
+  updatedAt: users.updatedAt,
+};
+
+export interface BillingEntryWithUser {
+  id: number;
+  userId: number;
+  userName: string;
+  userEmail: string;
+  userPhone: string;
+  amountKz: number;
+  paymentMethod: string;
+  source: string;
+  notes: string;
+  paidAt: Date | string;
+}
+
+export interface BillingSummary {
+  totalBilledKz: number;
+  currentMonthBilledKz: number;
+  pendingPotentialKz: number;
+  paidClientsCount: number;
+  approvedCount: number;
+  pendingCount: number;
+  totalUsersCount: number;
+  conversionRate: number;
+  byMethod: {
+    multicaixa_express: number;
+    transferencia_iban: number;
+    referencia: number;
+    outro: number;
+  };
+  entries: BillingEntryWithUser[];
+}
+
+export async function getOrCreateUser(uid: string, email: string, displayName = '') {
+  try {
+    const normalizedEmail = email.trim().toLowerCase();
+    const isDefaultAdmin = ADMIN_EMAILS.has(normalizedEmail);
+    const result = await db
+      .insert(users)
+      .values({
+        uid,
+        email: normalizedEmail,
+        displayName,
+        authProvider: uid.startsWith('email:') ? 'email' : 'google',
+        role: isDefaultAdmin ? 'admin' : 'user',
+        approvalStatus: isDefaultAdmin ? 'aprovado' : 'pendente',
+      })
+      .onConflictDoUpdate({
+        target: users.uid,
+        set: {
+          email: normalizedEmail,
+          displayName: sql`CASE WHEN ${users.displayName} <> '' THEN ${users.displayName} ELSE ${displayName} END`,
+          updatedAt: new Date(),
+        },
+      })
+      .returning(SAFE_USER_COLUMNS);
+    return result[0];
+  } catch (error) {
+    console.error('Database user upsert failed:', error);
+    throw new Error('Não foi possível sincronizar o perfil do usuário.', { cause: error });
+  }
+}
+
+export async function registerEmailUser(params: {
+  email: string;
+  displayName: string;
+  phone: string;
+  passwordHash: string;
+}) {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const cleanName = params.displayName.trim().slice(0, 120);
+  const cleanPhone = params.phone.trim().slice(0, 32);
+
+  const existing = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.email, normalizedEmail))
+    .limit(1);
+
+  if (existing.length > 0) {
+    const dupError = new Error('Já existe uma conta cadastrada com este e-mail.');
+    (dupError as { statusCode?: number }).statusCode = 409;
+    throw dupError;
+  }
+
+  const isDefaultAdmin = ADMIN_EMAILS.has(normalizedEmail);
+  const uid = `email:${crypto.randomUUID()}`;
+
+  try {
+    const result = await db
+      .insert(users)
+      .values({
+        uid,
+        email: normalizedEmail,
+        displayName: cleanName,
+        phone: cleanPhone,
+        authProvider: 'email',
+        passwordHash: params.passwordHash,
+        role: isDefaultAdmin ? 'admin' : 'user',
+        approvalStatus: isDefaultAdmin ? 'aprovado' : 'pendente',
+      })
+      .returning(SAFE_USER_COLUMNS);
+    return result[0];
+  } catch (error) {
+    console.error('Database registerEmailUser failed:', error);
+    throw new Error('Não foi possível criar a conta. Tente novamente.', { cause: error });
+  }
+}
+
+export async function createAdminUser(params: {
+  email: string;
+  displayName: string;
+  phone: string;
+  passwordHash: string;
+  approvalStatus: 'pendente' | 'aprovado';
+  amountKz?: number;
+  paymentMethod?: PaymentMethod;
+  notes?: string;
+}) {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const cleanName = params.displayName.trim().slice(0, 120);
+  const cleanPhone = params.phone.trim().slice(0, 32);
+
+  const existing = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.email, normalizedEmail))
+    .limit(1);
+
+  if (existing.length > 0) {
+    const dupError = new Error('Já existe uma conta cadastrada com este e-mail.');
+    (dupError as { statusCode?: number }).statusCode = 409;
+    throw dupError;
+  }
+
+  const uid = `email:${crypto.randomUUID()}`;
+  const now = new Date();
+  const safeMethod: PaymentMethod = params.paymentMethod ?? 'multicaixa_express';
+
+  try {
+    return await db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(users)
+        .values({
+          uid,
+          email: normalizedEmail,
+          displayName: cleanName,
+          phone: cleanPhone,
+          authProvider: 'email',
+          passwordHash: params.passwordHash,
+          role: 'user',
+          approvalStatus: params.approvalStatus,
+          selectedPaymentMethod: params.approvalStatus === 'aprovado' ? safeMethod : '',
+          paymentConfirmedAt: params.approvalStatus === 'aprovado' ? now : null,
+        })
+        .returning(SAFE_USER_COLUMNS);
+
+      const newUser = inserted[0];
+      const safeAmount =
+        typeof params.amountKz === 'number' && Number.isFinite(params.amountKz) && params.amountKz > 0
+          ? Math.round(params.amountKz)
+          : 0;
+
+      if (params.approvalStatus === 'aprovado' && safeAmount > 0) {
+        await tx.insert(billingEntries).values({
+          userId: newUser.id,
+          amountKz: safeAmount,
+          paymentMethod: safeMethod,
+          source: 'cadastro_admin',
+          notes: (params.notes ?? 'Cadastro e ativação manual pelo administrador').slice(0, 240),
+          paidAt: now,
+        });
+      }
+
+      return newUser;
+    });
+  } catch (error) {
+    console.error('Database createAdminUser failed:', error);
+    throw new Error('Não foi possível cadastrar o usuário manualmente.', { cause: error });
+  }
+}
+
+export async function updateUserPasswordHash(userId: number, passwordHash: string) {
+  const rows = await db
+    .select({
+      id: users.id,
+      email: users.email,
+      displayName: users.displayName,
+      authProvider: users.authProvider,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  const target = rows[0];
+  if (!target) {
+    const notFound = new Error('Usuário não encontrado.');
+    (notFound as { statusCode?: number }).statusCode = 404;
+    throw notFound;
+  }
+
+  if (target.authProvider !== 'email') {
+    const badReq = new Error(
+      'Esta conta entra com Google. A senha só pode ser alterada para contas criadas com e-mail.',
+    );
+    (badReq as { statusCode?: number }).statusCode = 400;
+    throw badReq;
+  }
+
+  const updated = await db
+    .update(users)
+    .set({
+      passwordHash,
+      updatedAt: new Date(),
+    })
+    .where(eq(users.id, userId))
+    .returning(SAFE_USER_COLUMNS);
+
+  return updated[0] ?? null;
+}
+
+export async function findEmailUserForLogin(email: string) {
+  const normalizedEmail = email.trim().toLowerCase();
+  try {
+    const rows = await db
+      .select({
+        ...SAFE_USER_COLUMNS,
+        passwordHash: users.passwordHash,
+      })
+      .from(users)
+      .where(and(eq(users.email, normalizedEmail), eq(users.authProvider, 'email')))
+      .limit(1);
+    return rows[0] ?? null;
+  } catch (error) {
+    console.error('Database findEmailUserForLogin failed:', error);
+    throw new Error('Não foi possível verificar as credenciais.', { cause: error });
+  }
+}
+
+export async function completeUserProfile(
+  uid: string,
+  displayName: string,
+  phone: string,
+) {
+  try {
+    const result = await db
+      .update(users)
+      .set({
+        displayName: displayName.trim().slice(0, 120),
+        phone: phone.trim().slice(0, 32),
+        updatedAt: new Date(),
+      })
+      .where(eq(users.uid, uid))
+      .returning(SAFE_USER_COLUMNS);
+    return result[0] ?? null;
+  } catch (error) {
+    console.error('Database completeUserProfile failed:', error);
+    throw new Error('Não foi possível atualizar seu nome e telefone.', { cause: error });
+  }
+}
+
+export async function recordUserPaymentConfirmation(
+  uid: string,
+  method: PaymentMethod,
+) {
+  try {
+    const now = new Date();
+    const result = await db
+      .update(users)
+      .set({
+        selectedPaymentMethod: method,
+        paymentConfirmedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(users.uid, uid))
+      .returning(SAFE_USER_COLUMNS);
+    return result[0] ?? null;
+  } catch (error) {
+    console.error('Database recordUserPaymentConfirmation failed:', error);
+    throw new Error('Não foi possível registrar a confirmação de pagamento.', { cause: error });
+  }
+}
+
+export async function updateUserDriveFolder(uid: string, driveFolderId: string) {
+  try {
+    const result = await db
+      .update(users)
+      .set({
+        driveFolderId: driveFolderId.slice(0, 180),
+        updatedAt: new Date(),
+      })
+      .where(eq(users.uid, uid))
+      .returning(SAFE_USER_COLUMNS);
+    return result[0] ?? null;
+  } catch (error) {
+    console.error('Database drive folder update failed:', error);
+    throw new Error('Não foi possível salvar o vínculo da pasta do Google Drive.', { cause: error });
+  }
+}
+
+export async function listAllUsers() {
+  try {
+    return await db
+      .select(SAFE_USER_COLUMNS)
+      .from(users)
+      .orderBy(desc(users.createdAt))
+      .limit(300);
+  } catch (error) {
+    console.error('Database listAllUsers failed:', error);
+    throw new Error('Não foi possível listar os usuários cadastrados.', { cause: error });
+  }
+}
+
+export async function setUserApprovalStatus(
+  userId: number,
+  approvalStatus: 'pendente' | 'aprovado' | 'arquivado',
+  billing?: {
+    amountKz?: number;
+    paymentMethod?: PaymentMethod;
+    notes?: string;
+  },
+) {
+  try {
+    return await db.transaction(async (tx) => {
+      const existingRows = await tx
+        .select(SAFE_USER_COLUMNS)
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      const existing = existingRows[0];
+      if (!existing) return null;
+
+      const updatedRows = await tx
+        .update(users)
+        .set({
+          approvalStatus,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, userId))
+        .returning(SAFE_USER_COLUMNS);
+
+      const updated = updatedRows[0] ?? null;
+
+      // Record a real billing entry when approving a previously pending user (or when explicit positive amount provided)
+      const safeAmount =
+        typeof billing?.amountKz === 'number' &&
+        Number.isFinite(billing.amountKz) &&
+        billing.amountKz > 0
+          ? Math.round(billing.amountKz)
+          : 0;
+
+      if (
+        updated &&
+        approvalStatus === 'aprovado' &&
+        existing.approvalStatus !== 'aprovado' &&
+        safeAmount > 0
+      ) {
+        const method: PaymentMethod =
+          billing?.paymentMethod ??
+          (existing.selectedPaymentMethod === 'transferencia_iban' ||
+          existing.selectedPaymentMethod === 'referencia' ||
+          existing.selectedPaymentMethod === 'multicaixa_express'
+            ? existing.selectedPaymentMethod
+            : 'multicaixa_express');
+
+        await tx.insert(billingEntries).values({
+          userId: updated.id,
+          amountKz: safeAmount,
+          paymentMethod: method,
+          source: 'aprovacao_admin',
+          notes: (billing?.notes ?? 'Pagamento confirmado e aprovado pelo administrador').slice(0, 240),
+          paidAt: new Date(),
+        });
+      }
+
+      return updated;
+    });
+  } catch (error) {
+    console.error('Database approval status update failed:', error);
+    throw new Error('Não foi possível atualizar o status de aprovação.', { cause: error });
+  }
+}
+
+export async function deleteArchivedUserTransaction(userId: number): Promise<
+  | { deleted: true; email: string }
+  | { deleted: false; reason: 'not_found' | 'forbidden_admin' | 'not_archived' }
+> {
+  try {
+    return await db.transaction(async (tx) => {
+      const existingRows = await tx
+        .select({
+          id: users.id,
+          email: users.email,
+          role: users.role,
+          approvalStatus: users.approvalStatus,
+        })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      const existing = existingRows[0];
+      if (!existing) return { deleted: false, reason: 'not_found' as const };
+      if (existing.role === 'admin') return { deleted: false, reason: 'forbidden_admin' as const };
+      if (existing.approvalStatus !== 'arquivado') {
+        return { deleted: false, reason: 'not_archived' as const };
+      }
+      await tx.delete(users).where(eq(users.id, userId));
+      return { deleted: true, email: existing.email };
+    });
+  } catch (error) {
+    console.error('Database deleteArchivedUserTransaction failed:', error);
+    throw new Error('Não foi possível eliminar a transação arquivada.', { cause: error });
+  }
+}
+
+export async function createBillingEntry(params: {
+  userId: number;
+  amountKz: number;
+  paymentMethod: PaymentMethod;
+  source: string;
+  notes?: string;
+}) {
+  try {
+    const inserted = await db
+      .insert(billingEntries)
+      .values({
+        userId: params.userId,
+        amountKz: Math.max(0, Math.round(params.amountKz)),
+        paymentMethod: params.paymentMethod,
+        source: params.source.slice(0, 60),
+        notes: (params.notes ?? '').slice(0, 240),
+        paidAt: new Date(),
+      })
+      .returning();
+    return inserted[0] ?? null;
+  } catch (error) {
+    console.error('Database createBillingEntry failed:', error);
+    throw new Error('Não foi possível registrar o faturamento.', { cause: error });
+  }
+}
+
+export async function listBillingEntriesWithUsers(limit = 100): Promise<BillingEntryWithUser[]> {
+  try {
+    const rows = await db
+      .select({
+        id: billingEntries.id,
+        userId: billingEntries.userId,
+        userName: users.displayName,
+        userEmail: users.email,
+        userPhone: users.phone,
+        amountKz: billingEntries.amountKz,
+        paymentMethod: billingEntries.paymentMethod,
+        source: billingEntries.source,
+        notes: billingEntries.notes,
+        paidAt: billingEntries.paidAt,
+      })
+      .from(billingEntries)
+      .innerJoin(users, eq(billingEntries.userId, users.id))
+      .orderBy(desc(billingEntries.paidAt))
+      .limit(limit);
+    return rows;
+  } catch (error) {
+    console.error('Database listBillingEntriesWithUsers failed:', error);
+    return [];
+  }
+}
+
+export async function getBillingSummary(planPriceKz: number): Promise<BillingSummary> {
+  try {
+    const [allUsers, entries] = await Promise.all([
+      listAllUsers(),
+      listBillingEntriesWithUsers(200),
+    ]);
+
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+
+    let totalBilledKz = 0;
+    let currentMonthBilledKz = 0;
+    const paidUserIds = new Set<number>();
+    const byMethod = {
+      multicaixa_express: 0,
+      transferencia_iban: 0,
+      referencia: 0,
+      outro: 0,
+    };
+
+    for (const entry of entries) {
+      const amt = Number(entry.amountKz) || 0;
+      totalBilledKz += amt;
+      paidUserIds.add(entry.userId);
+      const ts = new Date(entry.paidAt).getTime();
+      if (Number.isFinite(ts) && ts >= monthStart) {
+        currentMonthBilledKz += amt;
+      }
+      if (entry.paymentMethod === 'multicaixa_express') {
+        byMethod.multicaixa_express += amt;
+      } else if (entry.paymentMethod === 'transferencia_iban') {
+        byMethod.transferencia_iban += amt;
+      } else if (entry.paymentMethod === 'referencia') {
+        byMethod.referencia += amt;
+      } else {
+        byMethod.outro += amt;
+      }
+    }
+
+    const clientUsers = allUsers.filter((u) => u.role !== 'admin');
+    const approvedCount = clientUsers.filter((u) => u.approvalStatus === 'aprovado').length;
+    const pendingCount = clientUsers.filter((u) => u.approvalStatus === 'pendente').length;
+    const activePoolCount = approvedCount + pendingCount;
+    const totalUsersCount = activePoolCount;
+    const pendingPotentialKz = pendingCount * Math.max(0, Math.round(planPriceKz));
+    const conversionRate =
+      totalUsersCount > 0 ? Math.round((approvedCount / totalUsersCount) * 100) : 0;
+
+    return {
+      totalBilledKz,
+      currentMonthBilledKz,
+      pendingPotentialKz,
+      paidClientsCount: Math.max(paidUserIds.size, approvedCount),
+      approvedCount,
+      pendingCount,
+      totalUsersCount,
+      conversionRate,
+      byMethod,
+      entries,
+    };
+  } catch (error) {
+    console.error('Database getBillingSummary failed:', error);
+    return {
+      totalBilledKz: 0,
+      currentMonthBilledKz: 0,
+      pendingPotentialKz: 0,
+      paidClientsCount: 0,
+      approvedCount: 0,
+      pendingCount: 0,
+      totalUsersCount: 0,
+      conversionRate: 0,
+      byMethod: {
+        multicaixa_express: 0,
+        transferencia_iban: 0,
+        referencia: 0,
+        outro: 0,
+      },
+      entries: [],
+    };
+  }
+}
+
+export async function countAllProjects() {
+  try {
+    const [row] = await db.select({ total: sql<number>`count(*)::int` }).from(projects);
+    return row?.total ?? 0;
+  } catch (error) {
+    console.error('Database countAllProjects failed:', error);
+    return 0;
+  }
+}
+
+export async function listProjectsForUid(uid: string) {
+  try {
+    return await db
+      .select({
+        id: projects.id,
+        title: projects.title,
+        projectType: projects.projectType,
+        driveFileId: projects.driveFileId,
+        driveWebViewLink: projects.driveWebViewLink,
+        summary: projects.summary,
+        payloadJson: projects.payloadJson,
+        createdAt: projects.createdAt,
+        updatedAt: projects.updatedAt,
+      })
+      .from(projects)
+      .innerJoin(users, eq(projects.userId, users.id))
+      .where(eq(users.uid, uid))
+      .orderBy(desc(projects.updatedAt))
+      .limit(50);
+  } catch (error) {
+    console.error('Database listProjectsForUid failed:', error);
+    throw new Error('Não foi possível carregar os projetos salvos.', { cause: error });
+  }
+}
+
+export async function createProjectForUser(params: {
+  userId: number;
+  title: string;
+  projectType: string;
+  driveFileId: string;
+  driveWebViewLink: string;
+  summary: string;
+  payloadJson: string;
+}) {
+  try {
+    const result = await db
+      .insert(projects)
+      .values({
+        userId: params.userId,
+        title: params.title.slice(0, 140),
+        projectType: params.projectType.slice(0, 40),
+        driveFileId: params.driveFileId.slice(0, 200),
+        driveWebViewLink: params.driveWebViewLink.slice(0, 500),
+        summary: params.summary.slice(0, 500),
+        payloadJson: params.payloadJson.slice(0, 100_000),
+      })
+      .returning();
+    return result[0];
+  } catch (error) {
+    console.error('Database createProjectForUser failed:', error);
+    throw new Error('Não foi possível registrar o projeto.', { cause: error });
+  }
+}
+
+export async function updateProjectForUid(
+  uid: string,
+  projectId: number,
+  updates: {
+    title?: string;
+    projectType?: string;
+    summary?: string;
+    payloadJson?: string;
+  },
+) {
+  try {
+    const userRow = await db.select({ id: users.id }).from(users).where(eq(users.uid, uid)).limit(1);
+    if (!userRow[0]) return null;
+
+    const patch: {
+      title?: string;
+      projectType?: string;
+      summary?: string;
+      payloadJson?: string;
+      updatedAt: Date;
+    } = { updatedAt: new Date() };
+
+    if (typeof updates.title === 'string' && updates.title.trim()) {
+      patch.title = updates.title.trim().slice(0, 140);
+    }
+    if (typeof updates.projectType === 'string' && updates.projectType.trim()) {
+      patch.projectType = updates.projectType.trim().slice(0, 40);
+    }
+    if (typeof updates.summary === 'string') {
+      patch.summary = updates.summary.slice(0, 500);
+    }
+    if (typeof updates.payloadJson === 'string') {
+      patch.payloadJson = updates.payloadJson.slice(0, 100_000);
+    }
+
+    const updated = await db
+      .update(projects)
+      .set(patch)
+      .where(and(eq(projects.id, projectId), eq(projects.userId, userRow[0].id)))
+      .returning();
+    return updated[0] ?? null;
+  } catch (error) {
+    console.error('Database updateProjectForUid failed:', error);
+    throw new Error('Não foi possível atualizar o projeto.', { cause: error });
+  }
+}
+
+export async function deleteProjectForUid(uid: string, projectId: number) {
+  try {
+    const userRow = await db.select({ id: users.id }).from(users).where(eq(users.uid, uid)).limit(1);
+    if (!userRow[0]) return false;
+
+    const deleted = await db
+      .delete(projects)
+      .where(and(eq(projects.id, projectId), eq(projects.userId, userRow[0].id)))
+      .returning({ id: projects.id });
+    return deleted.length > 0;
+  } catch (error) {
+    console.error('Database deleteProjectForUid failed:', error);
+    throw new Error('Não foi possível remover o projeto.', { cause: error });
+  }
+}
+
+const PAYMENT_SETTINGS_COLUMNS = {
+  planPriceKz: paymentSettings.planPriceKz,
+  iban: paymentSettings.iban,
+  ibanHolder: paymentSettings.ibanHolder,
+  bankName: paymentSettings.bankName,
+  multicaixaExpressNumber: paymentSettings.multicaixaExpressNumber,
+  referenceEntityCode: paymentSettings.referenceEntityCode,
+  referenceEntityName: paymentSettings.referenceEntityName,
+  referenceNumber: paymentSettings.referenceNumber,
+  whatsappSupportNumber: paymentSettings.whatsappSupportNumber,
+};
+
+export async function getPaymentSettings(): Promise<PaymentSettings> {
+  try {
+    const rows = await db
+      .select(PAYMENT_SETTINGS_COLUMNS)
+      .from(paymentSettings)
+      .orderBy(paymentSettings.id)
+      .limit(1);
+
+    if (rows[0]) {
+      return rows[0];
+    }
+
+    const inserted = await db
+      .insert(paymentSettings)
+      .values(DEFAULT_PAYMENT_SETTINGS)
+      .returning(PAYMENT_SETTINGS_COLUMNS);
+
+    return inserted[0] ?? DEFAULT_PAYMENT_SETTINGS;
+  } catch (error) {
+    console.error('Database getPaymentSettings failed:', error);
+    return DEFAULT_PAYMENT_SETTINGS;
+  }
+}
+
+export async function savePaymentSettings(next: PaymentSettings): Promise<PaymentSettings> {
+  try {
+    const existing = await db
+      .select({ id: paymentSettings.id })
+      .from(paymentSettings)
+      .orderBy(paymentSettings.id)
+      .limit(1);
+
+    if (existing[0]) {
+      const updated = await db
+        .update(paymentSettings)
+        .set({
+          planPriceKz: next.planPriceKz,
+          iban: next.iban,
+          ibanHolder: next.ibanHolder,
+          bankName: next.bankName,
+          multicaixaExpressNumber: next.multicaixaExpressNumber,
+          referenceEntityCode: next.referenceEntityCode,
+          referenceEntityName: next.referenceEntityName,
+          referenceNumber: next.referenceNumber,
+          whatsappSupportNumber: next.whatsappSupportNumber,
+          updatedAt: new Date(),
+        })
+        .where(eq(paymentSettings.id, existing[0].id))
+        .returning(PAYMENT_SETTINGS_COLUMNS);
+      return updated[0] ?? next;
+    }
+
+    const inserted = await db
+      .insert(paymentSettings)
+      .values(next)
+      .returning(PAYMENT_SETTINGS_COLUMNS);
+    return inserted[0] ?? next;
+  } catch (error) {
+    console.error('Database savePaymentSettings failed:', error);
+    throw new Error('Não foi possível salvar as configurações de pagamento.', { cause: error });
+  }
+}

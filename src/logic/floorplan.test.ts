@@ -1,0 +1,325 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  ARCHETYPE_LABELS,
+  ARCHITECTURAL_STYLE_PALETTES,
+  FLOORPLAN_PRESETS,
+  LAYOUT_STRATEGIES,
+  buildEditableLayeredSvg,
+  buildTechnicalA3Svg,
+  calculateTotalArea,
+  computeAreaBreakdown,
+  estimateConstructionCost,
+  formatKwanza,
+  generateCustomFloorPlan,
+  generateModularFloorPlan,
+  normalizeFloorPlanSpec,
+  type ArchitecturalStyle,
+  type BuildingArchetype,
+} from './floorplan';
+import {
+  DEFAULT_PROJECT_TEMPLATES,
+  instantiateProjectTemplate,
+} from './projectCatalog';
+import {
+  validateLoginInput,
+  validateRegisterInput,
+} from './validation';
+
+test('calculateTotalArea sums rooms accurately across 1 to 4 floors', () => {
+  const single = FLOORPLAN_PRESETS.casa_compacta;
+  const singleArea = calculateTotalArea(single.rooms, 1);
+  const twoFloorArea = calculateTotalArea(single.rooms, 2);
+  const threeFloorArea = calculateTotalArea(single.rooms, 3);
+  const fourFloorArea = calculateTotalArea(single.rooms, 4);
+
+  assert.ok(singleArea > 50 && singleArea < 120, `Unexpected single story area: ${singleArea}`);
+  assert.ok(twoFloorArea > singleArea);
+  assert.ok(threeFloorArea > twoFloorArea);
+  assert.ok(fourFloorArea > threeFloorArea);
+});
+
+test('generateCustomFloorPlan supports exact terrain size, multi-story floors, and non-residential types', () => {
+  const church = generateCustomFloorPlan({
+    buildingType: 'igreja',
+    plotWidth: 20,
+    plotDepth: 30,
+    stories: 2,
+  });
+  assert.equal(church.buildingType, 'igreja');
+  assert.equal(church.plotWidth, 20);
+  assert.equal(church.plotDepth, 30);
+  assert.equal(church.stories, 2);
+  assert.ok(church.rooms.some((r) => r.kind === 'nave'));
+
+  const office = generateCustomFloorPlan({
+    buildingType: 'escritorio',
+    plotWidth: 16,
+    plotDepth: 18,
+    stories: 4,
+  });
+  assert.equal(office.buildingType, 'escritorio');
+  assert.equal(office.stories, 4);
+  assert.ok(office.rooms.some((r) => r.name.includes('Open Space')));
+
+  const shop = generateCustomFloorPlan({
+    buildingType: 'loja',
+    plotWidth: 10,
+    plotDepth: 14,
+    stories: 3,
+  });
+  assert.equal(shop.buildingType, 'casa'); // Modular casa + lojinha/farmácia
+  assert.equal(shop.stories, 3);
+  assert.ok(shop.rooms.some((r) => r.kind === 'retail'));
+});
+
+test('generateModularFloorPlan creates architect layouts with toggleable shop, annex, and pool', () => {
+  const shopHouse = generateModularFloorPlan({
+    archetype: 'casa_loja',
+    modules: ['loja_anexa', 'anexo_alugar', 'piscina'],
+    plotWidth: 12,
+    plotDepth: 22,
+    stories: 1,
+  });
+  assert.ok(shopHouse.rooms.some((r) => r.id === 'loja_frente'));
+  assert.ok(shopHouse.rooms.some((r) => r.id === 'anexo_studio'));
+  assert.equal(shopHouse.hasPool, true);
+  assert.ok((shopHouse.openings?.length ?? 0) > 0);
+  assert.ok((shopHouse.furniture?.length ?? 0) > 0);
+
+  const withoutShop = generateModularFloorPlan({
+    archetype: 'vivenda_t2',
+    modules: [],
+    plotWidth: 12,
+    plotDepth: 18,
+    stories: 1,
+  });
+  assert.ok(!withoutShop.rooms.some((r) => r.id === 'loja_frente'));
+  assert.ok(!withoutShop.rooms.some((r) => r.id === 'anexo_studio'));
+});
+
+test('normalizeFloorPlanSpec clamps invalid coordinates and populates openings/furniture', () => {
+  const normalized = normalizeFloorPlanSpec(
+    {
+      title: 'Casa Gemini Teste',
+      plotWidth: 10,
+      plotDepth: 14,
+      stories: 2,
+      wallColor: 'not-a-color',
+      rooms: [
+        { id: 'r1', name: 'Sala', x: -5, z: -2, width: 5, depth: 5, kind: 'living', floorColor: '#EEE8DD' },
+        { id: 'r2', name: 'Quarto', x: 5.5, z: 1, width: 4, depth: 4, kind: 'bedroom', floorColor: '#EFE7D4' },
+      ],
+    },
+    { buildingType: 'casa' },
+  );
+  assert.equal(normalized.plotWidth, 10);
+  assert.equal(normalized.plotDepth, 14);
+  assert.equal(normalized.wallColor, '#F3F0EA');
+  assert.ok(normalized.rooms.every((r) => r.x >= 0 && r.z >= 0 && r.x + r.width <= normalized.plotWidth));
+  assert.ok((normalized.openings?.length ?? 0) > 0);
+  assert.ok((normalized.furniture?.length ?? 0) > 0);
+});
+
+test('computeAreaBreakdown matches exact room math and occupancy ratio', () => {
+  const spec = FLOORPLAN_PRESETS.casa_terrea;
+  const breakdown = computeAreaBreakdown(spec, 0);
+  assert.equal(breakdown.terrainArea, spec.plotWidth * spec.plotDepth);
+  const sumRooms = spec.rooms.reduce((s, r) => s + r.width * r.depth, 0);
+  assert.ok(Math.abs(breakdown.usefulRoomsArea - sumRooms) < 0.05);
+  assert.ok(breakdown.occupancyPercent > 0 && breakdown.occupancyPercent <= 100);
+});
+
+test('estimateConstructionCost returns bounded Kz estimate including pool addon', () => {
+  const withPool = estimateConstructionCost({
+    ...FLOORPLAN_PRESETS.casa_terrea,
+    hasPool: true,
+  });
+  const withoutPool = estimateConstructionCost({
+    ...FLOORPLAN_PRESETS.casa_terrea,
+    hasPool: false,
+  });
+
+  assert.ok(withPool.minKz > withoutPool.minKz);
+  assert.ok(withPool.maxKz > withPool.minKz);
+  assert.equal(formatKwanza(4900), '4.900 Kz');
+});
+
+test('buildEditableLayeredSvg supports furniture toggle and interactive element ids', () => {
+  const withFurn = buildEditableLayeredSvg(FLOORPLAN_PRESETS.casa_terrea, 0, {
+    showFurniture: true,
+    interactive: true,
+  });
+  assert.ok(withFurn.includes('id="layer-terreno"'));
+  assert.ok(withFurn.includes('id="layer-estrutura"'));
+  assert.ok(withFurn.includes('id="layer-esquadrias"'));
+  assert.ok(withFurn.includes('id="layer-mobiliario"'));
+  assert.ok(withFurn.includes('id="layer-anotacoes"'));
+  assert.ok(withFurn.includes('data-opening-id='));
+  assert.ok(withFurn.includes('data-furniture-id='));
+
+  const noFurn = buildEditableLayeredSvg(FLOORPLAN_PRESETS.casa_terrea, 0, {
+    showFurniture: false,
+    interactive: true,
+  });
+  assert.ok(!noFurn.includes('data-furniture-id='));
+  assert.ok(noFurn.includes('Planta técnica limpa'));
+
+  const svgUpper = buildEditableLayeredSvg(FLOORPLAN_PRESETS.sobrado_moderno, 1);
+  assert.ok(svgUpper.includes('1º Andar'));
+});
+
+test('buildTechnicalA3Svg generates clean A3 sheet with zero furniture and escaped client details', () => {
+  const svg = buildTechnicalA3Svg(FLOORPLAN_PRESETS.casa_terrea, {
+    floorIndex: 0,
+    clientName: 'Pedro <Teste> & Família',
+    clientPhone: '+244 923 555 111',
+  });
+  assert.ok(svg.includes('viewBox="0 0 1680 1188"'));
+  assert.ok(svg.includes('data-clean-technical="true"'));
+  assert.ok(!svg.includes('data-furniture-id='));
+  assert.ok(svg.includes('QUADRO DE ÁREAS (m²)'));
+  assert.ok(svg.includes('ESPECIFICAÇÕES TÉCNICAS'));
+  assert.ok(svg.includes('HABITA STUDIO'));
+  assert.ok(svg.includes('Pedro &lt;Teste&gt; &amp; Família'));
+  assert.ok(svg.includes('+244 923 555 111'));
+  assert.ok(svg.includes('PLANTA TÉCNICA OFICIAL LIMPA'));
+});
+
+test('validateRegisterInput and validateLoginInput enforce email, phone, and password constraints', () => {
+  const badReg = validateRegisterInput({
+    displayName: 'A',
+    phone: '12',
+    email: 'sem-arroba',
+    password: '123',
+    confirmPassword: '456',
+  });
+  assert.equal(badReg.valid, false);
+  assert.ok(badReg.errors.displayName);
+  assert.ok(badReg.errors.phone);
+  assert.ok(badReg.errors.email);
+  assert.ok(badReg.errors.password);
+  assert.ok(badReg.errors.confirmPassword);
+
+  const goodReg = validateRegisterInput({
+    displayName: 'Paulo Mateus',
+    phone: '+244 923 111 222',
+    email: 'paulo@exemplo.ao',
+    password: 'segura123',
+    confirmPassword: 'segura123',
+  });
+  assert.equal(goodReg.valid, true);
+
+  assert.equal(validateLoginInput({ email: 'invalido', password: '' }).valid, false);
+  assert.equal(validateLoginInput({ email: 'paulo@exemplo.ao', password: 'segura123' }).valid, true);
+});
+
+test('supports optional international styles, free extras, layout strategies, and custom editable project title in A3 PDF', () => {
+  assert.ok(LAYOUT_STRATEGIES.length >= 6);
+  const strategyIds = new Set(LAYOUT_STRATEGIES.map((s) => s.id));
+  assert.equal(strategyIds.size, LAYOUT_STRATEGIES.length);
+
+  const modular = generateModularFloorPlan({
+    archetype: 'vivenda_t3',
+    architecturalStyle: 'japones',
+    layoutStrategy: 'Pátio Central',
+    customExtras: 'closet amplo e sala de leitura silenciosa',
+    modules: ['patio_interno', 'escritorio_casa', 'lavandaria'],
+    plotWidth: 14,
+    plotDepth: 22,
+    stories: 2,
+    title: 'Residência Jardim do Sol',
+  });
+  assert.equal(modular.architecturalStyle, 'japones');
+  assert.equal(modular.layoutStrategy, 'Pátio Central');
+  assert.equal(modular.customExtras, 'closet amplo e sala de leitura silenciosa');
+  assert.equal(modular.title, 'Residência Jardim do Sol');
+  assert.ok(modular.rooms.some((r) => r.id === 'patio_interno'));
+  assert.ok(modular.rooms.some((r) => r.id === 'escritorio_casa'));
+  assert.ok(modular.rooms.some((r) => r.id === 'lavandaria_extra'));
+
+  const normalized = normalizeFloorPlanSpec(
+    {
+      title: 'Título Genérico IA',
+      plotWidth: 12,
+      plotDepth: 18,
+      stories: 1,
+      rooms: [
+        { id: 'r1', name: 'Sala', x: 1, z: 1, width: 5, depth: 5, kind: 'living', floorColor: '#EEE8DD' },
+        { id: 'r2', name: 'Quarto', x: 6, z: 1, width: 4, depth: 4, kind: 'bedroom', floorColor: '#EFE7D4' },
+      ],
+    },
+    {
+      title: 'Casa da Família Mendes',
+      architecturalStyle: 'mediterraneo',
+      layoutStrategy: 'Planta em L',
+      customExtras: 'despensa oculta',
+    },
+  );
+  assert.equal(normalized.title, 'Casa da Família Mendes');
+  assert.equal(normalized.architecturalStyle, 'mediterraneo');
+  assert.equal(normalized.layoutStrategy, 'Planta em L');
+  assert.equal(normalized.customExtras, 'despensa oculta');
+
+  const a3 = buildTechnicalA3Svg(normalized, {
+    floorIndex: 0,
+    clientName: 'Ana Mendes',
+    clientPhone: '+244 923 444 555',
+  });
+  assert.ok(a3.includes('Casa da Família Mendes'));
+  assert.ok(a3.includes('CASA DA FAMÍLIA MENDES'));
+  assert.ok(a3.includes('Mediterrâneo'));
+});
+
+test('ARCHITECTURAL_STYLE_PALETTES assigns distinct roof silhouettes and colors to all 7 house styles including Chinês', () => {
+  const styles = Object.keys(ARCHITECTURAL_STYLE_PALETTES) as ArchitecturalStyle[];
+  assert.equal(styles.length, 7);
+  assert.ok(styles.includes('chines'));
+  const roofTypes = new Set(styles.map((s) => ARCHITECTURAL_STYLE_PALETTES[s].roofType));
+  assert.equal(roofTypes.size, 7);
+
+  for (const style of styles) {
+    const plan = generateModularFloorPlan({
+      archetype: 'vivenda_t2',
+      architecturalStyle: style,
+      plotWidth: 12,
+      plotDepth: 18,
+      stories: 1,
+    });
+    assert.equal(plan.architecturalStyle, style);
+    assert.equal(plan.roofColor, ARCHITECTURAL_STYLE_PALETTES[style].roofColor);
+    assert.equal(plan.wallColor, ARCHITECTURAL_STYLE_PALETTES[style].wallColor);
+    assert.equal(plan.accentColor, ARCHITECTURAL_STYLE_PALETTES[style].accentColor);
+  }
+});
+
+test('DEFAULT_PROJECT_TEMPLATES provides 100+ starter projects spanning every BuildingArchetype and all 7 styles', () => {
+  const allArchetypes = Object.keys(ARCHETYPE_LABELS) as BuildingArchetype[];
+  const allStyles = Object.keys(ARCHITECTURAL_STYLE_PALETTES) as ArchitecturalStyle[];
+  const coveredArchetypes = new Set(DEFAULT_PROJECT_TEMPLATES.map((t) => t.archetype));
+  const coveredStyles = new Set(DEFAULT_PROJECT_TEMPLATES.map((t) => t.architecturalStyle));
+  const uniqueIds = new Set(DEFAULT_PROJECT_TEMPLATES.map((t) => t.id));
+
+  assert.ok(DEFAULT_PROJECT_TEMPLATES.length >= 100, `Expected 100+ projects, got ${DEFAULT_PROJECT_TEMPLATES.length}`);
+  assert.equal(uniqueIds.size, DEFAULT_PROJECT_TEMPLATES.length);
+
+  for (const arch of allArchetypes) {
+    assert.ok(coveredArchetypes.has(arch), `Missing starter projects for archetype: ${arch}`);
+  }
+  for (const st of allStyles) {
+    assert.ok(coveredStyles.has(st), `Missing starter projects for style: ${st}`);
+  }
+
+  // Spot-instantiate one from every category
+  const seenCat = new Set<string>();
+  for (const tpl of DEFAULT_PROJECT_TEMPLATES) {
+    if (seenCat.has(tpl.category)) continue;
+    seenCat.add(tpl.category);
+    const spec = instantiateProjectTemplate(tpl);
+    assert.equal(spec.archetype, tpl.archetype);
+    assert.equal(spec.title, tpl.title);
+    assert.equal(spec.savedProjectId, undefined);
+    assert.ok(spec.rooms.length >= 2);
+  }
+});
+

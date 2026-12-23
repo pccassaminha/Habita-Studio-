@@ -1,0 +1,3568 @@
+import type { User } from 'firebase/auth';
+import {
+  ARCHETYPE_DESCRIPTIONS,
+  ARCHETYPE_LABELS,
+  ARCHETYPE_TO_BUILDING_TYPE,
+  ARCHITECTURAL_STYLE_HINTS,
+  ARCHITECTURAL_STYLE_LABELS,
+  ARCHITECTURAL_STYLE_PALETTES,
+  BUILDING_TYPE_LABELS,
+  FLOORPLAN_PRESETS,
+  MODULE_LABELS,
+  buildEditableLayeredSvg,
+  buildTechnicalA3Svg,
+  computeAreaBreakdown,
+  estimateConstructionCost,
+  formatKwanza,
+  generateModularFloorPlan,
+  getFloorName,
+  getStoryLabel,
+  normalizeFloorPlanSpec,
+  type ArchitecturalStyle,
+  type BuildingArchetype,
+  type FloorPlanSpec,
+  type ProjectModule,
+} from '../logic/floorplan.ts';
+import DOMPurify from 'dompurify';
+import {
+  DEFAULT_PROJECT_TEMPLATES,
+  TEMPLATE_CATEGORIES,
+  instantiateProjectTemplate,
+  type CatalogProjectTemplate,
+  type TemplateCategoryId,
+} from '../logic/projectCatalog.ts';
+import { createAutoHideScrollTopButton } from './scrollTopButton.ts';
+import { renderBookmarkIconSvg } from './saveIcon.ts';
+import { exportTechnicalA3Pdf } from '../logic/pdfExporter.ts';
+import {
+  DEFAULT_PAYMENT_SETTINGS,
+  type PaymentMethod,
+  type PaymentSettings,
+} from '../logic/paymentSettings.ts';
+import {
+  deriveAccessGate,
+  isValidPhoneNumber,
+  type AccessGate,
+} from '../logic/validation.ts';
+import {
+  authFetch,
+  getWorkspaceAccessToken,
+  resolveApiUrl,
+  signInWithGoogleWorkspace,
+  signOutGoogle,
+  subscribeAuth,
+  type EmailAccountProfile,
+} from '../lib/firebase.ts';
+import type { HabitaXRScene, LightingPreset } from '../scene/HabitaXRScene.ts';
+import { LayeredSvgController } from './svgEditor.ts';
+import {
+  addFurnitureToFirstRoom,
+  addOpeningToFirstRoom,
+  renderElementBottomSheet,
+  type SelectedElementRef,
+} from './elementSheet.ts';
+import { createDriveGmailView } from './driveGmailView.ts';
+import { createHomeView } from './homeView.ts';
+import { createCompleteProfileView } from './completeProfileView.ts';
+import { createPaymentsView, type ConfirmPaymentResult } from './paymentsView.ts';
+import {
+  createAdminView,
+  type AdminBillingSummary,
+  type AdminUserRow,
+} from './adminView.ts';
+import { openAuthModal } from './authModal.ts';
+
+type PortalArea = 'home' | 'complete_profile' | 'payments' | 'user' | 'admin';
+type UserSubTab = 'maquette' | 'floorplan' | 'drive' | 'account';
+
+interface SavedProjectRow {
+  id: number;
+  title: string;
+  projectType: string;
+  summary: string;
+  payloadJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+export class HabitaUI {
+  private root: HTMLElement;
+  private scene: HabitaXRScene;
+
+  private activePortal: PortalArea = 'home';
+  private userSubTab: UserSubTab = 'floorplan';
+  private mobileMenuOpen = false;
+  private dockCollapsed = false;
+
+  private currentFloorPlan: FloorPlanSpec = FLOORPLAN_PRESETS.casa_terrea;
+  private activeFloorIndex = 0;
+  private showFurniture2D = false;
+  private selectedElement: SelectedElementRef | null = null;
+  private selectedArchetype: BuildingArchetype = 'vivenda_t2';
+  private selectedStyle: ArchitecturalStyle = 'livre';
+  private customExtrasText = '';
+  private aiBriefText = '';
+  private selectedModules = new Set<ProjectModule>(['varanda', 'garagem']);
+  private configPanelOpen = false;
+  private isNewProjectMode = false;
+  private newProjectTitleDraft = '';
+  private newProjectTypePicked: BuildingArchetype | '' = '';
+  private newProjectWidthDraft = '';
+  private newProjectDepthDraft = '';
+  private chatMessages: Array<{ role: 'user' | 'assistant'; text: string }> = [
+    {
+      role: 'assistant',
+      text: 'Olá! Escreva o que imagina para o seu projeto (ex.: "casa simples moderna com 3 quartos e varanda", "muda para estilo mediterrâneo" ou "adiciona piscina").',
+    },
+  ];
+  private chatDraft = '';
+  private chatSending = false;
+  private variationCounter = 0;
+  private ideaHistory: FloorPlanSpec[] = [];
+  private ideaHistoryIndex = -1;
+  private savedProjects: SavedProjectRow[] = [];
+  private projectsPanelOpen = false;
+  private projectsLoading = false;
+  private renamingProjectId: number | null = null;
+  private templateCategory: TemplateCategoryId = 'all';
+  private templateSearch = '';
+  private templateShowAll = false;
+  private studioViewMode: 'vitrine' | 'editor' = 'vitrine';
+  private templatePage = 1;
+  private previewingTemplateId: string | null = null;
+  private templateThumbCache = new Map<string, string>();
+  private savingTemplateIds = new Set<string>();
+  private currentLighting: LightingPreset = 'manha';
+  private currentRoofCutaway = false;
+  private currentAutoRotate = true;
+
+  private googleUser: User | null = null;
+  private emailUser: EmailAccountProfile | null = null;
+  private workspaceToken: string | null = null;
+
+  private serverRole = 'user';
+  private serverDisplayName = '';
+  private serverPhone = '';
+  private serverApprovalStatus: 'pendente' | 'aprovado' = 'pendente';
+  private serverSelectedPaymentMethod: PaymentMethod | null = null;
+  private serverPaymentConfirmedAt: string | null = null;
+
+  private managedUsers: AdminUserRow[] = [];
+  private billingSummary: AdminBillingSummary | null = null;
+  private totalProjectsCount = 0;
+  private paymentSettings: PaymentSettings = { ...DEFAULT_PAYMENT_SETTINGS };
+
+  private toastMessage = '';
+  private renderPreviewUrl: string | null = null;
+
+  private svgController: LayeredSvgController | null = null;
+  private currentSvgMarkup = buildEditableLayeredSvg(FLOORPLAN_PRESETS.casa_terrea, 0, {
+    showFurniture: false,
+    interactive: true,
+  });
+
+  private homeView!: ReturnType<typeof createHomeView>;
+  private completeProfileView!: ReturnType<typeof createCompleteProfileView>;
+  private paymentsView!: ReturnType<typeof createPaymentsView>;
+  private adminView!: ReturnType<typeof createAdminView>;
+  private driveView!: ReturnType<typeof createDriveGmailView>;
+
+  private headerEl!: HTMLElement;
+  private mobileDrawerEl!: HTMLElement;
+  private userSubNavEl!: HTMLElement;
+  private bottomDockEl!: HTMLElement;
+  private floorplanModalEl!: HTMLElement;
+  private elementSheetHostEl!: HTMLElement;
+  private pdfModalHostEl!: HTMLElement;
+  private accountViewEl!: HTMLElement;
+  private toastEl!: HTMLElement;
+  private floorplanScrollTop?: ReturnType<typeof createAutoHideScrollTopButton>;
+
+  constructor(root: HTMLElement, scene: HabitaXRScene) {
+    this.root = root;
+    this.scene = scene;
+    this.mount();
+    this.initAuthSubscription();
+    void this.loadPublicPlan();
+  }
+
+  private isSignedIn(): boolean {
+    return Boolean(this.googleUser || this.emailUser);
+  }
+
+  private getSignedInEmail(): string | null {
+    return this.emailUser?.email ?? this.googleUser?.email ?? null;
+  }
+
+  private getSignedInDisplayName(): string {
+    return (
+      this.serverDisplayName ||
+      this.emailUser?.displayName ||
+      this.googleUser?.displayName ||
+      this.getSignedInEmail() ||
+      ''
+    );
+  }
+
+  private getAccessGate(): AccessGate {
+    return deriveAccessGate({
+      isSignedIn: this.isSignedIn(),
+      role: this.serverRole,
+      approvalStatus: this.serverApprovalStatus,
+      displayName: this.serverDisplayName || this.emailUser?.displayName || this.googleUser?.displayName || '',
+      phone: this.serverPhone || this.emailUser?.phone || '',
+    });
+  }
+
+  private showToast(msg: string) {
+    this.toastMessage = msg;
+    this.toastEl.textContent = msg;
+    this.toastEl.classList.remove('hidden');
+    window.setTimeout(() => {
+      if (this.toastMessage === msg) {
+        this.toastEl.classList.add('hidden');
+      }
+    }, 4400);
+  }
+
+  private resetServerProfileState() {
+    this.serverRole = 'user';
+    this.serverDisplayName = '';
+    this.serverPhone = '';
+    this.serverApprovalStatus = 'pendente';
+    this.serverSelectedPaymentMethod = null;
+    this.serverPaymentConfirmedAt = null;
+    this.managedUsers = [];
+    this.billingSummary = null;
+    this.totalProjectsCount = 0;
+    this.savedProjects = [];
+    this.savingTemplateIds.clear();
+    this.projectsPanelOpen = false;
+    this.renamingProjectId = null;
+    this.homeView?.setSavedTemplateIds([]);
+  }
+
+  private mount() {
+    this.root.innerHTML = '';
+
+    // 1. Clean single-row Header
+    this.headerEl = document.createElement('header');
+    this.headerEl.className =
+      'pointer-auto fixed inset-x-0 top-0 z-40 flex h-14 items-center justify-between gap-2 border-b border-[#DED9CF] bg-[#F7F6F2] px-3.5 md:px-6';
+    this.root.append(this.headerEl);
+
+    // 1b. Mobile Navigation Drawer (only for signed-in users with portals)
+    this.mobileDrawerEl = document.createElement('div');
+    this.mobileDrawerEl.className =
+      'pointer-auto fixed inset-x-0 top-14 z-40 border-b border-[#DED9CF] bg-[#F7F6F2] px-4 py-3 shadow-lg md:hidden hidden';
+    this.mobileDrawerEl.setAttribute('aria-label', 'Menu móvel');
+    this.root.append(this.mobileDrawerEl);
+
+    // 2. Secondary Sub-Nav Bar (visible only inside Meu Estúdio for approved/admin users)
+    this.userSubNavEl = document.createElement('nav');
+    this.userSubNavEl.setAttribute('aria-label', 'Ferramentas do Meu Estúdio');
+    this.userSubNavEl.className =
+      'pointer-auto fixed inset-x-0 top-14 z-35 flex h-11 items-center justify-between gap-2 border-b border-[#E4DFD4] bg-white px-2.5 sm:px-6 overflow-x-auto no-scrollbar hidden';
+    this.root.append(this.userSubNavEl);
+
+    // 3. Public Home View with Demo Preview
+    this.homeView = createHomeView({
+      onOpenUserArea: (subTab = 'floorplan', presetKey) => {
+        if (presetKey && FLOORPLAN_PRESETS[presetKey]) {
+          this.applyNewFloorPlan(FLOORPLAN_PRESETS[presetKey]);
+        }
+        this.setPortal('user', subTab);
+      },
+      onOpenAuthModal: (mode) => this.launchAuthModal(mode),
+      onOpenPaymentsPage: () => this.setPortal('payments'),
+      onOpenCompleteProfile: () => this.setPortal('complete_profile'),
+      onSaveTemplate: (tpl) => this.saveTemplateToMyProjects(tpl),
+    });
+    this.root.append(this.homeView.element);
+
+    // 4. Mandatory Complete Profile View (blocking screen for Google sign-ins missing full name/phone)
+    this.completeProfileView = createCompleteProfileView({
+      onSubmit: (displayName, phone) => this.submitCompleteProfile(displayName, phone),
+      onSignOut: () => this.handleSignOut(),
+    });
+    this.completeProfileView.element.classList.add('hidden');
+    this.root.append(this.completeProfileView.element);
+
+    // 5. Payment Page (single-method selector + direct WhatsApp confirmation)
+    this.paymentsView = createPaymentsView({
+      onConfirmPayment: (method) => this.submitPaymentConfirmation(method),
+      onOpenStudio: () => this.setPortal('user', 'maquette'),
+      onSignOut: () => {
+        void this.handleSignOut();
+      },
+    });
+    this.paymentsView.element.classList.add('hidden');
+    this.root.append(this.paymentsView.element);
+
+    // 6. Admin View v2 (4 tabs: Faturamento, Aprovações, Clientes Ativos, Configurações)
+    this.adminView = createAdminView({
+      onToggleUserApproval: async (user, nextStatus, billing) => {
+        if (this.getAccessGate() !== 'admin') return;
+        try {
+          const res = await authFetch(`/api/admin/users/${user.id}/approval`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              approvalStatus: nextStatus,
+              amountKz: billing?.amountKz,
+              paymentMethod: billing?.paymentMethod,
+            }),
+          });
+          if (!res.ok) {
+            const data = (await res.json().catch(() => ({}))) as { error?: string };
+            this.showToast(data.error ?? 'Não foi possível atualizar o status no servidor.');
+            return;
+          }
+          await this.loadDbAdminOverview();
+          this.showToast(
+            nextStatus === 'aprovado'
+              ? `${user.displayName || user.email} aprovado e lançado no Faturamento!`
+              : nextStatus === 'arquivado'
+                ? `${user.displayName || user.email} recusado e movido para Arquivados.`
+                : `Status de ${user.displayName || user.email} atualizado para Pendente.`,
+          );
+        } catch {
+          this.showToast('Erro de ligação ao atualizar o status do usuário.');
+        }
+      },
+      onDeleteArchivedUser: async (user) => {
+        if (this.getAccessGate() !== 'admin') return;
+        try {
+          const res = await authFetch(`/api/admin/users/${user.id}`, {
+            method: 'DELETE',
+          });
+          if (!res.ok) {
+            const data = (await res.json().catch(() => ({}))) as { error?: string };
+            this.showToast(data.error ?? 'Não foi possível eliminar a transação arquivada.');
+            return;
+          }
+          await this.loadDbAdminOverview();
+          this.showToast(`Transação de ${user.displayName || user.email} eliminada.`);
+        } catch {
+          this.showToast('Erro de ligação ao eliminar a transação.');
+        }
+      },
+      onCreateManualUser: async (payload) => {
+        if (this.getAccessGate() !== 'admin') {
+          return { ok: false, error: 'Apenas administradores podem cadastrar usuários.' };
+        }
+        try {
+          const res = await authFetch('/api/admin/users', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          if (!res.ok) {
+            return { ok: false, error: data.error ?? 'Não foi possível cadastrar o usuário.' };
+          }
+          await this.loadDbAdminOverview();
+          this.showToast(`Usuário ${payload.displayName} cadastrado com sucesso!`);
+          return { ok: true };
+        } catch {
+          return { ok: false, error: 'Erro de ligação ao cadastrar usuário.' };
+        }
+      },
+      onResetUserPassword: async (userId, newPassword) => {
+        if (this.getAccessGate() !== 'admin') {
+          return { ok: false, error: 'Apenas administradores podem alterar senhas.' };
+        }
+        try {
+          const res = await authFetch(`/api/admin/users/${userId}/password`, {
+            method: 'PATCH',
+            body: JSON.stringify({ newPassword }),
+          });
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          if (!res.ok) {
+            return { ok: false, error: data.error ?? 'Erro ao atualizar a senha.' };
+          }
+          this.showToast('Senha atualizada com segurança!');
+          return { ok: true };
+        } catch {
+          return { ok: false, error: 'Erro de ligação ao alterar senha.' };
+        }
+      },
+      onSavePaymentSettings: async (nextSettings) => {
+        if (this.getAccessGate() !== 'admin') return false;
+        try {
+          const res = await authFetch('/api/admin/payment-settings', {
+            method: 'PUT',
+            body: JSON.stringify(nextSettings),
+          });
+          if (!res.ok) {
+            const data = (await res.json().catch(() => ({}))) as { error?: string };
+            this.showToast(data.error ?? 'Erro ao salvar configurações no servidor.');
+            return false;
+          }
+          const data = (await res.json()) as { settings?: PaymentSettings };
+          this.paymentSettings = data.settings ?? { ...nextSettings };
+          this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
+          this.refreshPaymentsView();
+          this.refreshAdminView();
+          this.showToast('Configurações de pagamento e WhatsApp salvas!');
+          return true;
+        } catch {
+          this.showToast('Erro de ligação ao salvar configurações.');
+          return false;
+        }
+      },
+      onRefreshData: async () => {
+        await Promise.all([this.loadPaymentSettings(), this.loadDbAdminOverview()]);
+        this.refreshAdminView();
+        this.showToast('Dados administrativos atualizados.');
+      },
+      onOpenUserArea: () => {
+        this.setPortal('user', 'floorplan');
+      },
+    });
+    this.adminView.element.classList.add('hidden');
+    this.root.append(this.adminView.element);
+
+    // 7. Collapsible Bottom Control Dock (Maquete 3D)
+    this.bottomDockEl = document.createElement('div');
+    this.bottomDockEl.className =
+      'pointer-auto fixed bottom-3 left-1/2 z-30 w-[min(940px,95vw)] -translate-x-1/2 hidden';
+    this.root.append(this.bottomDockEl);
+
+    // 8. 2D Editable Layered SVG & Terrain/Multi-Story Configurator View
+    this.floorplanModalEl = document.createElement('section');
+    this.floorplanModalEl.className =
+      'pointer-auto fixed inset-x-0 top-[6.25rem] bottom-0 z-30 overflow-y-auto overflow-x-hidden bg-[#F6F4EF] hidden';
+    this.floorplanModalEl.setAttribute('aria-label', 'Editor de Planta Baixa 2D e Configurador de Terreno');
+    this.root.append(this.floorplanModalEl);
+
+    this.floorplanScrollTop = createAutoHideScrollTopButton(this.floorplanModalEl);
+    this.floorplanScrollTop.setEnabled(false);
+    this.root.append(this.floorplanScrollTop.button);
+
+    // 8b. Bottom Sheet host for tap-to-edit doors/windows/furniture
+    this.elementSheetHostEl = document.createElement('div');
+    this.elementSheetHostEl.className = 'pointer-auto';
+    this.root.append(this.elementSheetHostEl);
+
+    // 8c. Official A3 PDF preview/download modal host
+    this.pdfModalHostEl = document.createElement('div');
+    this.pdfModalHostEl.className = 'pointer-auto';
+    this.root.append(this.pdfModalHostEl);
+
+    // 9. Google Drive & Gmail View
+    this.driveView = createDriveGmailView({
+      onRequestGoogleSignIn: async () => {
+        await this.handleGoogleSignIn();
+      },
+      getCurrentProjectPayload: () => ({
+        title: this.currentFloorPlan.title,
+        projectType: this.currentFloorPlan.buildingType,
+        summary: this.currentFloorPlan.memorial,
+        svgContent: this.svgController?.serializeSvg() || this.currentSvgMarkup,
+        jsonContent: JSON.stringify({
+          floorplan: this.currentFloorPlan,
+        }),
+      }),
+    });
+    this.driveView.element.classList.add('hidden');
+    this.root.append(this.driveView.element);
+
+    // 10. User Account View
+    this.accountViewEl = document.createElement('section');
+    this.accountViewEl.className =
+      'pointer-auto fixed inset-x-0 top-[6.25rem] bottom-0 z-30 overflow-y-auto bg-[#F6F4EF] hidden';
+    this.accountViewEl.setAttribute('aria-label', 'Minha Conta');
+    this.root.append(this.accountViewEl);
+
+    // 11. Static Toast
+    this.toastEl = document.createElement('div');
+    this.toastEl.setAttribute('role', 'status');
+    this.toastEl.className =
+      'pointer-auto fixed top-16 left-1/2 z-50 -translate-x-1/2 max-w-[92vw] rounded-lg border border-[#165B68] bg-[#1D232A] px-4 py-2 text-xs font-medium text-white shadow-lg hidden';
+    this.root.append(this.toastEl);
+
+    this.renderAll();
+  }
+
+  private async loadPublicPlan() {
+    try {
+      const res = await fetch(resolveApiUrl('/api/public-plan'));
+      if (!res.ok) return;
+      const data = (await res.json()) as { planPriceKz?: number };
+      if (typeof data.planPriceKz === 'number' && Number.isFinite(data.planPriceKz)) {
+        this.paymentSettings.planPriceKz = data.planPriceKz;
+        this.homeView.setPlanPriceKz(data.planPriceKz);
+      }
+    } catch {
+      // Keep default plan price display
+    }
+  }
+
+  private async loadPaymentSettings() {
+    if (!this.isSignedIn()) return;
+    try {
+      const res = await authFetch('/api/payment-settings');
+      if (!res.ok) return;
+      const data = (await res.json()) as { settings?: PaymentSettings };
+      if (data.settings) {
+        this.paymentSettings = data.settings;
+        this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
+        this.refreshPaymentsView();
+        this.refreshAdminView();
+      }
+    } catch {
+      // Keep current settings
+    }
+  }
+
+  private routeByGate(preferredStudioTab: UserSubTab = 'floorplan') {
+    const gate = this.getAccessGate();
+    this.homeView.setAccessGate(gate);
+
+    if (gate === 'guest') {
+      this.activePortal = 'home';
+    } else if (gate === 'needs_profile') {
+      this.activePortal = 'complete_profile';
+      this.refreshCompleteProfileView();
+    } else if (gate === 'pending_payment') {
+      this.activePortal = 'payments';
+      void this.loadPaymentSettings();
+      this.refreshPaymentsView();
+    } else if (gate === 'admin') {
+      this.activePortal = 'admin';
+      void this.loadPaymentSettings();
+      void this.loadDbAdminOverview();
+      this.refreshAdminView();
+    } else {
+      this.activePortal = 'user';
+      this.userSubTab = preferredStudioTab;
+      void this.loadPaymentSettings();
+      void this.loadSavedProjects();
+      this.renderFloorplanEditor();
+      this.renderAccountView();
+    }
+
+    this.updateViewVisibility();
+    this.renderHeader();
+    this.renderMobileDrawer();
+    this.renderUserSubNav();
+  }
+
+  private launchAuthModal(initialMode: 'login' | 'register') {
+    this.mobileMenuOpen = false;
+    this.renderMobileDrawer();
+
+    openAuthModal(initialMode, {
+      onGoogleSignIn: () => this.handleGoogleSignIn(),
+      onEmailAuthenticated: (profile, isNewAccount) => {
+        this.emailUser = profile;
+        this.googleUser = null;
+        this.workspaceToken = null;
+        this.serverRole = profile.role;
+        this.serverDisplayName = profile.displayName || '';
+        this.serverPhone = profile.phone || '';
+        this.serverApprovalStatus = profile.approvalStatus;
+        this.serverSelectedPaymentMethod = (profile.selectedPaymentMethod as PaymentMethod | null) ?? null;
+        this.serverPaymentConfirmedAt = profile.paymentConfirmedAt ?? null;
+        this.driveView.setAuthState(null, null);
+
+        this.routeByGate('floorplan');
+        this.showToast(
+          isNewAccount
+            ? `Conta criada! Agora escolha como deseja pagar para ativar o seu acesso.`
+            : `Bem-vindo de volta, ${profile.displayName || profile.email}!`,
+        );
+      },
+    });
+  }
+
+  private initAuthSubscription() {
+    subscribeAuth(
+      async (user, token) => {
+        this.googleUser = user;
+        this.emailUser = null;
+        this.workspaceToken = token ?? getWorkspaceAccessToken();
+        this.driveView.setAuthState(user, this.workspaceToken);
+        await this.syncProfileFromServer();
+        this.routeByGate('floorplan');
+      },
+      () => {
+        if (!this.emailUser) {
+          this.googleUser = null;
+          this.workspaceToken = null;
+          this.resetServerProfileState();
+          this.driveView.setAuthState(null, null);
+          this.routeByGate();
+        }
+      },
+    );
+  }
+
+  private async syncProfileFromServer() {
+    try {
+      const res = await authFetch('/api/me');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        user?: {
+          role: string;
+          displayName?: string;
+          phone?: string;
+          approvalStatus: 'pendente' | 'aprovado';
+          selectedPaymentMethod?: PaymentMethod | null;
+          paymentConfirmedAt?: string | null;
+        };
+      };
+      if (data.user) {
+        this.serverRole = data.user.role;
+        this.serverDisplayName = data.user.displayName ?? '';
+        this.serverPhone = data.user.phone ?? '';
+        this.serverApprovalStatus = data.user.approvalStatus;
+        this.serverSelectedPaymentMethod = data.user.selectedPaymentMethod ?? null;
+        this.serverPaymentConfirmedAt = data.user.paymentConfirmedAt ?? null;
+      }
+    } catch {
+      // Non-fatal before sign-in
+    }
+  }
+
+  private async loadDbAdminOverview() {
+    if (this.getAccessGate() !== 'admin') return;
+    try {
+      const res = await authFetch('/api/admin/overview');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        users?: AdminUserRow[];
+        totalProjects?: number;
+        paymentSettings?: PaymentSettings;
+        billingSummary?: AdminBillingSummary;
+      };
+      if (data.users) {
+        this.managedUsers = data.users;
+      }
+      if (typeof data.totalProjects === 'number') {
+        this.totalProjectsCount = data.totalProjects;
+      }
+      if (data.paymentSettings) {
+        this.paymentSettings = data.paymentSettings;
+        this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
+      }
+      if (data.billingSummary) {
+        this.billingSummary = data.billingSummary;
+      }
+      this.refreshAdminView();
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  public async handleGoogleSignIn(): Promise<boolean> {
+    try {
+      const result = await signInWithGoogleWorkspace();
+      this.googleUser = result.user;
+      this.emailUser = null;
+      this.workspaceToken = result.accessToken;
+      this.driveView.setAuthState(result.user, result.accessToken);
+      await this.syncProfileFromServer();
+      this.routeByGate('floorplan');
+      const gate = this.getAccessGate();
+      if (gate === 'needs_profile') {
+        this.showToast('Complete seu nome completo e telefone para continuar.');
+      } else if (gate === 'pending_payment') {
+        this.showToast('Conta conectada! Finalize o pagamento para liberar o estúdio.');
+      } else {
+        this.showToast(`Conectado com Google como ${result.user.email ?? 'Usuário Google'}.`);
+      }
+      return true;
+    } catch {
+      this.showToast('Login com Google cancelado ou bloqueado. Permita pop-ups e tente novamente.');
+      return false;
+    }
+  }
+
+  private async submitCompleteProfile(
+    displayName: string,
+    phone: string,
+  ): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const res = await authFetch('/api/me/complete-profile', {
+        method: 'POST',
+        body: JSON.stringify({ displayName, phone }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        user?: {
+          displayName: string;
+          phone: string;
+          approvalStatus: 'pendente' | 'aprovado';
+          role: string;
+        };
+      };
+      if (!res.ok || !data.user) {
+        return { ok: false, error: data.error ?? 'Não foi possível salvar os dados.' };
+      }
+
+      this.serverDisplayName = data.user.displayName;
+      this.serverPhone = data.user.phone;
+      this.serverApprovalStatus = data.user.approvalStatus;
+      this.serverRole = data.user.role;
+      if (this.emailUser) {
+        this.emailUser.displayName = data.user.displayName;
+        this.emailUser.phone = data.user.phone;
+      }
+
+      this.routeByGate('floorplan');
+      this.showToast('Dados guardados! Escolha agora o seu método de pagamento.');
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Erro de ligação. Tente novamente.' };
+    }
+  }
+
+  private async submitPaymentConfirmation(
+    method: PaymentMethod,
+  ): Promise<ConfirmPaymentResult> {
+    try {
+      const res = await authFetch('/api/me/confirm-payment', {
+        method: 'POST',
+        body: JSON.stringify({ method }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        whatsappUrl?: string;
+        whatsappMessage?: string;
+        user?: {
+          selectedPaymentMethod?: PaymentMethod | null;
+          paymentConfirmedAt?: string | null;
+        };
+      };
+      if (!res.ok) {
+        return { ok: false, error: data.error ?? 'Não foi possível confirmar o pagamento.' };
+      }
+
+      this.serverSelectedPaymentMethod = data.user?.selectedPaymentMethod ?? method;
+      this.serverPaymentConfirmedAt = data.user?.paymentConfirmedAt ?? new Date().toISOString();
+      this.showToast('Pagamento confirmado! Envie o talão no WhatsApp do suporte.');
+      return {
+        ok: true,
+        whatsappUrl: data.whatsappUrl,
+        whatsappMessage: data.whatsappMessage,
+      };
+    } catch {
+      return { ok: false, error: 'Erro de ligação ao confirmar o pagamento.' };
+    }
+  }
+
+  public setPortal(portal: PortalArea, subTab?: UserSubTab) {
+    const gate = this.getAccessGate();
+
+    // Enforce strict access gating
+    let targetPortal: PortalArea = portal;
+    if (gate === 'guest') {
+      targetPortal = 'home';
+    } else if (gate === 'needs_profile') {
+      targetPortal = 'complete_profile';
+    } else if (gate === 'pending_payment') {
+      targetPortal = 'payments';
+    } else if (gate === 'approved') {
+      if (targetPortal === 'admin' || targetPortal === 'complete_profile') {
+        targetPortal = 'user';
+      }
+    }
+
+    this.activePortal = targetPortal;
+    this.mobileMenuOpen = false;
+    this.renderMobileDrawer();
+
+    if (targetPortal === 'user') {
+      if (subTab) {
+        this.userSubTab = subTab;
+      }
+      if (this.userSubTab === 'account') {
+        this.renderAccountView();
+      } else if (this.userSubTab === 'floorplan') {
+        this.renderFloorplanEditor();
+      }
+    } else if (targetPortal === 'complete_profile') {
+      this.refreshCompleteProfileView();
+    } else if (targetPortal === 'payments') {
+      void this.loadPaymentSettings();
+      this.refreshPaymentsView();
+    } else if (targetPortal === 'admin') {
+      void this.loadPaymentSettings();
+      void this.loadDbAdminOverview();
+      this.refreshAdminView();
+    }
+
+    this.homeView.setAccessGate(gate);
+    this.updateViewVisibility();
+    this.renderHeader();
+    this.renderUserSubNav();
+  }
+
+  public setActiveTab(tab: UserSubTab) {
+    this.setPortal('user', tab);
+  }
+
+  private updateViewVisibility() {
+    const gate = this.getAccessGate();
+    document.body.dataset.habitaPortal = this.activePortal;
+    document.body.dataset.habitaGate = gate;
+    document.body.dataset.habitaTab = this.userSubTab;
+    document.body.dataset.habitaBuildingType = this.currentFloorPlan.buildingType;
+    document.body.dataset.habitaStories = String(this.currentFloorPlan.stories);
+
+    const isHome = this.activePortal === 'home';
+    const isCompleteProfile = this.activePortal === 'complete_profile';
+    const isPayments = this.activePortal === 'payments';
+    const isAdmin = this.activePortal === 'admin';
+    const isUser = this.activePortal === 'user';
+
+    this.homeView.element.classList.toggle('hidden', !isHome);
+    this.completeProfileView.element.classList.toggle('hidden', !isCompleteProfile);
+    this.paymentsView.element.classList.toggle('hidden', !isPayments);
+    this.adminView.element.classList.toggle('hidden', !isAdmin);
+    this.userSubNavEl.classList.toggle('hidden', !isUser);
+
+    const showMaquette = isUser && this.userSubTab === 'maquette';
+    this.scene.setSceneVisible(showMaquette);
+
+    const showFloorplan = isUser && this.userSubTab === 'floorplan';
+    this.bottomDockEl.classList.toggle('hidden', !showMaquette);
+    this.floorplanModalEl.classList.toggle('hidden', !showFloorplan);
+    this.floorplanScrollTop?.setEnabled(showFloorplan);
+    this.driveView.element.classList.toggle('hidden', !(isUser && this.userSubTab === 'drive'));
+    this.accountViewEl.classList.toggle('hidden', !(isUser && this.userSubTab === 'account'));
+  }
+
+  private refreshCompleteProfileView() {
+    this.completeProfileView.update({
+      displayName: this.serverDisplayName || this.emailUser?.displayName || this.googleUser?.displayName || '',
+      phone: isValidPhoneNumber(this.serverPhone) ? this.serverPhone : '',
+      email: this.getSignedInEmail() ?? '',
+    });
+  }
+
+  private refreshPaymentsView() {
+    const gate = this.getAccessGate();
+    this.paymentsView.update({
+      settings: this.paymentSettings,
+      signedInName: this.getSignedInDisplayName() || 'Usuário',
+      signedInPhone: this.serverPhone || this.emailUser?.phone || '',
+      signedInEmail: this.getSignedInEmail() ?? '',
+      approvalStatus: this.serverApprovalStatus === 'aprovado' || gate === 'admin' ? 'aprovado' : 'pendente',
+      selectedPaymentMethod: this.serverSelectedPaymentMethod,
+      paymentConfirmedAt: this.serverPaymentConfirmedAt,
+      canAccessStudio: gate === 'approved' || gate === 'admin',
+    });
+  }
+
+  private refreshAdminView() {
+    this.adminView.update({
+      users: this.managedUsers,
+      totalProjects: this.totalProjectsCount,
+      paymentSettings: this.paymentSettings,
+      billingSummary: this.billingSummary,
+      signedInEmail: this.getSignedInEmail(),
+    });
+  }
+
+  private renderAll() {
+    this.homeView.setAccessGate(this.getAccessGate());
+    this.renderHeader();
+    this.renderMobileDrawer();
+    this.renderUserSubNav();
+    this.renderMaquetteDock();
+    this.renderFloorplanEditor();
+    this.renderAccountView();
+    this.refreshCompleteProfileView();
+    this.refreshPaymentsView();
+    this.refreshAdminView();
+    this.updateViewVisibility();
+  }
+
+  private getPortalsList(): { id: PortalArea; label: string }[] {
+    const gate = this.getAccessGate();
+    if (gate === 'guest' || gate === 'needs_profile') {
+      return [];
+    }
+    if (gate === 'pending_payment') {
+      return [{ id: 'payments', label: 'Pagamento' }];
+    }
+    if (gate === 'admin') {
+      return [
+        { id: 'admin', label: 'Administração' },
+        { id: 'user', label: 'Meu Estúdio' },
+      ];
+    }
+    // approved
+    return [
+      { id: 'home', label: 'Início' },
+      { id: 'user', label: 'Meu Estúdio' },
+    ];
+  }
+
+  private renderMobileDrawer() {
+    const portals = this.getPortalsList();
+    this.mobileDrawerEl.classList.toggle('hidden', !this.mobileMenuOpen || !this.isSignedIn());
+    if (!this.mobileMenuOpen || !this.isSignedIn()) {
+      this.mobileDrawerEl.innerHTML = '';
+      return;
+    }
+
+    this.mobileDrawerEl.innerHTML = '';
+    const stack = document.createElement('div');
+    stack.className = 'flex flex-col gap-1';
+
+    for (const p of portals) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = this.activePortal === p.id;
+      btn.className = active
+        ? 'min-h-[42px] w-full rounded-lg bg-[#EEF6F8] px-3 py-2.5 text-left text-sm font-semibold text-[#165B68] normal-case'
+        : 'min-h-[42px] w-full rounded-lg px-3 py-2.5 text-left text-sm font-medium text-[#1D232A] hover:bg-[#ECE8DF] normal-case';
+      btn.textContent = p.label;
+      btn.addEventListener('click', () => this.setPortal(p.id));
+      stack.append(btn);
+    }
+
+    if (portals.length > 0) {
+      const divider = document.createElement('div');
+      divider.className = 'my-2 border-t border-[#DED9CF]';
+      stack.append(divider);
+    }
+
+    const signedRow = document.createElement('div');
+    signedRow.className = 'flex items-center justify-between px-3 py-1.5 text-xs';
+    const nm = document.createElement('span');
+    nm.className = 'font-medium text-[#1D232A] truncate';
+    nm.textContent = this.getSignedInDisplayName() || 'Minha Conta';
+    const outBtn = document.createElement('button');
+    outBtn.type = 'button';
+    outBtn.className = 'font-semibold text-[#B93B32] normal-case';
+    outBtn.textContent = 'Sair';
+    outBtn.addEventListener('click', () => void this.handleSignOut());
+    signedRow.append(nm, outBtn);
+    stack.append(signedRow);
+
+    this.mobileDrawerEl.append(stack);
+  }
+
+  private async handleSignOut() {
+    await signOutGoogle();
+    this.googleUser = null;
+    this.emailUser = null;
+    this.workspaceToken = null;
+    this.resetServerProfileState();
+    this.mobileMenuOpen = false;
+    this.driveView.setAuthState(null, null);
+    this.routeByGate();
+    this.showToast('Sessão encerrada com segurança.');
+  }
+
+  private renderHeader() {
+    this.headerEl.innerHTML = '';
+    const gate = this.getAccessGate();
+    const portals = this.getPortalsList();
+
+    // Zone 1: Brand wordmark
+    const brand = document.createElement('button');
+    brand.type = 'button';
+    brand.className = 'flex items-center gap-2 shrink-0 text-left normal-case whitespace-nowrap';
+    brand.innerHTML = `
+      <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-[#165B68] text-white font-display font-bold text-xs">H</span>
+      <span class="font-display text-sm font-bold tracking-tight text-[#1D232A]">Habita Studio</span>
+    `;
+    brand.addEventListener('click', () => {
+      if (gate === 'guest' || gate === 'approved' || gate === 'admin') {
+        this.setPortal('home');
+      } else if (gate === 'needs_profile') {
+        this.setPortal('complete_profile');
+      } else {
+        this.setPortal('payments');
+      }
+    });
+
+    // Zone 2: Desktop Navigation (only when portals are allowed)
+    const nav = document.createElement('nav');
+    nav.className = 'hidden md:flex items-center gap-6';
+    nav.setAttribute('aria-label', 'Navegação principal');
+    for (const p of portals) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = this.activePortal === p.id;
+      btn.className = active
+        ? 'text-xs font-semibold text-[#1D232A] underline underline-offset-8 decoration-2 decoration-[#165B68] whitespace-nowrap shrink-0 normal-case'
+        : 'text-xs font-medium text-[#55606B] hover:text-[#1D232A] whitespace-nowrap shrink-0 normal-case';
+      btn.textContent = p.label;
+      btn.setAttribute('aria-current', active ? 'page' : 'false');
+      btn.addEventListener('click', () => this.setPortal(p.id));
+      nav.append(btn);
+    }
+
+    // Zone 3: Right actions
+    const right = document.createElement('div');
+    right.className = 'flex items-center gap-2.5 shrink-0';
+
+    if (this.isSignedIn()) {
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'hidden md:inline max-w-[160px] truncate text-xs font-medium text-[#1D232A]';
+      nameSpan.textContent = this.getSignedInDisplayName() || 'Minha Conta';
+
+      const outBtn = document.createElement('button');
+      outBtn.type = 'button';
+      outBtn.className =
+        'hidden md:inline text-xs font-semibold text-[#B93B32] hover:underline normal-case whitespace-nowrap';
+      outBtn.textContent = 'Sair';
+      outBtn.addEventListener('click', () => void this.handleSignOut());
+
+      right.append(nameSpan, outBtn);
+
+      const menuBtn = document.createElement('button');
+      menuBtn.type = 'button';
+      menuBtn.className =
+        'md:hidden inline-flex min-h-[36px] items-center justify-center rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
+      menuBtn.setAttribute('aria-expanded', String(this.mobileMenuOpen));
+      menuBtn.setAttribute('aria-label', this.mobileMenuOpen ? 'Fechar menu' : 'Abrir menu de navegação');
+      menuBtn.textContent = this.mobileMenuOpen ? 'Fechar' : 'Menu';
+      menuBtn.addEventListener('click', () => {
+        this.mobileMenuOpen = !this.mobileMenuOpen;
+        this.renderHeader();
+        this.renderMobileDrawer();
+      });
+      right.append(menuBtn);
+    } else {
+      const loginBtn = document.createElement('button');
+      loginBtn.type = 'button';
+      loginBtn.className =
+        'min-h-[36px] px-2 text-xs font-semibold text-[#4E5A65] hover:text-[#1D232A] normal-case whitespace-nowrap shrink-0';
+      loginBtn.textContent = 'Entrar';
+      loginBtn.addEventListener('click', () => this.launchAuthModal('login'));
+
+      const regBtn = document.createElement('button');
+      regBtn.type = 'button';
+      regBtn.className =
+        'min-h-[36px] rounded-lg bg-[#165B68] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap shrink-0';
+      regBtn.textContent = 'Criar Conta';
+      regBtn.addEventListener('click', () => this.launchAuthModal('register'));
+
+      right.append(loginBtn, regBtn);
+    }
+
+    if (portals.length > 0) {
+      this.headerEl.append(brand, nav, right);
+    } else {
+      this.headerEl.append(brand, right);
+    }
+  }
+
+  private renderUserSubNav() {
+    this.userSubNavEl.innerHTML = '';
+
+    const leftTabs = document.createElement('div');
+    leftTabs.className = 'flex items-center gap-1 shrink-0';
+
+    const subTabs: { id: UserSubTab; label: string }[] = [
+      { id: 'floorplan', label: 'Vitrine & Planta 2D' },
+      { id: 'maquette', label: 'Maquete 3D' },
+      { id: 'drive', label: 'Drive & Gmail' },
+      { id: 'account', label: 'Conta' },
+    ];
+
+    for (const tab of subTabs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = this.userSubTab === tab.id;
+      btn.className = active
+        ? 'rounded-md bg-[#EEF6F8] border border-[#BFD9DF] px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-[#165B68] whitespace-nowrap shrink-0 normal-case'
+        : 'rounded-md px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium text-[#4E5A65] hover:bg-[#F3F0E9] whitespace-nowrap shrink-0 normal-case';
+      btn.textContent = tab.label;
+      btn.addEventListener('click', () => this.setPortal('user', tab.id));
+      leftTabs.append(btn);
+    }
+
+    const statusBadge = document.createElement('div');
+    statusBadge.className = 'hidden md:flex items-center gap-2 shrink-0';
+    statusBadge.innerHTML = `
+      <span class="font-mono-tech text-[10px] text-[#606B76]">MOEDA: Kz</span>
+      <span class="font-mono-tech text-[10px] font-semibold text-[#14533C]">
+        ${this.serverRole === 'admin' ? 'ADMINISTRADOR' : 'CONTA APROVADA'}
+      </span>
+    `;
+
+    this.userSubNavEl.append(leftTabs, statusBadge);
+  }
+
+  private renderMaquetteDock() {
+    const cost = estimateConstructionCost(this.currentFloorPlan);
+
+    this.bottomDockEl.innerHTML = `
+      <div class="flex flex-col items-center">
+        <button
+          type="button"
+          data-toggle-dock
+          class="mb-1.5 rounded-t-lg border border-b-0 border-[#D8D3C8] bg-[#FFFFFF] px-4 py-1 text-[11px] font-semibold text-[#47535E] shadow-sm hover:text-[#1D232A] normal-case"
+        >
+          ${this.dockCollapsed ? '▴ Mostrar Controles da Maquete' : '▾ Ocultar Controles'}
+        </button>
+
+        <div class="${this.dockCollapsed ? 'hidden' : 'block'} w-full rounded-2xl border border-[#D8D3C8] bg-white px-3 py-2.5 sm:px-4 sm:py-3 shadow-xl">
+          <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="font-mono-tech text-[11px] font-semibold text-[#165B68] truncate">${escapeHtml(this.currentFloorPlan.title)}</span>
+              <span class="font-mono-tech text-[10px] sm:text-[11px] text-[#5B6671] tabular-nums shrink-0">${this.currentFloorPlan.plotWidth}×${this.currentFloorPlan.plotDepth}m · ${cost.areaM2} m²</span>
+            </div>
+            <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">
+              <button type="button" data-preset="casa_terrea" class="shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium normal-case ${this.currentFloorPlan.id === 'casa_terrea' ? 'bg-[#165B68] text-white' : 'bg-[#F2EFE8] text-[#2A323B] hover:bg-[#E7E2D7]'}">Casa</button>
+              <button type="button" data-preset="sobrado_moderno" class="shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium normal-case ${this.currentFloorPlan.id === 'sobrado_moderno' ? 'bg-[#165B68] text-white' : 'bg-[#F2EFE8] text-[#2A323B] hover:bg-[#E7E2D7]'}">Vários Andares</button>
+              <button type="button" data-preset="escritorio_corp" class="shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium normal-case ${this.currentFloorPlan.buildingType === 'escritorio' ? 'bg-[#165B68] text-white' : 'bg-[#F2EFE8] text-[#2A323B] hover:bg-[#E7E2D7]'}">Escritório</button>
+              <button type="button" data-preset="loja_comercial" class="shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium normal-case ${this.currentFloorPlan.buildingType === 'loja' ? 'bg-[#165B68] text-white' : 'bg-[#F2EFE8] text-[#2A323B] hover:bg-[#E7E2D7]'}">Loja</button>
+              <button type="button" data-preset="igreja_templo" class="shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium normal-case ${this.currentFloorPlan.buildingType === 'igreja' ? 'bg-[#165B68] text-white' : 'bg-[#F2EFE8] text-[#2A323B] hover:bg-[#E7E2D7]'}">Igreja</button>
+              ${
+                this.currentFloorPlan.buildingType !== 'igreja'
+                  ? `<label for="dock-style-select" class="sr-only">Estilo da casa 3D</label>
+                    <select id="dock-style-select" data-dock-style-select class="min-h-[30px] shrink-0 rounded-md border border-[#D4CFC4] bg-[#FAF8F3] px-2 py-0.5 text-xs font-semibold text-[#1D232A]">
+                      ${(Object.keys(ARCHITECTURAL_STYLE_PALETTES) as ArchitecturalStyle[])
+                        .map(
+                          (st) =>
+                            `<option value="${st}" ${(this.currentFloorPlan.architecturalStyle ?? 'livre') === st ? 'selected' : ''}>${ARCHITECTURAL_STYLE_PALETTES[st].shortLabel}</option>`,
+                        )
+                        .join('')}
+                    </select>`
+                  : ''
+              }
+            </div>
+          </div>
+
+          <div class="mt-2 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 border-t border-[#ECE7DC] pt-2">
+            <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">
+              <button type="button" data-cam-view="exterior" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${this.scene.getCameraView() === 'exterior' ? 'border-[#165B68] bg-[#165B68] text-white' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">Por fora</button>
+              <button type="button" data-cam-view="interior" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${this.scene.getCameraView() === 'interior' ? 'border-[#C87D2B] bg-[#C87D2B] text-white' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">Por dentro</button>
+              <button type="button" data-cam-view="walk" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${this.scene.getCameraView() === 'walk' ? 'border-[#165B68] bg-[#1D232A] text-white' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">Andar Dentro</button>
+              <button type="button" data-cam-view="top" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case ${this.scene.getCameraView() === 'top' ? 'border-[#165B68] bg-[#EEF6F8] text-[#165B68]' : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2A323B] hover:bg-[#EFECE3]'}">De cima</button>
+              <button type="button" data-zoom-out aria-label="Afastar muito" class="min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2 text-sm font-bold text-[#2A323B] hover:bg-[#EFECE3]">−</button>
+              <button type="button" data-zoom-in aria-label="Aproximar muito" class="min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2 text-sm font-bold text-[#2A323B] hover:bg-[#EFECE3]">+</button>
+              <span class="mx-0.5 hidden sm:inline h-5 w-px bg-[#E4DFD4]"></span>
+              <button type="button" data-light="manha" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium normal-case ${this.currentLighting === 'manha' ? 'border-[#165B68] bg-[#EEF6F8] text-[#165B68]' : 'border-[#D4CFC4] bg-white text-[#4A5560]'}">Manhã</button>
+              <button type="button" data-light="por_do_sol" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium normal-case ${this.currentLighting === 'por_do_sol' ? 'border-[#C87D2B] bg-[#FBF2E6] text-[#9A5A16]' : 'border-[#D4CFC4] bg-white text-[#4A5560]'}">Tarde</button>
+              <button type="button" data-light="noite" class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium normal-case ${this.currentLighting === 'noite' ? 'border-[#1D232A] bg-[#1D232A] text-white' : 'border-[#D4CFC4] bg-white text-[#4A5560]'}">Noite</button>
+              <button type="button" data-rotate class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1 text-xs font-medium text-[#4A5560] hover:bg-[#F5F2EB] normal-case">
+                ${this.currentAutoRotate ? 'Parar giro' : 'Girar'}
+              </button>
+              <button type="button" data-reset-view class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1 text-xs font-medium text-[#4A5560] hover:bg-[#F5F2EB] normal-case">Centralizar</button>
+            </div>
+            <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">
+              <button type="button" data-open-2d class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg bg-[#165B68] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case">Editar Planta</button>
+              <button type="button" data-capture-render class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border border-[#1D232A] bg-white px-3 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#F2EFE8] normal-case">Salvar Foto</button>
+              <button type="button" data-open-drive class="min-h-[36px] sm:min-h-[38px] shrink-0 whitespace-nowrap rounded-lg bg-[#1D232A] px-3 py-1 text-xs font-semibold text-white hover:bg-[#2F3944] normal-case">Drive</button>
+            </div>
+          </div>
+          ${
+            this.scene.getCameraView() === 'walk'
+              ? `<div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#BFD9DF] bg-[#EEF6F8] px-3 py-2">
+                  <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                    <span class="shrink-0 text-[11px] font-semibold text-[#165B68]">Ir para:</span>
+                    ${this.currentFloorPlan.rooms
+                      .slice(0, 10)
+                      .map(
+                        (r) =>
+                          `<button type="button" data-focus-room="${escapeHtml(r.id)}" class="min-h-[30px] shrink-0 rounded-md px-2.5 py-0.5 text-[11px] font-semibold normal-case ${this.scene.getActiveWalkRoomId() === r.id ? 'bg-[#165B68] text-white' : 'border border-[#BFD9DF] bg-white text-[#1D232A] hover:bg-[#DCEEEF]'}">${escapeHtml(r.name)}</button>`,
+                      )
+                      .join('')}
+                  </div>
+                  <div class="flex items-center gap-1 shrink-0" aria-label="Mover dentro da casa">
+                    <button type="button" data-walk-dir="left" aria-label="Mover para a esquerda" class="min-h-[32px] min-w-[32px] rounded-md border border-[#BFD9DF] bg-white text-xs font-bold text-[#1D232A] hover:bg-[#DCEEEF]">←</button>
+                    <button type="button" data-walk-dir="forward" aria-label="Avançar dentro da casa" class="min-h-[32px] min-w-[32px] rounded-md border border-[#BFD9DF] bg-white text-xs font-bold text-[#1D232A] hover:bg-[#DCEEEF]">↑</button>
+                    <button type="button" data-walk-dir="back" aria-label="Recuar dentro da casa" class="min-h-[32px] min-w-[32px] rounded-md border border-[#BFD9DF] bg-white text-xs font-bold text-[#1D232A] hover:bg-[#DCEEEF]">↓</button>
+                    <button type="button" data-walk-dir="right" aria-label="Mover para a direita" class="min-h-[32px] min-w-[32px] rounded-md border border-[#BFD9DF] bg-white text-xs font-bold text-[#1D232A] hover:bg-[#DCEEEF]">→</button>
+                  </div>
+                </div>`
+              : `<p class="mt-1.5 hidden sm:block text-[11px] text-[#64707C]">Arraste para girar, use − / + (ou roda do mouse) para afastar ou aproximar, ou clique em <strong>Andar Dentro</strong> para navegar nos cômodos.</p>`
+          }
+        </div>
+      </div>
+    `;
+
+    this.bottomDockEl.querySelector('[data-toggle-dock]')?.addEventListener('click', () => {
+      this.dockCollapsed = !this.dockCollapsed;
+      this.renderMaquetteDock();
+    });
+
+    this.bottomDockEl.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.preset!;
+        const preset = FLOORPLAN_PRESETS[key];
+        if (!preset) return;
+        this.applyNewFloorPlan(preset);
+      });
+    });
+
+    const dockStyleSelect = this.bottomDockEl.querySelector('[data-dock-style-select]') as HTMLSelectElement | null;
+    dockStyleSelect?.addEventListener('change', () => {
+      const nextStyle = dockStyleSelect.value as ArchitecturalStyle;
+      const palette = ARCHITECTURAL_STYLE_PALETTES[nextStyle];
+      if (!palette) return;
+      this.selectedStyle = nextStyle;
+      this.currentFloorPlan = {
+        ...this.currentFloorPlan,
+        architecturalStyle: nextStyle,
+        wallColor: palette.wallColor,
+        roofColor: palette.roofColor,
+        accentColor: palette.accentColor,
+      };
+      this.scene.updateFloorPlan(this.currentFloorPlan);
+      this.renderMaquetteDock();
+    });
+
+    this.bottomDockEl.querySelectorAll<HTMLButtonElement>('[data-cam-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.camView as 'exterior' | 'interior' | 'top' | 'walk';
+        this.scene.setCameraView(mode);
+        this.currentRoofCutaway = mode !== 'exterior';
+        this.currentAutoRotate = false;
+        this.renderMaquetteDock();
+      });
+    });
+
+    this.bottomDockEl.querySelectorAll<HTMLButtonElement>('[data-focus-room]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const roomId = btn.dataset.focusRoom;
+        if (roomId) {
+          this.scene.focusRoom(roomId);
+          this.renderMaquetteDock();
+        }
+      });
+    });
+
+    this.bottomDockEl.querySelectorAll<HTMLButtonElement>('[data-walk-dir]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const dir = btn.dataset.walkDir;
+        if (dir === 'left') this.scene.walkStep(-1, 0);
+        else if (dir === 'right') this.scene.walkStep(1, 0);
+        else if (dir === 'forward') this.scene.walkStep(0, 1);
+        else if (dir === 'back') this.scene.walkStep(0, -1);
+      });
+    });
+
+    this.bottomDockEl.querySelector('[data-zoom-in]')?.addEventListener('click', () => {
+      this.scene.zoomBy(0.36);
+    });
+
+    this.bottomDockEl.querySelector('[data-zoom-out]')?.addEventListener('click', () => {
+      this.scene.zoomBy(-0.3);
+    });
+
+    this.bottomDockEl.querySelectorAll<HTMLButtonElement>('[data-light]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.currentLighting = btn.dataset.light as LightingPreset;
+        this.scene.setLightingPreset(this.currentLighting);
+        this.renderMaquetteDock();
+      });
+    });
+
+    this.bottomDockEl.querySelector('[data-rotate]')?.addEventListener('click', () => {
+      this.currentAutoRotate = this.scene.toggleAutoRotate();
+      this.renderMaquetteDock();
+    });
+
+    this.bottomDockEl.querySelector('[data-reset-view]')?.addEventListener('click', () => {
+      this.scene.resetFraming();
+      this.currentAutoRotate = false;
+      this.renderMaquetteDock();
+    });
+
+    this.bottomDockEl.querySelector('[data-open-2d]')?.addEventListener('click', () => {
+      this.setPortal('user', 'floorplan');
+    });
+
+    this.bottomDockEl.querySelector('[data-open-drive]')?.addEventListener('click', () => {
+      this.setPortal('user', 'drive');
+    });
+
+    this.bottomDockEl.querySelector('[data-capture-render]')?.addEventListener('click', () => {
+      const url = this.scene.captureSnapshotDataUrl();
+      if (!url) {
+        this.showToast('Não foi possível capturar o quadro 3D.');
+        return;
+      }
+      this.renderPreviewUrl = url;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${this.currentFloorPlan.id}-render-3d.png`;
+      a.click();
+      this.showToast('Render 3D PNG baixado com sucesso!');
+    });
+  }
+
+  private applyNewFloorPlan(spec: FloorPlanSpec, options?: { pushHistory?: boolean }) {
+    this.currentFloorPlan = spec;
+    if (spec.archetype) {
+      this.selectedArchetype = spec.archetype;
+    }
+    if (spec.architecturalStyle) {
+      this.selectedStyle = spec.architecturalStyle;
+    }
+    if (typeof spec.customExtras === 'string') {
+      this.customExtrasText = spec.customExtras;
+    }
+    if (options?.pushHistory) {
+      const cloned = JSON.parse(JSON.stringify(spec)) as FloorPlanSpec;
+      const truncated = this.ideaHistory.slice(0, this.ideaHistoryIndex + 1);
+      truncated.push(cloned);
+      this.ideaHistory = truncated.slice(-12);
+      this.ideaHistoryIndex = this.ideaHistory.length - 1;
+    }
+    this.selectedModules = new Set<ProjectModule>(spec.modules ?? []);
+    this.activeFloorIndex = 0;
+    this.selectedElement = null;
+    this.currentSvgMarkup = buildEditableLayeredSvg(spec, 0, {
+      showFurniture: this.showFurniture2D,
+      selectedId: null,
+      interactive: true,
+    });
+    this.scene.updateFloorPlan(spec);
+    this.updateViewVisibility();
+    this.renderMaquetteDock();
+    this.renderFloorplanEditor();
+    this.renderElementSheet();
+  }
+
+  private async loadSavedProjects() {
+    if (!this.isSignedIn()) return;
+    const gate = this.getAccessGate();
+    if (gate !== 'approved' && gate !== 'admin') return;
+    this.projectsLoading = true;
+    try {
+      const res = await authFetch('/api/projects');
+      if (!res.ok) return;
+      const data = (await res.json()) as { projects?: SavedProjectRow[] };
+      this.savedProjects = Array.isArray(data.projects) ? data.projects : [];
+      this.syncHomeSavedTemplateIds();
+    } catch {
+      // Non-fatal
+    } finally {
+      this.projectsLoading = false;
+      if (this.activePortal === 'user' && this.userSubTab === 'floorplan') {
+        this.renderFloorplanEditor();
+      }
+    }
+  }
+
+  private getSavedTemplateIds(): string[] {
+    const ids = new Set<string>();
+    const titleTypeSet = new Set<string>();
+    for (const proj of this.savedProjects) {
+      titleTypeSet.add(`${proj.title.trim().toLowerCase()}|${proj.projectType}`);
+      try {
+        const parsed = JSON.parse(proj.payloadJson || '{}') as {
+          floorplan?: { sourceTemplateId?: string };
+        };
+        if (parsed.floorplan?.sourceTemplateId) {
+          ids.add(parsed.floorplan.sourceTemplateId);
+        }
+      } catch {
+        // ignore malformed json
+      }
+    }
+    for (const tpl of DEFAULT_PROJECT_TEMPLATES) {
+      const buildingType = ARCHETYPE_TO_BUILDING_TYPE[tpl.archetype];
+      if (titleTypeSet.has(`${tpl.title.trim().toLowerCase()}|${buildingType}`)) {
+        ids.add(tpl.id);
+      }
+    }
+    return Array.from(ids);
+  }
+
+  private isTemplateSaved(tpl: CatalogProjectTemplate): boolean {
+    return this.getSavedTemplateIds().includes(tpl.id);
+  }
+
+  private syncHomeSavedTemplateIds() {
+    this.homeView?.setSavedTemplateIds(this.getSavedTemplateIds());
+  }
+
+  private async saveTemplateToMyProjects(tpl: CatalogProjectTemplate): Promise<boolean> {
+    const gate = this.getAccessGate();
+    if (gate === 'needs_profile') {
+      this.setPortal('complete_profile');
+      return false;
+    }
+    if (gate === 'pending_payment') {
+      this.setPortal('payments');
+      return false;
+    }
+    if (gate !== 'approved' && gate !== 'admin') {
+      this.launchAuthModal('register');
+      return false;
+    }
+    if (this.isTemplateSaved(tpl)) {
+      this.showToast(`"${tpl.title}" já está salvo em Meus Projetos.`);
+      return true;
+    }
+    if (this.savingTemplateIds.has(tpl.id)) return false;
+
+    this.savingTemplateIds.add(tpl.id);
+    if (this.activePortal === 'user' && this.userSubTab === 'floorplan') {
+      this.renderFloorplanEditor();
+    }
+
+    try {
+      const spec = instantiateProjectTemplate(tpl);
+      const specWithSource = { ...spec, sourceTemplateId: tpl.id };
+      const res = await authFetch('/api/projects', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: spec.title,
+          projectType: spec.buildingType,
+          summary: spec.memorial,
+          payloadJson: JSON.stringify({ floorplan: specWithSource }),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        project?: SavedProjectRow;
+        error?: string;
+      };
+      if (!res.ok || !data.project) {
+        this.showToast(data.error ?? 'Não foi possível salvar este projeto agora.');
+        return false;
+      }
+      this.savedProjects = [data.project, ...this.savedProjects.filter((p) => p.id !== data.project!.id)];
+      this.syncHomeSavedTemplateIds();
+      this.showToast(`"${tpl.title}" salvo em Meus Projetos!`);
+      return true;
+    } catch {
+      this.showToast('Erro de ligação ao salvar o projeto.');
+      return false;
+    } finally {
+      this.savingTemplateIds.delete(tpl.id);
+      if (this.activePortal === 'user' && this.userSubTab === 'floorplan') {
+        this.renderFloorplanEditor();
+      }
+    }
+  }
+
+  private async saveCurrentProject(): Promise<void> {
+    const cleanTitle = this.currentFloorPlan.title.trim();
+    if (!cleanTitle) {
+      this.showToast('Escreva um nome para o seu projeto antes de guardar.');
+      return;
+    }
+    const payload = {
+      title: cleanTitle,
+      projectType: this.currentFloorPlan.buildingType,
+      summary: this.currentFloorPlan.memorial,
+      payloadJson: JSON.stringify({ floorplan: this.currentFloorPlan }),
+    };
+    try {
+      const existingId = this.currentFloorPlan.savedProjectId;
+      const res = existingId
+        ? await authFetch(`/api/projects/${existingId}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          })
+        : await authFetch('/api/projects', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+      const data = (await res.json().catch(() => ({}))) as {
+        project?: SavedProjectRow;
+        error?: string;
+      };
+      if (!res.ok || !data.project) {
+        this.showToast(data.error ?? 'Não foi possível guardar o projeto agora.');
+        return;
+      }
+      this.currentFloorPlan.savedProjectId = data.project.id;
+      await this.loadSavedProjects();
+      this.showToast(`Projeto "${cleanTitle}" guardado em Meus Projetos!`);
+      this.renderFloorplanEditor();
+    } catch {
+      this.showToast('Erro de ligação ao guardar o projeto.');
+    }
+  }
+
+  private openSavedProject(row: SavedProjectRow) {
+    try {
+      const parsed = JSON.parse(row.payloadJson || '{}') as { floorplan?: Partial<FloorPlanSpec> };
+      const spec = parsed.floorplan
+        ? normalizeFloorPlanSpec(
+            { ...parsed.floorplan, title: row.title, savedProjectId: row.id },
+            { title: row.title },
+          )
+        : null;
+      if (!spec) {
+        this.showToast('Este projeto não contém um desenho válido.');
+        return;
+      }
+      spec.savedProjectId = row.id;
+      spec.title = row.title;
+      this.projectsPanelOpen = false;
+      this.studioViewMode = 'editor';
+      this.applyNewFloorPlan(spec, { pushHistory: true });
+      this.showToast(`Projeto "${row.title}" aberto em 2D e 3D.`);
+    } catch {
+      this.showToast('Não foi possível ler os dados deste projeto.');
+    }
+  }
+
+  private bindSavedProjectsCrudHandlers() {
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-start-rename]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = Number.parseInt(btn.dataset.startRename ?? '', 10);
+        this.renamingProjectId = this.renamingProjectId === id ? null : id;
+        this.renderFloorplanEditor();
+      });
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLFormElement>('[data-rename-form]').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const id = Number.parseInt(form.dataset.renameForm ?? '', 10);
+        const inp = form.querySelector(`[data-rename-input="${id}"]`) as HTMLInputElement | null;
+        const nextTitle = inp?.value.trim() ?? '';
+        if (!nextTitle) return;
+        try {
+          const res = await authFetch(`/api/projects/${id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ title: nextTitle }),
+          });
+          if (!res.ok) {
+            this.showToast('Não foi possível renomear este projeto.');
+            return;
+          }
+          if (this.currentFloorPlan.savedProjectId === id) {
+            this.currentFloorPlan.title = nextTitle;
+          }
+          this.renamingProjectId = null;
+          await this.loadSavedProjects();
+          this.renderMaquetteDock();
+          this.renderFloorplanEditor();
+          this.showToast('Nome do projeto atualizado!');
+        } catch {
+          this.showToast('Erro de ligação ao renomear projeto.');
+        }
+      });
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-delete-proj]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = Number.parseInt(btn.dataset.deleteProj ?? '', 10);
+        try {
+          const res = await authFetch(`/api/projects/${id}`, { method: 'DELETE' });
+          if (!res.ok) {
+            this.showToast('Não foi possível apagar este projeto.');
+            return;
+          }
+          if (this.currentFloorPlan.savedProjectId === id) {
+            this.currentFloorPlan.savedProjectId = undefined;
+          }
+          await this.loadSavedProjects();
+          this.renderFloorplanEditor();
+          this.showToast('Projeto removido da sua lista.');
+        } catch {
+          this.showToast('Erro de ligação ao apagar projeto.');
+        }
+      });
+    });
+  }
+
+  private buildRoomSummary(spec: FloorPlanSpec): string {
+    return spec.rooms
+      .slice(0, 10)
+      .map((r) => `${r.name}(${r.x.toFixed(1)},${r.z.toFixed(1)} ${r.width.toFixed(1)}x${r.depth.toFixed(1)})`)
+      .join('; ');
+  }
+
+  private async generateAiVariation(options: {
+    promptText: string;
+    isAnotherIdea: boolean;
+    plotWidth: number;
+    plotDepth: number;
+    stories: number;
+    buttonEl?: HTMLButtonElement | null;
+    otherBtnEl?: HTMLButtonElement | null;
+  }) {
+    const { promptText, isAnotherIdea, plotWidth, plotDepth, stories, buttonEl, otherBtnEl } = options;
+    const prevSummary = isAnotherIdea ? this.buildRoomSummary(this.currentFloorPlan) : '';
+    const nextIndex = isAnotherIdea ? this.variationCounter + 1 : 0;
+    const seed = Math.floor(Math.random() * 1_900_000_000) + 1;
+
+    if (buttonEl) {
+      buttonEl.disabled = true;
+      buttonEl.textContent = isAnotherIdea ? 'Criando nova ideia...' : 'Desenhando...';
+    }
+    if (otherBtnEl) otherBtnEl.disabled = true;
+
+    try {
+      const res = await authFetch('/api/ai/floorplan', {
+        method: 'POST',
+        body: JSON.stringify({
+          prompt: promptText,
+          projectName: this.currentFloorPlan.title.trim() || undefined,
+          archetype: this.selectedArchetype,
+          architecturalStyle: this.selectedStyle,
+          buildingType: ARCHETYPE_TO_BUILDING_TYPE[this.selectedArchetype],
+          modules: Array.from(this.selectedModules),
+          customExtras: this.customExtrasText.trim() || undefined,
+          plotWidth,
+          plotDepth,
+          stories,
+          variationIndex: nextIndex,
+          previousSummary: prevSummary || undefined,
+          seed,
+        }),
+      });
+      const data = (await res.json()) as {
+        floorplan?: FloorPlanSpec;
+        strategy?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.floorplan) {
+        throw new Error(data.error ?? 'Erro ao gerar planta.');
+      }
+      this.variationCounter = nextIndex;
+      // Preserve savedProjectId only if user explicitly updates; new variations start fresh until saved
+      this.applyNewFloorPlan(data.floorplan, { pushHistory: true });
+      const stratNote = data.strategy ? ` (${data.strategy})` : '';
+      this.showToast(
+        isAnotherIdea
+          ? `Nova ideia criada${stratNote}! Compare usando Anterior / Próxima.`
+          : `Pronto! Sua planta${stratNote} e maquete 3D foram criadas.`,
+      );
+    } catch (err) {
+      this.showToast(
+        err instanceof Error ? err.message : 'Não foi possível criar agora. Tente novamente.',
+      );
+    } finally {
+      if (buttonEl) {
+        buttonEl.disabled = false;
+        buttonEl.textContent = isAnotherIdea ? 'Outra Ideia' : 'Gerar Projeto';
+      }
+      if (otherBtnEl) otherBtnEl.disabled = false;
+    }
+  }
+
+  private async sendChatMessage(rawText: string) {
+    const text = rawText.trim();
+    if (!text || this.chatSending) return;
+
+    this.chatDraft = '';
+    this.chatMessages.push({ role: 'user', text });
+    this.chatSending = true;
+    this.renderFloorplanEditor();
+
+    try {
+      const res = await authFetch('/api/ai/chat-floorplan', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: text,
+          currentFloorPlan: this.currentFloorPlan,
+          history: this.chatMessages.slice(-6),
+        }),
+      });
+      const data = (await res.json()) as {
+        reply?: string;
+        shouldUpdatePlan?: boolean;
+        floorplan?: FloorPlanSpec;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error ?? 'Não consegui responder agora.');
+      }
+
+      const replyText = data.reply?.trim() || 'Pronto, atualizei o seu projeto!';
+      this.chatMessages.push({ role: 'assistant', text: replyText });
+
+      if (data.shouldUpdatePlan && data.floorplan) {
+        this.applyNewFloorPlan(data.floorplan, { pushHistory: true });
+        this.showToast('Planta 2D e maquete 3D atualizadas pelo chat!');
+      } else {
+        this.renderFloorplanEditor();
+      }
+    } catch (err) {
+      this.chatMessages.push({
+        role: 'assistant',
+        text: err instanceof Error ? err.message : 'Tive um problema agora. Tente novamente.',
+      });
+      this.renderFloorplanEditor();
+    } finally {
+      this.chatSending = false;
+      this.renderFloorplanEditor();
+      const log = this.floorplanModalEl.querySelector('[data-chat-log]');
+      if (log) log.scrollTop = log.scrollHeight;
+    }
+  }
+
+  private renderElementSheet() {
+    this.elementSheetHostEl.innerHTML = '';
+    if (
+      !this.selectedElement ||
+      this.activePortal !== 'user' ||
+      this.userSubTab !== 'floorplan'
+    ) {
+      return;
+    }
+    const sheetEl = renderElementBottomSheet(this.currentFloorPlan, this.selectedElement, {
+      onUpdateSpec: (mutator) => {
+        mutator(this.currentFloorPlan);
+        this.currentSvgMarkup = buildEditableLayeredSvg(
+          this.currentFloorPlan,
+          this.activeFloorIndex,
+          {
+            showFurniture: this.showFurniture2D,
+            selectedId: this.selectedElement?.id ?? null,
+            interactive: true,
+          },
+        );
+        this.scene.updateFloorPlan(this.currentFloorPlan);
+        this.renderFloorplanEditor();
+        this.renderElementSheet();
+      },
+      onClose: () => {
+        this.selectedElement = null;
+        this.currentSvgMarkup = buildEditableLayeredSvg(
+          this.currentFloorPlan,
+          this.activeFloorIndex,
+          {
+            showFurniture: this.showFurniture2D,
+            selectedId: null,
+            interactive: true,
+          },
+        );
+        this.renderFloorplanEditor();
+        this.renderElementSheet();
+      },
+    });
+    if (sheetEl) {
+      this.elementSheetHostEl.append(sheetEl);
+    }
+  }
+
+  private openOfficialA3PdfModal() {
+    this.pdfModalHostEl.innerHTML = '';
+    const spec = this.currentFloorPlan;
+    let clientName = this.getSignedInDisplayName() || '';
+    let clientPhone = this.serverPhone || this.emailUser?.phone || '';
+
+    const backdrop = document.createElement('div');
+    backdrop.className =
+      'fixed inset-0 z-50 flex items-center justify-center bg-[#1D232A]/65 p-4 backdrop-blur-xs';
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) this.pdfModalHostEl.innerHTML = '';
+    });
+
+    const card = document.createElement('div');
+    card.className =
+      'w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 shadow-2xl space-y-4';
+
+    const head = document.createElement('div');
+    head.className = 'flex items-start justify-between gap-3 border-b border-[#EAE5DA] pb-3';
+    head.innerHTML = `
+      <div>
+        <p class="font-mono-tech text-[11px] uppercase text-[#9A5A16]">Folha A3 Paisagem · Técnica Limpa (Sem Móveis)</p>
+        <h3 class="font-display text-lg font-bold text-[#1D232A]">Baixar PDF A3 Oficial — ${escapeHtml(spec.title)}</h3>
+      </div>
+    `;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className =
+      'min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 text-xs font-semibold text-[#1D232A] normal-case';
+    closeBtn.textContent = 'Fechar';
+    closeBtn.addEventListener('click', () => {
+      this.pdfModalHostEl.innerHTML = '';
+    });
+    head.append(closeBtn);
+
+    const previewBox = document.createElement('div');
+    previewBox.className = 'w-full overflow-hidden rounded-xl border border-[#D8D3C8] bg-white p-2';
+    const previewController = new LayeredSvgController(previewBox);
+    const refreshPreview = () => {
+      const a3Svg = buildTechnicalA3Svg(spec, {
+        floorIndex: this.activeFloorIndex,
+        clientName: clientName.trim() || 'Cliente Habita Studio',
+        clientPhone: clientPhone.trim() || '—',
+      });
+      previewController.mountSvg(a3Svg);
+    };
+    refreshPreview();
+
+    const fieldsGrid = document.createElement('div');
+    fieldsGrid.className = 'grid gap-3 sm:grid-cols-2';
+    fieldsGrid.innerHTML = `
+      <div>
+        <label for="pdf-client-name" class="block text-xs font-semibold text-[#2E3740]">Nome do Cliente (no carimbo)</label>
+        <input id="pdf-client-name" type="text" value="${escapeHtml(clientName)}" placeholder="Nome completo" class="mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 text-sm text-[#1D232A]" />
+      </div>
+      <div>
+        <label for="pdf-client-phone" class="block text-xs font-semibold text-[#2E3740]">Telefone / WhatsApp (no carimbo)</label>
+        <input id="pdf-client-phone" type="tel" value="${escapeHtml(clientPhone)}" placeholder="+244 923 000 000" class="mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 text-sm text-[#1D232A]" />
+      </div>
+    `;
+
+    const nameInp = fieldsGrid.querySelector('#pdf-client-name') as HTMLInputElement;
+    const phoneInp = fieldsGrid.querySelector('#pdf-client-phone') as HTMLInputElement;
+    nameInp.addEventListener('input', () => {
+      clientName = nameInp.value;
+      refreshPreview();
+    });
+    phoneInp.addEventListener('input', () => {
+      clientPhone = phoneInp.value;
+      refreshPreview();
+    });
+
+    const footer = document.createElement('div');
+    footer.className = 'flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#EAE5DA]';
+    const note = document.createElement('span');
+    note.className = 'text-[11px] text-[#606B76]';
+    note.textContent = 'Exporta sempre planta técnica limpa (sem móveis), com quadro de áreas e medidas exatas em metros.';
+
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className =
+      'min-h-[44px] rounded-xl bg-[#9A5A16] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#7D4912] normal-case whitespace-nowrap';
+    dlBtn.textContent = 'Baixar PDF A3 Oficial';
+    dlBtn.addEventListener('click', async () => {
+      dlBtn.disabled = true;
+      dlBtn.textContent = 'Gerando PDF A3...';
+      try {
+        const result = await exportTechnicalA3Pdf(spec, {
+          floorIndex: this.activeFloorIndex,
+          clientName: nameInp.value.trim() || 'Cliente Habita Studio',
+          clientPhone: phoneInp.value.trim() || '—',
+        });
+        this.showToast(`PDF A3 baixado: ${result.filename}`);
+        this.pdfModalHostEl.innerHTML = '';
+      } catch {
+        this.showToast('Não foi possível gerar o PDF A3 agora. Tente novamente.');
+      } finally {
+        dlBtn.disabled = false;
+        dlBtn.textContent = 'Baixar PDF A3 Oficial';
+      }
+    });
+
+    footer.append(note, dlBtn);
+    card.append(head, fieldsGrid, previewBox, footer);
+    backdrop.append(card);
+    this.pdfModalHostEl.append(backdrop);
+  }
+
+  private renderFloorplanEditor() {
+    const spec = this.currentFloorPlan;
+    const cost = estimateConstructionCost(spec);
+    const breakdown = computeAreaBreakdown(spec, this.activeFloorIndex);
+
+    const floorTabsHtml = Array.from({ length: spec.stories }, (_, idx) => {
+      const active = idx === this.activeFloorIndex;
+      return `<button
+        type="button"
+        data-floor-tab="${idx}"
+        class="${
+          active
+            ? 'min-h-[36px] rounded-md bg-[#165B68] px-3 py-1 text-xs font-semibold text-white normal-case whitespace-nowrap'
+            : 'min-h-[36px] rounded-md bg-[#F1EEE7] px-3 py-1 text-xs font-medium text-[#4E5A65] hover:bg-[#E7E2D8] normal-case whitespace-nowrap'
+        }"
+      >${escapeHtml(getFloorName(idx))}</button>`;
+    }).join('');
+
+    const archetypeOptionsHtml = (Object.keys(ARCHETYPE_LABELS) as BuildingArchetype[])
+      .map(
+        (key) =>
+          `<option value="${key}" ${this.selectedArchetype === key ? 'selected' : ''}>${escapeHtml(ARCHETYPE_LABELS[key])}</option>`,
+      )
+      .join('');
+
+    const moduleTogglesHtml = (Object.keys(MODULE_LABELS) as ProjectModule[])
+      .map((mod) => {
+        const active = this.selectedModules.has(mod);
+        return `<button
+          type="button"
+          data-module-toggle="${mod}"
+          class="${
+            active
+              ? 'min-h-[40px] rounded-lg border border-[#165B68] bg-[#EEF6F8] px-3 py-1.5 text-xs font-semibold text-[#165B68] normal-case whitespace-nowrap'
+              : 'min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-1.5 text-xs font-medium text-[#4E5A65] normal-case whitespace-nowrap'
+          }"
+        >${active ? '✓ ' : '+ '}${escapeHtml(MODULE_LABELS[mod])}</button>`;
+      })
+      .join('');
+
+    const styleButtonsHtml = (Object.keys(ARCHITECTURAL_STYLE_LABELS) as ArchitecturalStyle[])
+      .map((st) => {
+        const active = this.selectedStyle === st;
+        return `<button
+          type="button"
+          data-style-pick="${st}"
+          class="${
+            active
+              ? 'min-h-[40px] rounded-lg border border-[#165B68] bg-[#165B68] px-3.5 py-1.5 text-xs font-semibold text-white normal-case whitespace-nowrap shrink-0'
+              : 'min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-1.5 text-xs font-medium text-[#2E3740] hover:bg-[#EFECE3] normal-case whitespace-nowrap shrink-0'
+          }"
+        >${escapeHtml(ARCHITECTURAL_STYLE_LABELS[st])}</button>`;
+      })
+      .join('');
+
+    const getTemplateThumbSvg = (tpl: CatalogProjectTemplate): string => {
+      const cached = this.templateThumbCache.get(tpl.id);
+      if (cached) return cached;
+      const thumbSpec = instantiateProjectTemplate(tpl);
+      const raw = buildEditableLayeredSvg(thumbSpec, 0, {
+        showFurniture: false,
+        selectedId: null,
+        interactive: false,
+      });
+      const clean = DOMPurify.sanitize(raw, {
+        USE_PROFILES: { svg: true, svgFilters: true },
+        ADD_ATTR: ['data-habita-svg', 'data-layer-name'],
+      });
+      this.templateThumbCache.set(tpl.id, clean);
+      return clean;
+    };
+
+    const tplQuery = this.templateSearch.trim().toLowerCase();
+    const filteredTemplates = DEFAULT_PROJECT_TEMPLATES.filter((tpl) => {
+      if (this.templateCategory !== 'all' && tpl.category !== this.templateCategory) {
+        return false;
+      }
+      if (!tplQuery) return true;
+      const styleShort = ARCHITECTURAL_STYLE_PALETTES[tpl.architecturalStyle].shortLabel.toLowerCase();
+      return (
+        tpl.title.toLowerCase().includes(tplQuery) ||
+        tpl.shortDesc.toLowerCase().includes(tplQuery) ||
+        tpl.typologyTag.toLowerCase().includes(tplQuery) ||
+        styleShort.includes(tplQuery) ||
+        `${tpl.plotWidth}x${tpl.plotDepth}`.includes(tplQuery)
+      );
+    });
+
+    const pageSize = 9;
+    const totalPages = Math.max(1, Math.ceil(filteredTemplates.length / pageSize));
+    if (this.templatePage > totalPages) this.templatePage = totalPages;
+    if (this.templatePage < 1) this.templatePage = 1;
+    const pageStart = (this.templatePage - 1) * pageSize;
+    const pageTemplates = filteredTemplates.slice(pageStart, pageStart + pageSize);
+
+    const visibleTemplates = this.templateShowAll
+      ? filteredTemplates
+      : filteredTemplates.slice(0, 12);
+
+    const templateBrowserHtml = `<div class="space-y-3">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <input
+          type="search"
+          data-tpl-search
+          value="${escapeHtml(this.templateSearch)}"
+          placeholder="Buscar T0, T2, anexo, loja, varanda, garagem..."
+          aria-label="Buscar projetos padrão"
+          class="min-h-[40px] w-full sm:w-80 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-1.5 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none"
+        />
+        <span class="text-[11px] text-[#606B76] tabular-nums shrink-0">
+          Exibindo <strong class="text-[#1D232A]">${visibleTemplates.length}</strong> de ${filteredTemplates.length} modelos
+        </span>
+      </div>
+      <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+        ${TEMPLATE_CATEGORIES.map(
+          (cat) => `<button
+            type="button"
+            data-tpl-cat="${cat.id}"
+            class="${
+              this.templateCategory === cat.id
+                ? 'min-h-[34px] rounded-lg bg-[#165B68] px-3 py-1 text-[11px] font-semibold text-white whitespace-nowrap normal-case shrink-0'
+                : 'min-h-[34px] rounded-lg border border-[#D4CFC4] bg-white px-3 py-1 text-[11px] font-medium text-[#4E5A65] hover:bg-[#ECE8DF] whitespace-nowrap normal-case shrink-0'
+            }"
+          >${escapeHtml(cat.label)}</button>`,
+        ).join('')}
+      </div>
+      ${
+        visibleTemplates.length === 0
+          ? `<p class="rounded-xl border border-dashed border-[#D4CFC4] bg-[#FAF8F3] p-4 text-xs text-[#55606B]">Nenhum modelo encontrado para esta busca.</p>`
+          : `<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              ${visibleTemplates
+                .map((tpl) => {
+                  const styleShort = ARCHITECTURAL_STYLE_PALETTES[tpl.architecturalStyle].shortLabel;
+                  const isSaved = this.isTemplateSaved(tpl);
+                  const isSaving = this.savingTemplateIds.has(tpl.id);
+                  return `<div class="flex flex-col justify-between gap-2.5 rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-3">
+                    <div class="space-y-1">
+                      <div class="text-[10px] font-semibold text-[#165B68]">${escapeHtml(tpl.typologyTag)} · ${escapeHtml(styleShort)}</div>
+                      <div class="text-xs font-bold text-[#1D232A]">${escapeHtml(tpl.title)}</div>
+                      <div class="font-mono-tech text-[10px] text-[#606B76] tabular-nums">
+                        ${tpl.plotWidth}×${tpl.plotDepth}m · ${escapeHtml(getStoryLabel(tpl.stories))}
+                      </div>
+                      <p class="text-[11px] leading-snug text-[#55606B]">${escapeHtml(tpl.shortDesc)}</p>
+                    </div>
+                    <div class="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-open-template="${tpl.id}"
+                        class="min-h-[38px] flex-1 rounded-lg border border-[#165B68] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#165B68] hover:bg-[#165B68] hover:text-white transition-colors normal-case whitespace-nowrap"
+                      >
+                        Usar este modelo
+                      </button>
+                      <button
+                        type="button"
+                        data-save-template="${tpl.id}"
+                        aria-label="${isSaved ? 'Salvo nos meus projetos' : 'Salvar nos meus projetos'}"
+                        title="${isSaved ? 'Salvo nos meus projetos' : 'Salvar nos meus projetos'}"
+                        aria-pressed="${isSaved ? 'true' : 'false'}"
+                        ${isSaving ? 'disabled' : ''}
+                        class="inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-lg border transition-colors active:scale-95 disabled:opacity-50 ${
+                          isSaved
+                            ? 'border-[#165B68] bg-[#165B68] text-white'
+                            : 'border-[#D4CFC4] bg-white text-[#165B68] hover:bg-[#EEF6F8] hover:border-[#165B68]'
+                        }"
+                      >
+                        ${renderBookmarkIconSvg(isSaved)}
+                      </button>
+                    </div>
+                  </div>`;
+                })
+                .join('')}
+            </div>`
+      }
+      ${
+        filteredTemplates.length > 12
+          ? `<div class="flex justify-center pt-1">
+              <button type="button" data-tpl-more class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">
+                ${this.templateShowAll ? 'Mostrar menos' : `Ver todos os ${filteredTemplates.length} modelos`}
+              </button>
+            </div>`
+          : ''
+      }
+    </div>`;
+
+    const projectsListHtml = this.projectsPanelOpen
+      ? `<div class="rounded-2xl border border-[#DED9CF] bg-white p-4 md:p-5 space-y-5">
+          <div class="space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h2 class="font-display text-sm font-bold text-[#1D232A]">Meus Projetos Guardados</h2>
+                <p class="text-[11px] text-[#606B76]">Abra, renomeie ou remova qualquer projeto salvo na sua conta.</p>
+              </div>
+              <button type="button" data-close-projects class="min-h-[36px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 text-xs font-semibold text-[#2E3740] normal-case">Fechar</button>
+            </div>
+            ${
+              this.projectsLoading
+                ? `<p class="text-xs text-[#606B76]">Carregando seus projetos...</p>`
+                : this.savedProjects.length === 0
+                  ? `<p class="rounded-xl border border-dashed border-[#D4CFC4] bg-[#FAF8F3] p-4 text-xs text-[#55606B]">Você ainda não guardou nenhum projeto próprio. Dê um nome no topo e toque em <strong>Guardar</strong> — ou comece agora por um dos modelos prontos abaixo.</p>`
+                  : `<div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      ${this.savedProjects
+                        .map((proj) => {
+                          const isRenaming = this.renamingProjectId === proj.id;
+                          const dateStr = new Date(proj.updatedAt).toLocaleDateString('pt-BR', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            year: 'numeric',
+                          });
+                          return `<div class="rounded-xl border ${this.currentFloorPlan.savedProjectId === proj.id ? 'border-[#165B68] bg-[#EEF6F8]/60' : 'border-[#E5DFD2] bg-[#FAF8F3]'} p-3 space-y-2">
+                            ${
+                              isRenaming
+                                ? `<form data-rename-form="${proj.id}" class="flex gap-1.5">
+                                    <input type="text" data-rename-input="${proj.id}" value="${escapeHtml(proj.title)}" class="min-h-[38px] flex-1 rounded-lg border border-[#165B68] bg-white px-2.5 text-xs text-[#1D232A]" required />
+                                    <button type="submit" class="min-h-[38px] rounded-lg bg-[#165B68] px-3 text-xs font-semibold text-white normal-case">OK</button>
+                                  </form>`
+                                : `<div>
+                                    <div class="truncate text-xs font-bold text-[#1D232A]">${escapeHtml(proj.title)}</div>
+                                    <div class="font-mono-tech text-[10px] text-[#606B76]">${escapeHtml(proj.projectType.toUpperCase())} · ${dateStr}</div>
+                                  </div>`
+                            }
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <button type="button" data-open-proj="${proj.id}" class="min-h-[36px] flex-1 rounded-lg bg-[#165B68] px-2.5 text-[11px] font-semibold text-white normal-case">Abrir</button>
+                              <button type="button" data-start-rename="${proj.id}" class="min-h-[36px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 text-[11px] font-semibold text-[#2E3740] normal-case">Renomear</button>
+                              <button type="button" data-delete-proj="${proj.id}" class="min-h-[36px] rounded-lg border border-[#E6C5C2] bg-white px-2.5 text-[11px] font-semibold text-[#B93B32] normal-case">Apagar</button>
+                            </div>
+                          </div>`;
+                        })
+                        .join('')}
+                    </div>`
+            }
+          </div>
+
+          <div class="border-t border-[#EFEAE0] pt-4 space-y-3">
+            <div>
+              <h3 class="font-display text-sm font-bold text-[#1D232A]">Biblioteca de Projetos Padrão (+100 modelos)</h3>
+              <p class="text-[11px] text-[#606B76]">Não precisa começar do zero — escolha qualquer modelo T0–T4, loja, igreja, escritório ou restaurante e personalize depois.</p>
+            </div>
+            ${templateBrowserHtml}
+          </div>
+        </div>`
+      : '';
+
+    const historyBarHtml =
+      this.ideaHistory.length > 0
+        ? `<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#BFD9DF] bg-[#EEF6F8] px-3.5 py-2">
+            <div class="text-xs font-semibold text-[#165B68]">
+              Ideia ${this.ideaHistoryIndex + 1} de ${this.ideaHistory.length}${spec.layoutStrategy ? ` · ${escapeHtml(spec.layoutStrategy)}` : ''}
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" data-hist-prev ${this.ideaHistoryIndex <= 0 ? 'disabled' : ''} class="min-h-[34px] rounded-lg border border-[#BFD9DF] bg-white px-3 text-xs font-semibold text-[#165B68] disabled:opacity-40 normal-case">← Anterior</button>
+              <button type="button" data-hist-next ${this.ideaHistoryIndex >= this.ideaHistory.length - 1 ? 'disabled' : ''} class="min-h-[34px] rounded-lg border border-[#BFD9DF] bg-white px-3 text-xs font-semibold text-[#165B68] disabled:opacity-40 normal-case">Próxima →</button>
+            </div>
+          </div>`
+        : '';
+
+    if (this.studioViewMode === 'vitrine' && !this.isNewProjectMode) {
+      const previewTpl = this.previewingTemplateId
+        ? DEFAULT_PROJECT_TEMPLATES.find((t) => t.id === this.previewingTemplateId) ?? null
+        : null;
+      const previewIsSaved = previewTpl ? this.isTemplateSaved(previewTpl) : false;
+      const previewIsSaving = previewTpl ? this.savingTemplateIds.has(previewTpl.id) : false;
+      const previewModalHtml = previewTpl
+        ? `<div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 p-0 sm:p-4" data-tpl-preview-backdrop>
+            <div class="w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-[#DED9CF] bg-white p-4 sm:p-5 space-y-3.5 sm:space-y-4 shadow-2xl">
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="text-[11px] font-semibold text-[#165B68]">${escapeHtml(previewTpl.typologyTag)} · ${escapeHtml(ARCHITECTURAL_STYLE_PALETTES[previewTpl.architecturalStyle].shortLabel)}</div>
+                  <h2 class="font-display text-base sm:text-lg font-bold text-[#1D232A] leading-snug">${escapeHtml(previewTpl.title)}</h2>
+                  <div class="font-mono-tech text-[11px] text-[#606B76] tabular-nums">
+                    Terreno ${previewTpl.plotWidth}×${previewTpl.plotDepth}m · ${escapeHtml(getStoryLabel(previewTpl.stories))}
+                  </div>
+                </div>
+                <button type="button" data-close-tpl-preview class="min-h-[38px] shrink-0 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 text-xs font-semibold text-[#2E3740] normal-case">Fechar</button>
+              </div>
+              <div class="overflow-hidden rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-2 sm:p-2.5 [&_svg]:max-h-[46vh] sm:[&_svg]:max-h-[50vh] [&_svg]:w-full [&_svg]:h-auto">
+                ${getTemplateThumbSvg(previewTpl)}
+              </div>
+              <p class="text-xs leading-relaxed text-[#55606B]">${escapeHtml(previewTpl.shortDesc)}</p>
+              <div class="flex items-center gap-2 pb-[env(safe-area-inset-bottom,0px)]">
+                <button
+                  type="button"
+                  data-save-template="${previewTpl.id}"
+                  aria-label="${previewIsSaved ? 'Salvo nos meus projetos' : 'Salvar nos meus projetos'}"
+                  title="${previewIsSaved ? 'Salvo nos meus projetos' : 'Salvar nos meus projetos'}"
+                  aria-pressed="${previewIsSaved ? 'true' : 'false'}"
+                  ${previewIsSaving ? 'disabled' : ''}
+                  class="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg border transition-colors active:scale-95 disabled:opacity-50 ${
+                    previewIsSaved
+                      ? 'border-[#165B68] bg-[#165B68] text-white'
+                      : 'border-[#D4CFC4] bg-white text-[#165B68] hover:bg-[#EEF6F8] hover:border-[#165B68]'
+                  }"
+                >
+                  ${renderBookmarkIconSvg(previewIsSaved)}
+                </button>
+                <button type="button" data-close-tpl-preview class="hidden sm:inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#2E3740] normal-case">Continuar vendo</button>
+                <button type="button" data-open-template="${previewTpl.id}" class="min-h-[44px] flex-1 sm:flex-none rounded-lg bg-[#165B68] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap">Abrir no Estúdio</button>
+              </div>
+            </div>
+          </div>`
+        : '';
+
+      this.floorplanModalEl.innerHTML = `
+        <div class="mx-auto max-w-7xl px-3 py-4 sm:px-4 sm:py-5 md:px-8 space-y-4 sm:space-y-5 pb-24 sm:pb-28">
+          <div class="flex flex-col gap-3 border-b border-[#DED9CF] pb-3.5 sm:pb-4 md:flex-row md:items-end md:justify-between">
+            <div class="space-y-1">
+              <p class="font-mono-tech text-[10px] sm:text-[11px] uppercase tracking-[0.12em] text-[#165B68]">
+                Vitrine do Estúdio · ${DEFAULT_PROJECT_TEMPLATES.length} Modelos
+              </p>
+              <h1 class="font-display text-lg sm:text-xl md:text-2xl font-bold text-[#1D232A] leading-tight">Escolha um modelo pronto ou crie o seu</h1>
+              <p class="text-xs text-[#55606B]">Veja a planta, toque no ícone de salvar para guardar nos seus projetos ou abra para editar em 2D e 3D.</p>
+            </div>
+            <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+              <button type="button" data-new-project-btn class="min-h-[42px] sm:min-h-[44px] rounded-lg bg-[#165B68] px-3 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap text-center">+ Novo Projeto</button>
+              <button type="button" data-toggle-projects-btn class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap text-center">Meus Projetos${this.savedProjects.length > 0 ? ` (${this.savedProjects.length})` : ''}</button>
+              <button type="button" data-switch-editor-btn class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#165B68] bg-[#EEF6F8] px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#165B68] hover:bg-[#DCEEEF] normal-case whitespace-nowrap text-center">Editor 2D</button>
+              <button type="button" data-back-3d class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#1D232A] bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap text-center">Maquete 3D</button>
+            </div>
+          </div>
+
+          ${projectsListHtml}
+
+          <div class="space-y-2.5 sm:space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <input
+                type="search"
+                data-tpl-search
+                value="${escapeHtml(this.templateSearch)}"
+                placeholder="Buscar T0, T2, anexo, loja, varanda, piscina..."
+                aria-label="Buscar projetos na vitrine"
+                class="min-h-[42px] w-full sm:w-80 rounded-lg border border-[#D4CFC4] bg-white px-3.5 py-2 text-xs text-[#1D232A] focus:border-[#165B68] focus:outline-none"
+              />
+              <span class="text-[11px] sm:text-xs text-[#606B76] tabular-nums shrink-0">
+                Página <strong class="text-[#1D232A]">${this.templatePage}</strong> de ${totalPages} · ${filteredTemplates.length} modelos
+              </span>
+            </div>
+            <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1" role="tablist" aria-label="Categorias da vitrine">
+              ${TEMPLATE_CATEGORIES.map(
+                (cat) => `<button
+                  type="button"
+                  data-tpl-cat="${cat.id}"
+                  class="${
+                    this.templateCategory === cat.id
+                      ? 'min-h-[36px] sm:min-h-[38px] rounded-lg bg-[#165B68] px-3 sm:px-3.5 py-1.5 text-xs font-semibold text-white whitespace-nowrap normal-case shrink-0'
+                      : 'min-h-[36px] sm:min-h-[38px] rounded-lg border border-[#D4CFC4] bg-white px-3 sm:px-3.5 py-1.5 text-xs font-medium text-[#4E5A65] hover:bg-[#ECE8DF] whitespace-nowrap normal-case shrink-0'
+                  }"
+                >${escapeHtml(cat.label)}</button>`,
+              ).join('')}
+            </div>
+          </div>
+
+          ${
+            pageTemplates.length === 0
+              ? `<p class="rounded-2xl border border-dashed border-[#D4CFC4] bg-white p-8 text-center text-xs text-[#55606B]">Nenhum projeto encontrado para esta busca.</p>`
+              : `<div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-4">
+                  ${pageTemplates
+                    .map((tpl) => {
+                      const styleShort = ARCHITECTURAL_STYLE_PALETTES[tpl.architecturalStyle].shortLabel;
+                      const isSaved = this.isTemplateSaved(tpl);
+                      const isSaving = this.savingTemplateIds.has(tpl.id);
+                      return `<div class="flex flex-col justify-between rounded-2xl border border-[#DED9CF] bg-white overflow-hidden">
+                        <button
+                          type="button"
+                          data-preview-template="${tpl.id}"
+                          aria-label="Ver planta de ${escapeHtml(tpl.title)}"
+                          class="block w-full border-b border-[#EFEAE0] bg-[#FAF8F3] p-2 sm:p-2.5 text-left hover:bg-[#F1EEE7] transition-colors [&_svg]:h-36 sm:[&_svg]:h-44 [&_svg]:w-full"
+                        >
+                          ${getTemplateThumbSvg(tpl)}
+                        </button>
+                        <div class="flex flex-1 flex-col justify-between gap-3 p-3.5 sm:p-4">
+                          <div class="space-y-1">
+                            <div class="text-[11px] font-semibold text-[#165B68]">${escapeHtml(tpl.typologyTag)} · ${escapeHtml(styleShort)}</div>
+                            <h2 class="font-display text-sm font-bold text-[#1D232A] leading-snug">${escapeHtml(tpl.title)}</h2>
+                            <div class="font-mono-tech text-[11px] text-[#606B76] tabular-nums">
+                              ${tpl.plotWidth}×${tpl.plotDepth}m · ${escapeHtml(getStoryLabel(tpl.stories))}
+                            </div>
+                            <p class="text-xs leading-relaxed text-[#55606B]">${escapeHtml(tpl.shortDesc)}</p>
+                          </div>
+                          <div class="flex items-center gap-2">
+                            <button
+                              type="button"
+                              data-preview-template="${tpl.id}"
+                              class="min-h-[40px] flex-1 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap"
+                            >
+                              Ver imagem
+                            </button>
+                            <button
+                              type="button"
+                              data-open-template="${tpl.id}"
+                              class="min-h-[40px] flex-1 rounded-lg bg-[#165B68] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap"
+                            >
+                              Abrir
+                            </button>
+                            <button
+                              type="button"
+                              data-save-template="${tpl.id}"
+                              aria-label="${isSaved ? 'Salvo nos meus projetos' : 'Salvar nos meus projetos'}"
+                              title="${isSaved ? 'Salvo nos meus projetos' : 'Salvar nos meus projetos'}"
+                              aria-pressed="${isSaved ? 'true' : 'false'}"
+                              ${isSaving ? 'disabled' : ''}
+                              class="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border transition-colors active:scale-95 disabled:opacity-50 ${
+                                isSaved
+                                  ? 'border-[#165B68] bg-[#165B68] text-white'
+                                  : 'border-[#D4CFC4] bg-white text-[#165B68] hover:bg-[#EEF6F8] hover:border-[#165B68]'
+                              }"
+                            >
+                              ${renderBookmarkIconSvg(isSaved)}
+                            </button>
+                          </div>
+                        </div>
+                      </div>`;
+                    })
+                    .join('')}
+                </div>`
+          }
+
+          ${
+            totalPages > 1
+              ? `<div class="flex items-center justify-center gap-2.5 sm:gap-3 pt-2">
+                  <button
+                    type="button"
+                    data-tpl-page-prev
+                    ${this.templatePage <= 1 ? 'disabled' : ''}
+                    class="min-h-[42px] rounded-lg border border-[#D4CFC4] bg-white px-3.5 sm:px-4 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] disabled:opacity-40 normal-case whitespace-nowrap"
+                  >
+                    ← Anterior
+                  </button>
+                  <span class="font-mono-tech text-xs font-semibold text-[#4E5A65] tabular-nums">
+                    ${this.templatePage} / ${totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    data-tpl-page-next
+                    ${this.templatePage >= totalPages ? 'disabled' : ''}
+                    class="min-h-[42px] rounded-lg border border-[#D4CFC4] bg-white px-3.5 sm:px-4 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] disabled:opacity-40 normal-case whitespace-nowrap"
+                  >
+                    Seguinte →
+                  </button>
+                </div>`
+              : ''
+          }
+        </div>
+        ${previewModalHtml}
+      `;
+
+      this.floorplanModalEl.querySelector('[data-new-project-btn]')?.addEventListener('click', () => {
+        this.studioViewMode = 'editor';
+        this.configPanelOpen = true;
+        this.isNewProjectMode = true;
+        this.newProjectTitleDraft = '';
+        this.newProjectTypePicked = '';
+        this.newProjectWidthDraft = '';
+        this.newProjectDepthDraft = '';
+        this.projectsPanelOpen = false;
+        this.previewingTemplateId = null;
+        this.floorplanModalEl.scrollTo({ top: 0 });
+        this.renderFloorplanEditor();
+      });
+
+      this.floorplanModalEl.querySelector('[data-switch-editor-btn]')?.addEventListener('click', () => {
+        this.studioViewMode = 'editor';
+        this.previewingTemplateId = null;
+        this.floorplanModalEl.scrollTo({ top: 0 });
+        this.renderFloorplanEditor();
+      });
+
+      this.floorplanModalEl.querySelector('[data-toggle-projects-btn]')?.addEventListener('click', () => {
+        this.projectsPanelOpen = !this.projectsPanelOpen;
+        if (this.projectsPanelOpen) void this.loadSavedProjects();
+        this.renderFloorplanEditor();
+      });
+
+      this.floorplanModalEl.querySelector('[data-close-projects]')?.addEventListener('click', () => {
+        this.projectsPanelOpen = false;
+        this.renamingProjectId = null;
+        this.renderFloorplanEditor();
+      });
+
+      this.floorplanModalEl.querySelector('[data-back-3d]')?.addEventListener('click', () => {
+        this.setPortal('user', 'maquette');
+      });
+
+      this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-open-proj]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = Number.parseInt(btn.dataset.openProj ?? '', 10);
+          const found = this.savedProjects.find((p) => p.id === id);
+          if (found) {
+            this.studioViewMode = 'editor';
+            this.openSavedProject(found);
+          }
+        });
+      });
+
+      this.bindSavedProjectsCrudHandlers();
+
+      this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-tpl-cat]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.templateCategory = btn.dataset.tplCat as TemplateCategoryId;
+          this.templatePage = 1;
+          this.renderFloorplanEditor();
+        });
+      });
+
+      this.floorplanModalEl.querySelectorAll<HTMLInputElement>('[data-tpl-search]').forEach((inp) => {
+        inp.addEventListener('input', () => {
+          this.templateSearch = inp.value;
+          this.templatePage = 1;
+          const pos = inp.selectionStart ?? inp.value.length;
+          this.renderFloorplanEditor();
+          const nextInp = this.floorplanModalEl.querySelector('[data-tpl-search]') as HTMLInputElement | null;
+          if (nextInp) {
+            nextInp.focus();
+            nextInp.setSelectionRange(pos, pos);
+          }
+        });
+      });
+
+      this.floorplanModalEl.querySelector('[data-tpl-page-prev]')?.addEventListener('click', () => {
+        if (this.templatePage > 1) {
+          this.templatePage -= 1;
+          this.floorplanModalEl.scrollTo({ top: 0, behavior: 'smooth' });
+          this.renderFloorplanEditor();
+        }
+      });
+
+      this.floorplanModalEl.querySelector('[data-tpl-page-next]')?.addEventListener('click', () => {
+        if (this.templatePage < totalPages) {
+          this.templatePage += 1;
+          this.floorplanModalEl.scrollTo({ top: 0, behavior: 'smooth' });
+          this.renderFloorplanEditor();
+        }
+      });
+
+      this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-preview-template]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.previewingTemplateId = btn.dataset.previewTemplate ?? null;
+          this.renderFloorplanEditor();
+        });
+      });
+
+      this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-close-tpl-preview]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.previewingTemplateId = null;
+          this.renderFloorplanEditor();
+        });
+      });
+
+      this.floorplanModalEl.querySelector('[data-tpl-preview-backdrop]')?.addEventListener('click', (e) => {
+        if (e.target === e.currentTarget) {
+          this.previewingTemplateId = null;
+          this.renderFloorplanEditor();
+        }
+      });
+
+      this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-open-template]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tplId = btn.dataset.openTemplate ?? '';
+          const tpl = DEFAULT_PROJECT_TEMPLATES.find((t) => t.id === tplId);
+          if (!tpl) return;
+          const nextSpec = instantiateProjectTemplate(tpl);
+          this.ideaHistory = [];
+          this.ideaHistoryIndex = -1;
+          this.variationCounter = 0;
+          this.showFurniture2D = false;
+          this.customExtrasText = '';
+          this.projectsPanelOpen = false;
+          this.configPanelOpen = false;
+          this.isNewProjectMode = false;
+          this.newProjectTypePicked = '';
+          this.previewingTemplateId = null;
+          this.studioViewMode = 'editor';
+          this.chatMessages = [
+            {
+              role: 'assistant',
+              text: `Abri o modelo pronto "${nextSpec.title}" (${nextSpec.plotWidth}×${nextSpec.plotDepth}m). Pode alterar medidas, portas, móveis, estilo ou pedir mudanças aqui no chat!`,
+            },
+          ];
+          this.floorplanModalEl.scrollTo({ top: 0 });
+          this.applyNewFloorPlan(nextSpec, { pushHistory: true });
+          this.showToast(`Modelo "${nextSpec.title}" aberto no editor 2D e 3D!`);
+        });
+      });
+
+      this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-save-template]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tplId = btn.dataset.saveTemplate ?? '';
+          const tpl = DEFAULT_PROJECT_TEMPLATES.find((t) => t.id === tplId);
+          if (!tpl) return;
+          void this.saveTemplateToMyProjects(tpl);
+        });
+      });
+
+      return;
+    }
+
+    this.floorplanModalEl.innerHTML = `
+      <div class="mx-auto max-w-7xl px-3.5 py-5 md:px-8 space-y-5 pb-28">
+        <!-- Header with Always-Editable Project Name (hidden during New Project setup to avoid duplicate inputs) -->
+        <div class="flex flex-col gap-3 border-b border-[#DED9CF] pb-4 md:flex-row md:items-end md:justify-between">
+          <div class="flex-1 min-w-0 space-y-1">
+            ${
+              this.isNewProjectMode
+                ? `<p class="font-mono-tech text-[11px] uppercase tracking-[0.12em] text-[#165B68]">
+                    Começar do zero
+                  </p>
+                  <h1 class="font-display text-xl md:text-2xl font-bold text-[#1D232A]">Novo Projeto</h1>`
+                : `<p class="font-mono-tech text-[11px] uppercase tracking-[0.12em] text-[#165B68]">
+                    ${escapeHtml(BUILDING_TYPE_LABELS[spec.buildingType])} · ${spec.plotWidth.toFixed(1)}×${spec.plotDepth.toFixed(1)}m · ${escapeHtml(getStoryLabel(spec.stories))}${spec.architecturalStyle && spec.architecturalStyle !== 'livre' ? ` · ${escapeHtml(ARCHITECTURAL_STYLE_LABELS[spec.architecturalStyle])}` : ''}
+                  </p>
+                  <div class="flex items-center gap-2">
+                    <label for="cfg-project-title" class="sr-only">Nome do projeto</label>
+                    <input
+                      id="cfg-project-title"
+                      data-project-title-input
+                      type="text"
+                      maxlength="90"
+                      value="${escapeHtml(spec.title)}"
+                      placeholder="Dê um nome ao seu projeto..."
+                      class="min-h-[44px] w-full max-w-xl rounded-xl border border-[#D4CFC4] bg-white px-3.5 font-display text-lg md:text-xl font-bold text-[#1D232A] focus:border-[#165B68] focus:outline-none"
+                    />
+                  </div>`
+            }
+          </div>
+          <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+            <button type="button" data-open-vitrine-btn class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap text-center">Vitrine</button>
+            ${
+              !this.isNewProjectMode
+                ? `<button type="button" data-new-project-btn class="min-h-[42px] sm:min-h-[44px] rounded-lg bg-[#165B68] px-3 sm:px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap text-center">+ Novo Projeto</button>
+                   <button type="button" data-save-project-btn class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#165B68] bg-[#EEF6F8] px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#165B68] hover:bg-[#DCEEEF] normal-case whitespace-nowrap text-center">Guardar</button>`
+                : ''
+            }
+            <button type="button" data-toggle-projects-btn class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap text-center">Meus Projetos${this.savedProjects.length > 0 ? ` (${this.savedProjects.length})` : ''}</button>
+            ${
+              !this.isNewProjectMode
+                ? `<button type="button" data-open-pdf-a3 class="min-h-[42px] sm:min-h-[44px] rounded-lg bg-[#9A5A16] px-3 sm:px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#7D4912] normal-case whitespace-nowrap text-center">Baixar PDF</button>
+                   <button type="button" data-back-3d class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#1D232A] bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap text-center">Maquete 3D</button>`
+                : ''
+            }
+          </div>
+        </div>
+
+        ${projectsListHtml}
+
+        <!-- Calm Collapsible Summary / New Project Setup -->
+        ${
+          !this.configPanelOpen
+            ? `<div class="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#DED9CF] bg-white px-4 py-3">
+                <div class="text-xs text-[#4E5A65]">
+                  <strong class="font-semibold text-[#1D232A]">${escapeHtml(ARCHETYPE_LABELS[this.selectedArchetype])}</strong>
+                  · ${spec.plotWidth.toFixed(1)}×${spec.plotDepth.toFixed(1)}m
+                  · ${escapeHtml(getStoryLabel(spec.stories))}
+                  · Estilo <strong class="font-semibold text-[#1D232A]">${escapeHtml(ARCHITECTURAL_STYLE_PALETTES[this.selectedStyle].shortLabel)}</strong>
+                </div>
+                <button type="button" data-toggle-config-btn class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">
+                  Ajustar medidas e estilo
+                </button>
+              </div>`
+            : `<div class="rounded-2xl border ${this.isNewProjectMode ? 'border-[#165B68]' : 'border-[#DED9CF]'} bg-white p-4 md:p-5 space-y-4">
+                <div class="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 class="font-display text-base font-bold text-[#1D232A]">
+                      ${this.isNewProjectMode ? 'Comece escolhendo o tipo de imóvel' : 'Ajustar tipo, terreno, andares e estilo'}
+                    </h2>
+                    <p class="mt-0.5 text-xs text-[#55606B]" data-archetype-desc>
+                      ${
+                        this.isNewProjectMode && !this.newProjectTypePicked
+                          ? 'Assim que você escolher o tipo abaixo, aparecem as medidas do terreno e os extras.'
+                          : escapeHtml(ARCHETYPE_DESCRIPTIONS[this.isNewProjectMode && this.newProjectTypePicked ? this.newProjectTypePicked : this.selectedArchetype])
+                      }
+                    </p>
+                  </div>
+                  <button type="button" data-close-config-btn class="min-h-[34px] rounded-lg border border-[#D4CFC4] bg-white px-3 text-xs font-medium text-[#55606B] hover:text-[#1D232A] normal-case">Fechar</button>
+                </div>`
+        }
+
+          <form data-terrain-config-form class="${this.configPanelOpen ? 'grid' : 'hidden'} gap-3 sm:grid-cols-2 lg:grid-cols-6 items-end">
+            ${
+              this.isNewProjectMode
+                ? `<div class="sm:col-span-2 lg:col-span-3">
+                    <label for="cfg-new-title" class="block text-xs font-semibold text-[#2E3740]">Nome do projeto (opcional)</label>
+                    <input
+                      id="cfg-new-title"
+                      type="text"
+                      maxlength="90"
+                      value="${escapeHtml(this.newProjectTitleDraft)}"
+                      placeholder="Ex.: Casa da Família Silva, Vivenda Sol..."
+                      class="mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-2 text-xs font-medium text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none"
+                    />
+                  </div>`
+                : ''
+            }
+            <div class="${this.isNewProjectMode ? 'sm:col-span-2 lg:col-span-3' : 'lg:col-span-2'}">
+              <label for="cfg-archetype" class="block text-xs font-semibold text-[#2E3740]">Que tipo de imóvel quer fazer?</label>
+              <select
+                id="cfg-archetype"
+                ${this.isNewProjectMode ? 'required' : ''}
+                class="mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-xs font-medium text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none"
+              >
+                ${
+                  this.isNewProjectMode
+                    ? `<option value="" ${!this.newProjectTypePicked ? 'selected' : ''}>Selecione o tipo de imóvel...</option>` +
+                      (Object.keys(ARCHETYPE_LABELS) as BuildingArchetype[])
+                        .map(
+                          (key) =>
+                            `<option value="${key}" ${this.newProjectTypePicked === key ? 'selected' : ''}>${escapeHtml(ARCHETYPE_LABELS[key])}</option>`,
+                        )
+                        .join('')
+                    : archetypeOptionsHtml
+                }
+              </select>
+            </div>
+
+            ${
+              !this.isNewProjectMode || this.newProjectTypePicked
+                ? `<div>
+                    <label for="cfg-plot-width" class="block text-xs font-semibold text-[#2E3740]">Frente / Largura (m)</label>
+                    <input
+                      id="cfg-plot-width"
+                      type="number"
+                      min="6"
+                      max="60"
+                      step="0.5"
+                      value="${this.isNewProjectMode ? escapeHtml(this.newProjectWidthDraft) : spec.plotWidth}"
+                      placeholder="Ex.: 10, 12, 15"
+                      required
+                      class="mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-xs text-[#1D232A] tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label for="cfg-plot-depth" class="block text-xs font-semibold text-[#2E3740]">Comprimento / Fundo (m)</label>
+                    <input
+                      id="cfg-plot-depth"
+                      type="number"
+                      min="8"
+                      max="80"
+                      step="0.5"
+                      value="${this.isNewProjectMode ? escapeHtml(this.newProjectDepthDraft) : spec.plotDepth}"
+                      placeholder="Ex.: 15, 20, 25"
+                      required
+                      class="mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-xs text-[#1D232A] tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label for="cfg-stories" class="block text-xs font-semibold text-[#2E3740]">Andares / Pisos</label>
+                    <select
+                      id="cfg-stories"
+                      class="mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-xs font-medium text-[#1D232A]"
+                    >
+                      ${Array.from({ length: 10 }, (_, idx) => {
+                        const n = idx + 1;
+                        const lbl = n === 1 ? 'Térreo (1 piso)' : `${n - 1}º Andar (${n} pisos)`;
+                        return `<option value="${n}" ${spec.stories === n ? 'selected' : ''}>${lbl}</option>`;
+                      }).join('')}
+                    </select>
+                  </div>
+
+                  <div class="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span class="text-[11px] text-[#606B76] mr-1">Medidas comuns (opcional):</span>
+                    ${[
+                      ['8', '15'],
+                      ['10', '20'],
+                      ['12', '25'],
+                      ['15', '20'],
+                      ['20', '20'],
+                      ['20', '30'],
+                    ]
+                      .map(
+                        ([w, d]) =>
+                          `<button type="button" data-quick-lot="${w}x${d}" class="min-h-[30px] rounded-md border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-0.5 text-[11px] font-medium text-[#2E3740] hover:bg-[#EEF6F8] hover:border-[#165B68] normal-case">${w}×${d}m</button>`,
+                      )
+                      .join('')}
+                  </div>
+
+                  <div class="lg:col-span-3 flex justify-end">
+                    <button
+                      type="submit"
+                      data-generate-custom-btn
+                      class="min-h-[44px] w-full sm:w-auto rounded-lg bg-[#165B68] px-6 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap"
+                    >
+                      ${this.isNewProjectMode ? 'Criar Projeto' : 'Aplicar'}
+                    </button>
+                  </div>`
+                : ''
+            }
+          </form>
+
+          ${
+            this.configPanelOpen && (!this.isNewProjectMode || this.newProjectTypePicked)
+              ? `<p class="text-[11px] text-[#606B76]">Digite as medidas reais do seu terreno (qualquer tamanho de <strong>6m a 60m</strong> de frente por <strong>8m a 80m</strong> de fundo — não precisa ser 15×20 ou 20×20).</p>
+                <div class="space-y-2 border-t border-[#EFEAE0] pt-3.5">
+                  <div class="flex flex-wrap items-baseline justify-between gap-1">
+                    <span class="text-xs font-semibold text-[#2E3740]">Estilo da casa (opcional — muda também no 3D)</span>
+                    <span class="text-[11px] text-[#606B76]" data-style-hint>${escapeHtml(ARCHITECTURAL_STYLE_HINTS[this.selectedStyle])}</span>
+                  </div>
+                  <div class="flex items-center gap-2 overflow-x-auto pb-1">
+                    ${styleButtonsHtml}
+                  </div>
+                </div>
+
+                <div class="space-y-2.5 border-t border-[#EFEAE0] pt-3.5">
+                  <span class="block text-xs font-semibold text-[#2E3740]">Extras opcionais (toque ou escreva)</span>
+                  <div class="flex flex-wrap items-center gap-2">
+                    ${moduleTogglesHtml}
+                  </div>
+                  <div>
+                    <label for="cfg-custom-extras" class="sr-only">Outros cômodos ou ideias extras</label>
+                    <input
+                      id="cfg-custom-extras"
+                      type="text"
+                      maxlength="280"
+                      value="${escapeHtml(this.customExtrasText)}"
+                      placeholder="Escreva qualquer extra livre (ex.: closet grande, despensa, sala de TV...)"
+                      class="min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-2 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </div>`
+              : ''
+          }
+          ${
+            this.configPanelOpen && this.isNewProjectMode && !this.newProjectTypePicked
+              ? `<div class="space-y-3 border-t border-[#EFEAE0] pt-4">
+                  <div>
+                    <h3 class="font-display text-sm font-bold text-[#1D232A]">Ou escolha entre ${DEFAULT_PROJECT_TEMPLATES.length} modelos prontos</h3>
+                    <p class="text-[11px] text-[#606B76]">Do T0 ao T4, lojas, igrejas, escritórios e restaurantes — toque para abrir em 2D e 3D e adaptar ao seu terreno.</p>
+                  </div>
+                  ${templateBrowserHtml}
+                </div>`
+              : ''
+          }
+          ${this.configPanelOpen ? '</div>' : ''}
+
+        ${historyBarHtml}
+
+        <!-- Step 2: Interactive 2D Plan Canvas -->
+        <div class="grid gap-5 lg:grid-cols-12 min-w-0">
+          <div class="lg:col-span-8 min-w-0 space-y-4">
+            <div class="rounded-2xl border border-[#DED9CF] bg-white p-3.5 md:p-4 space-y-3">
+              <!-- Mode switcher bar -->
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-1 rounded-lg bg-[#F4F1EA] p-1">
+                  <button type="button" data-mode-furn="on" class="min-h-[38px] rounded-md px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap ${this.showFurniture2D ? 'bg-white text-[#1D232A]' : 'text-[#55606B]'}">Com Móveis</button>
+                  <button type="button" data-mode-furn="off" class="min-h-[38px] rounded-md px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap ${!this.showFurniture2D ? 'bg-white text-[#1D232A]' : 'text-[#55606B]'}">Sem Móveis</button>
+                </div>
+
+                <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar" role="tablist" aria-label="Escolher andar">
+                  ${floorTabsHtml}
+                </div>
+              </div>
+
+              <!-- Quick add toolbar -->
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-[#EFEAE0] pt-2.5">
+                <span class="text-[11px] sm:text-xs text-[#4E5A65]">Toque em uma porta, janela ou móvel no desenho para editar.</span>
+                <div class="grid grid-cols-3 sm:flex items-center gap-1.5">
+                  <button type="button" data-add-door class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Porta</button>
+                  <button type="button" data-add-window class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Janela</button>
+                  <button type="button" data-add-furniture class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Móvel</button>
+                </div>
+              </div>
+
+              <div data-svg-stage class="w-full overflow-x-auto rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-1.5 sm:p-2"></div>
+            </div>
+
+            <!-- Conversational Project Chat ("Chat do Projeto") -->
+            <div class="rounded-2xl border border-[#DED9CF] bg-white p-4 md:p-5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 class="font-display text-sm font-bold text-[#1D232A]">Chat do Projeto</h2>
+                  <p class="text-xs text-[#5A6570]">Converse com suas palavras para criar ou ajustar a planta e a maquete 3D.</p>
+                </div>
+                <button type="button" data-another-idea-btn class="min-h-[36px] rounded-lg border border-[#165B68] bg-[#EEF6F8] px-3 py-1.5 text-xs font-semibold text-[#165B68] hover:bg-[#DCEEEF] normal-case whitespace-nowrap">Outra Ideia</button>
+              </div>
+
+              <div data-chat-log class="max-h-52 overflow-y-auto space-y-2 rounded-xl border border-[#ECE7DC] bg-[#FAF8F3] p-3">
+                ${this.chatMessages
+                  .map(
+                    (m) =>
+                      `<div class="flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}">
+                        <div class="max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed ${
+                          m.role === 'user'
+                            ? 'bg-[#165B68] text-white'
+                            : 'border border-[#E2DDD2] bg-white text-[#1D232A]'
+                        }">${escapeHtml(m.text)}</div>
+                      </div>`,
+                  )
+                  .join('')}
+                ${
+                  this.chatSending
+                    ? `<div class="flex justify-start"><div class="rounded-2xl border border-[#E2DDD2] bg-white px-3.5 py-2 text-xs text-[#606B76]">Pensando e ajustando o projeto...</div></div>`
+                    : ''
+                }
+              </div>
+
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" data-ai-idea="Casa simples moderna com 3 quartos, sala clara e varanda" class="min-h-[32px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-[11px] font-medium text-[#2E3740] hover:bg-[#EEF6F8] normal-case">3 quartos simples</button>
+                <button type="button" data-ai-idea="Mude para estilo mediterrâneo com pátio interno" class="min-h-[32px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-[11px] font-medium text-[#2E3740] hover:bg-[#EEF6F8] normal-case">Estilo mediterrâneo</button>
+                <button type="button" data-ai-idea="Casa com lojinha na frente e 2 quartos atrás" class="min-h-[32px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-[11px] font-medium text-[#2E3740] hover:bg-[#EEF6F8] normal-case">Casa + lojinha</button>
+                <button type="button" data-ai-idea="Adicione piscina e área gourmet nos fundos" class="min-h-[32px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-[11px] font-medium text-[#2E3740] hover:bg-[#EEF6F8] normal-case">Piscina + gourmet</button>
+              </div>
+
+              <form data-ai-fp-form class="flex flex-col sm:flex-row gap-2">
+                <label for="ai-fp-input" class="sr-only">Escreva o que deseja no projeto</label>
+                <input
+                  id="ai-fp-input"
+                  type="text"
+                  value="${escapeHtml(this.chatDraft)}"
+                  ${this.chatSending ? 'disabled' : ''}
+                  placeholder="Ex.: vivenda T3 estilo europeu com sala aberta, varanda e garagem..."
+                  class="min-h-[44px] flex-1 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-2 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none"
+                />
+                <button type="submit" data-ai-fp-btn ${this.chatSending ? 'disabled' : ''} class="min-h-[44px] rounded-lg bg-[#165B68] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] disabled:opacity-50 normal-case whitespace-nowrap">Enviar</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="lg:col-span-4 min-w-0 space-y-4">
+            <div class="rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 space-y-2.5">
+              <div class="font-mono-tech text-[11px] uppercase text-[#165B68]">Resumo das Medidas</div>
+              <div class="flex items-baseline justify-between text-xs">
+                <span class="text-[#5A6570]">Tamanho do terreno</span>
+                <span class="font-mono-tech font-semibold text-[#1D232A] tabular-nums">${breakdown.terrainArea.toFixed(1)} m²</span>
+              </div>
+              <div class="flex items-baseline justify-between text-xs">
+                <span class="text-[#5A6570]">Tamanho da construção</span>
+                <span class="font-mono-tech font-semibold text-[#1D232A] tabular-nums">${breakdown.footprintWidth.toFixed(1)}×${breakdown.footprintDepth.toFixed(1)}m</span>
+              </div>
+              <div class="flex items-baseline justify-between text-xs">
+                <span class="text-[#5A6570]">Espaço ocupado</span>
+                <span class="font-mono-tech font-semibold text-[#165B68] tabular-nums">${breakdown.occupancyPercent.toFixed(0)}%</span>
+              </div>
+              <div class="flex items-baseline justify-between border-t border-[#E6E0D3] pt-2">
+                <span class="text-xs text-[#5A6570]">Área total (todos os pisos)</span>
+                <span class="font-display text-lg font-bold text-[#1D232A] tabular-nums">${cost.areaM2} m²</span>
+              </div>
+              <div class="flex items-baseline justify-between gap-2 text-xs">
+                <span class="text-[#5A6570]">Estimativa de obra</span>
+                <span class="font-mono-tech font-semibold text-[#165B68] text-right tabular-nums">${formatKwanza(cost.minKz)} – ${formatKwanza(cost.maxKz)}</span>
+              </div>
+              ${
+                this.renderPreviewUrl
+                  ? `<img src="${this.renderPreviewUrl}" alt="Última foto da maquete 3D" class="mt-2 h-28 w-full rounded-lg border border-[#E2DCCE] object-cover" />`
+                  : ''
+              }
+            </div>
+
+            <details class="rounded-2xl border border-[#DED9CF] bg-white p-4">
+              <summary class="cursor-pointer font-display text-xs font-semibold text-[#4E5A65] select-none">
+                Opções avançadas (camadas, cores e nomes)
+              </summary>
+              <div class="mt-4 space-y-4">
+                <div>
+                  <div class="text-xs font-semibold text-[#1D232A]">Camadas do desenho</div>
+                  <div data-layer-list class="mt-2 space-y-2"></div>
+                </div>
+
+                <div>
+                  <div class="text-xs font-semibold text-[#1D232A]">Nomes e cores</div>
+                  <div class="mt-2 flex items-center gap-3 text-xs">
+                    <label class="flex items-center gap-1.5">
+                      <span>Paredes</span>
+                      <input type="color" data-color-wall value="#222A31" class="h-7 w-9 cursor-pointer rounded border border-[#D4CFC4]" />
+                    </label>
+                    <label class="flex items-center gap-1.5">
+                      <span>Portas/Janelas</span>
+                      <input type="color" data-color-accent value="${escapeHtml(spec.accentColor)}" class="h-7 w-9 cursor-pointer rounded border border-[#D4CFC4]" />
+                    </label>
+                  </div>
+                  <div data-text-list class="mt-2 space-y-2 max-h-44 overflow-y-auto pr-1"></div>
+                </div>
+
+                <button type="button" data-export-svg class="min-h-[38px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-1.5 text-xs font-semibold text-[#2A323B] hover:bg-[#EFECE3] normal-case">
+                  Baixar ficheiro de desenho (.SVG)
+                </button>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const titleInput = this.floorplanModalEl.querySelector('[data-project-title-input]') as HTMLInputElement;
+    titleInput?.addEventListener('input', () => {
+      const nextTitle = titleInput.value.slice(0, 90);
+      this.currentFloorPlan.title = nextTitle || 'Meu Projeto';
+      this.renderMaquetteDock();
+    });
+
+    const customExtrasInput = this.floorplanModalEl.querySelector('#cfg-custom-extras') as HTMLInputElement;
+    customExtrasInput?.addEventListener('input', () => {
+      this.customExtrasText = customExtrasInput.value;
+      this.currentFloorPlan.customExtras = this.customExtrasText.trim() || undefined;
+    });
+
+    this.floorplanModalEl.querySelector('[data-open-vitrine-btn]')?.addEventListener('click', () => {
+      this.studioViewMode = 'vitrine';
+      this.isNewProjectMode = false;
+      this.configPanelOpen = false;
+      this.projectsPanelOpen = false;
+      this.previewingTemplateId = null;
+      this.floorplanModalEl.scrollTo({ top: 0 });
+      this.renderFloorplanEditor();
+    });
+
+    this.floorplanModalEl.querySelector('[data-new-project-btn]')?.addEventListener('click', () => {
+      this.studioViewMode = 'editor';
+      this.configPanelOpen = true;
+      this.isNewProjectMode = true;
+      this.newProjectTitleDraft = '';
+      this.newProjectTypePicked = '';
+      this.newProjectWidthDraft = '';
+      this.newProjectDepthDraft = '';
+      this.projectsPanelOpen = false;
+      this.renderFloorplanEditor();
+      const nameInp = this.floorplanModalEl.querySelector('#cfg-new-title') as HTMLInputElement | null;
+      nameInp?.focus();
+    });
+
+    this.floorplanModalEl.querySelector('[data-toggle-config-btn]')?.addEventListener('click', () => {
+      this.configPanelOpen = true;
+      this.isNewProjectMode = false;
+      this.renderFloorplanEditor();
+    });
+
+    this.floorplanModalEl.querySelector('[data-close-config-btn]')?.addEventListener('click', () => {
+      this.configPanelOpen = false;
+      this.isNewProjectMode = false;
+      this.renderFloorplanEditor();
+    });
+
+    this.floorplanModalEl.querySelector('[data-save-project-btn]')?.addEventListener('click', () => {
+      void this.saveCurrentProject();
+    });
+
+    this.floorplanModalEl.querySelector('[data-toggle-projects-btn]')?.addEventListener('click', () => {
+      this.projectsPanelOpen = !this.projectsPanelOpen;
+      if (this.projectsPanelOpen) {
+        void this.loadSavedProjects();
+      }
+      this.renderFloorplanEditor();
+    });
+
+    this.floorplanModalEl.querySelector('[data-close-projects]')?.addEventListener('click', () => {
+      this.projectsPanelOpen = false;
+      this.renamingProjectId = null;
+      this.renderFloorplanEditor();
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-open-proj]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = Number.parseInt(btn.dataset.openProj ?? '', 10);
+        const found = this.savedProjects.find((p) => p.id === id);
+        if (found) this.openSavedProject(found);
+      });
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-tpl-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.templateCategory = btn.dataset.tplCat as TemplateCategoryId;
+        this.templateShowAll = false;
+        this.renderFloorplanEditor();
+      });
+    });
+
+    this.floorplanModalEl.querySelector('[data-tpl-more]')?.addEventListener('click', () => {
+      this.templateShowAll = !this.templateShowAll;
+      this.renderFloorplanEditor();
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLInputElement>('[data-tpl-search]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        this.templateSearch = inp.value;
+        this.templateShowAll = false;
+        const pos = inp.selectionStart ?? inp.value.length;
+        this.renderFloorplanEditor();
+        const nextInp = this.floorplanModalEl.querySelector('[data-tpl-search]') as HTMLInputElement | null;
+        if (nextInp) {
+          nextInp.focus();
+          nextInp.setSelectionRange(pos, pos);
+        }
+      });
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-open-template]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tplId = btn.dataset.openTemplate ?? '';
+        const tpl = DEFAULT_PROJECT_TEMPLATES.find((t) => t.id === tplId);
+        if (!tpl) return;
+        const spec = instantiateProjectTemplate(tpl);
+        this.ideaHistory = [];
+        this.ideaHistoryIndex = -1;
+        this.variationCounter = 0;
+        this.showFurniture2D = false;
+        this.customExtrasText = '';
+        this.projectsPanelOpen = false;
+        this.configPanelOpen = false;
+        this.isNewProjectMode = false;
+        this.newProjectTypePicked = '';
+        this.previewingTemplateId = null;
+        this.studioViewMode = 'editor';
+        this.chatMessages = [
+          {
+            role: 'assistant',
+            text: `Abri o modelo padrão "${spec.title}" (${spec.plotWidth}×${spec.plotDepth}m). Pode alterar as medidas, o estilo ou pedir mudanças aqui no chat!`,
+          },
+        ];
+        this.floorplanModalEl.scrollTo({ top: 0 });
+        this.applyNewFloorPlan(spec, { pushHistory: true });
+        this.showToast(`Modelo "${spec.title}" aberto em 2D (sem móveis) e 3D!`);
+      });
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-save-template]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tplId = btn.dataset.saveTemplate ?? '';
+        const tpl = DEFAULT_PROJECT_TEMPLATES.find((t) => t.id === tplId);
+        if (!tpl) return;
+        void this.saveTemplateToMyProjects(tpl);
+      });
+    });
+
+    this.bindSavedProjectsCrudHandlers();
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-style-pick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextStyle = btn.dataset.stylePick as ArchitecturalStyle;
+        const palette = ARCHITECTURAL_STYLE_PALETTES[nextStyle];
+        this.selectedStyle = nextStyle;
+        this.currentFloorPlan = {
+          ...this.currentFloorPlan,
+          architecturalStyle: nextStyle,
+          wallColor: palette.wallColor,
+          roofColor: palette.roofColor,
+          accentColor: palette.accentColor,
+        };
+        this.scene.updateFloorPlan(this.currentFloorPlan);
+        this.renderMaquetteDock();
+        this.renderFloorplanEditor();
+      });
+    });
+
+    this.floorplanModalEl.querySelector('[data-hist-prev]')?.addEventListener('click', () => {
+      if (this.ideaHistoryIndex <= 0) return;
+      this.ideaHistoryIndex -= 1;
+      const item = JSON.parse(JSON.stringify(this.ideaHistory[this.ideaHistoryIndex])) as FloorPlanSpec;
+      this.applyNewFloorPlan(item);
+    });
+
+    this.floorplanModalEl.querySelector('[data-hist-next]')?.addEventListener('click', () => {
+      if (this.ideaHistoryIndex >= this.ideaHistory.length - 1) return;
+      this.ideaHistoryIndex += 1;
+      const item = JSON.parse(JSON.stringify(this.ideaHistory[this.ideaHistoryIndex])) as FloorPlanSpec;
+      this.applyNewFloorPlan(item);
+    });
+
+    const terrainForm = this.floorplanModalEl.querySelector(
+      '[data-terrain-config-form]',
+    ) as HTMLFormElement;
+    const newTitleField = this.floorplanModalEl.querySelector('#cfg-new-title') as HTMLInputElement | null;
+    const archSelect = this.floorplanModalEl.querySelector('#cfg-archetype') as HTMLSelectElement;
+    const archDescEl = this.floorplanModalEl.querySelector('[data-archetype-desc]') as HTMLElement | null;
+    const widthInput = this.floorplanModalEl.querySelector('#cfg-plot-width') as HTMLInputElement | null;
+    const depthInput = this.floorplanModalEl.querySelector('#cfg-plot-depth') as HTMLInputElement | null;
+    const storiesSelect = this.floorplanModalEl.querySelector('#cfg-stories') as HTMLSelectElement | null;
+
+    newTitleField?.addEventListener('input', () => {
+      this.newProjectTitleDraft = newTitleField.value;
+    });
+
+    widthInput?.addEventListener('input', () => {
+      if (this.isNewProjectMode) this.newProjectWidthDraft = widthInput.value;
+    });
+
+    depthInput?.addEventListener('input', () => {
+      if (this.isNewProjectMode) this.newProjectDepthDraft = depthInput.value;
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-quick-lot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [w, d] = (btn.dataset.quickLot ?? '').split('x');
+        if (!w || !d) return;
+        if (widthInput) widthInput.value = w;
+        if (depthInput) depthInput.value = d;
+        if (this.isNewProjectMode) {
+          this.newProjectWidthDraft = w;
+          this.newProjectDepthDraft = d;
+        }
+      });
+    });
+
+    archSelect.addEventListener('change', () => {
+      const picked = archSelect.value as BuildingArchetype | '';
+      if (this.isNewProjectMode) {
+        this.newProjectTypePicked = picked;
+        if (picked) {
+          this.selectedArchetype = picked;
+          if (picked === 'casa_loja') this.selectedModules.add('loja_anexa');
+          else if (picked === 'casa_anexo') this.selectedModules.add('anexo_alugar');
+        }
+        this.renderFloorplanEditor();
+        return;
+      }
+      if (!picked) return;
+      this.selectedArchetype = picked;
+      if (archDescEl) archDescEl.textContent = ARCHETYPE_DESCRIPTIONS[this.selectedArchetype];
+      if (this.selectedArchetype === 'casa_loja') {
+        this.selectedModules.add('loja_anexa');
+      } else if (this.selectedArchetype === 'casa_anexo') {
+        this.selectedModules.add('anexo_alugar');
+      }
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-module-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mod = btn.dataset.moduleToggle as ProjectModule;
+        if (this.selectedModules.has(mod)) {
+          this.selectedModules.delete(mod);
+        } else {
+          this.selectedModules.add(mod);
+        }
+        if (this.isNewProjectMode) {
+          this.renderFloorplanEditor();
+          return;
+        }
+        const regenerated = generateModularFloorPlan({
+          archetype: this.selectedArchetype,
+          architecturalStyle: this.selectedStyle,
+          customExtras: this.customExtrasText.trim() || undefined,
+          modules: Array.from(this.selectedModules),
+          plotWidth: Number.parseFloat(widthInput?.value ?? '') || spec.plotWidth,
+          plotDepth: Number.parseFloat(depthInput?.value ?? '') || spec.plotDepth,
+          stories: Number.parseInt(storiesSelect?.value ?? '', 10) || spec.stories,
+          title: this.currentFloorPlan.title.trim() || undefined,
+        });
+        regenerated.savedProjectId = this.currentFloorPlan.savedProjectId;
+        this.applyNewFloorPlan(regenerated);
+      });
+    });
+
+    terrainForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const rawArchetype = archSelect.value as BuildingArchetype | '';
+      if (!rawArchetype) {
+        this.showToast('Escolha primeiro o tipo de imóvel que quer fazer.');
+        return;
+      }
+      const archetype = rawArchetype;
+      const plotWidth = Number.parseFloat(widthInput?.value ?? '');
+      const plotDepth = Number.parseFloat(depthInput?.value ?? '');
+      const stories = Number.parseInt(storiesSelect?.value ?? '', 10) || 1;
+
+      if (!Number.isFinite(plotWidth) || plotWidth < 6 || plotWidth > 60) {
+        this.showToast('Informe a frente/largura real do terreno (entre 6m e 60m).');
+        return;
+      }
+      if (!Number.isFinite(plotDepth) || plotDepth < 8 || plotDepth > 80) {
+        this.showToast('Informe o comprimento/fundo real do terreno (entre 8m e 80m).');
+        return;
+      }
+
+      const desiredTitle = this.isNewProjectMode
+        ? this.newProjectTitleDraft.trim() || undefined
+        : this.currentFloorPlan.title.trim() || undefined;
+
+      const generated = generateModularFloorPlan({
+        archetype,
+        architecturalStyle: this.selectedStyle,
+        customExtras: this.customExtrasText.trim() || undefined,
+        modules: Array.from(this.selectedModules),
+        plotWidth,
+        plotDepth,
+        stories,
+        title: desiredTitle,
+      });
+
+      if (this.isNewProjectMode) {
+        generated.savedProjectId = undefined;
+        this.ideaHistory = [];
+        this.ideaHistoryIndex = -1;
+        this.variationCounter = 0;
+        this.showFurniture2D = false;
+        this.chatMessages = [
+          {
+            role: 'assistant',
+            text: `Novo projeto "${generated.title}" criado! O que você gostaria de ajustar ou adicionar agora?`,
+          },
+        ];
+      } else {
+        generated.savedProjectId = this.currentFloorPlan.savedProjectId;
+      }
+
+      const wasNew = this.isNewProjectMode;
+      this.configPanelOpen = false;
+      this.isNewProjectMode = false;
+      this.applyNewFloorPlan(generated, { pushHistory: wasNew });
+      this.showToast(
+        wasNew
+          ? `Novo projeto "${generated.title}" pronto em 2D (sem móveis) e 3D!`
+          : `${generated.title} (${plotWidth}×${plotDepth}m · ${getStoryLabel(stories)}) atualizado em 2D e 3D!`,
+      );
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-mode-furn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.showFurniture2D = btn.dataset.modeFurn === 'on';
+        if (!this.showFurniture2D && this.selectedElement?.kind === 'furniture') {
+          this.selectedElement = null;
+        }
+        this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
+          showFurniture: this.showFurniture2D,
+          selectedId: this.selectedElement?.id ?? null,
+          interactive: true,
+        });
+        this.renderFloorplanEditor();
+        this.renderElementSheet();
+      });
+    });
+
+    this.floorplanModalEl.querySelector('[data-add-door]')?.addEventListener('click', () => {
+      const added = addOpeningToFirstRoom(this.currentFloorPlan, 'door', this.activeFloorIndex);
+      if (!added) return;
+      this.selectedElement = { kind: 'door', id: added.id };
+      this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
+        showFurniture: this.showFurniture2D,
+        selectedId: added.id,
+        interactive: true,
+      });
+      this.scene.updateFloorPlan(this.currentFloorPlan);
+      this.renderFloorplanEditor();
+      this.renderElementSheet();
+      this.showToast('Nova porta adicionada! Use o painel abaixo para posicionar.');
+    });
+
+    this.floorplanModalEl.querySelector('[data-add-window]')?.addEventListener('click', () => {
+      const added = addOpeningToFirstRoom(this.currentFloorPlan, 'window', this.activeFloorIndex);
+      if (!added) return;
+      this.selectedElement = { kind: 'window', id: added.id };
+      this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
+        showFurniture: this.showFurniture2D,
+        selectedId: added.id,
+        interactive: true,
+      });
+      this.scene.updateFloorPlan(this.currentFloorPlan);
+      this.renderFloorplanEditor();
+      this.renderElementSheet();
+      this.showToast('Nova janela adicionada! Use o painel abaixo para posicionar.');
+    });
+
+    this.floorplanModalEl.querySelector('[data-add-furniture]')?.addEventListener('click', () => {
+      this.showFurniture2D = true;
+      const added = addFurnitureToFirstRoom(this.currentFloorPlan, 'sofa', this.activeFloorIndex);
+      if (!added) return;
+      this.selectedElement = { kind: 'furniture', id: added.id };
+      this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
+        showFurniture: true,
+        selectedId: added.id,
+        interactive: true,
+      });
+      this.scene.updateFloorPlan(this.currentFloorPlan);
+      this.renderFloorplanEditor();
+      this.renderElementSheet();
+      this.showToast('Novo móvel adicionado! Use o painel abaixo para mover ou trocar modelo.');
+    });
+
+    this.floorplanModalEl.querySelector('[data-open-pdf-a3]')?.addEventListener('click', () => {
+      this.openOfficialA3PdfModal();
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-floor-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number.parseInt(btn.dataset.floorTab ?? '0', 10);
+        this.activeFloorIndex = Math.max(0, Math.min(this.currentFloorPlan.stories - 1, idx));
+        this.selectedElement = null;
+        this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
+          showFurniture: this.showFurniture2D,
+          selectedId: null,
+          interactive: true,
+        });
+        this.renderFloorplanEditor();
+        this.renderElementSheet();
+      });
+    });
+
+    const svgStage = this.floorplanModalEl.querySelector('[data-svg-stage]') as HTMLElement;
+    this.svgController = new LayeredSvgController(svgStage);
+    this.svgController.setOnElementTap((kind, id) => {
+      this.selectedElement = { kind, id };
+      this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
+        showFurniture: this.showFurniture2D,
+        selectedId: id,
+        interactive: true,
+      });
+      this.renderFloorplanEditor();
+      this.renderElementSheet();
+    });
+    this.svgController.mountSvg(this.currentSvgMarkup);
+
+    const refreshSvgControls = () => {
+      if (!this.svgController) return;
+
+      const layerList = this.floorplanModalEl.querySelector('[data-layer-list]') as HTMLElement;
+      layerList.innerHTML = '';
+      const layers = this.svgController.getLayers();
+      layers.forEach((layer, idx) => {
+        const row = document.createElement('div');
+        row.className =
+          'flex items-center justify-between gap-2 rounded-lg border border-[#EAE5DA] bg-[#FAF8F3] px-3 py-2';
+
+        const label = document.createElement('label');
+        label.className = 'flex items-center gap-2 text-xs font-medium text-[#1D232A] cursor-pointer';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = layer.visible;
+        cb.addEventListener('change', () => {
+          this.svgController?.toggleLayer(layer.id, cb.checked);
+          this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
+        });
+        const span = document.createElement('span');
+        span.textContent = layer.label;
+        label.append(cb, span);
+
+        const moveBtns = document.createElement('div');
+        moveBtns.className = 'flex items-center gap-1';
+
+        const upBtn = document.createElement('button');
+        upBtn.type = 'button';
+        upBtn.textContent = '↑';
+        upBtn.setAttribute('aria-label', `Subir camada ${layer.label}`);
+        upBtn.disabled = idx === layers.length - 1;
+        upBtn.className =
+          'rounded border border-[#D4CFC4] bg-white px-1.5 py-0.5 text-[11px] text-[#2A323B] disabled:opacity-40';
+        upBtn.addEventListener('click', () => {
+          this.svgController?.moveLayer(layer.id, 'up');
+          this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
+          refreshSvgControls();
+        });
+
+        const downBtn = document.createElement('button');
+        downBtn.type = 'button';
+        downBtn.textContent = '↓';
+        downBtn.setAttribute('aria-label', `Descer camada ${layer.label}`);
+        downBtn.disabled = idx === 0;
+        downBtn.className =
+          'rounded border border-[#D4CFC4] bg-white px-1.5 py-0.5 text-[11px] text-[#2A323B] disabled:opacity-40';
+        downBtn.addEventListener('click', () => {
+          this.svgController?.moveLayer(layer.id, 'down');
+          this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
+          refreshSvgControls();
+        });
+
+        moveBtns.append(downBtn, upBtn);
+        row.append(label, moveBtns);
+        layerList.append(row);
+      });
+
+      const textList = this.floorplanModalEl.querySelector('[data-text-list]') as HTMLElement;
+      textList.innerHTML = '';
+      const texts = this.svgController.getEditableTexts();
+      for (const item of texts) {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = item.text;
+        input.setAttribute('aria-label', `Editar rótulo ${item.text}`);
+        input.className =
+          'w-full rounded-lg border border-[#D8D3C8] bg-[#FAF8F3] px-2.5 py-1.5 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none';
+        input.addEventListener('input', () => {
+          this.svgController?.updateEditableText(item.index, input.value);
+          this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
+        });
+        textList.append(input);
+      }
+    };
+
+    refreshSvgControls();
+
+    const wallColorInput = this.floorplanModalEl.querySelector('[data-color-wall]') as HTMLInputElement;
+    const accentColorInput = this.floorplanModalEl.querySelector('[data-color-accent]') as HTMLInputElement;
+    const applyColors = () => {
+      this.svgController?.restyleColors(wallColorInput.value, accentColorInput.value);
+      this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
+    };
+    wallColorInput.addEventListener('input', applyColors);
+    accentColorInput.addEventListener('input', applyColors);
+
+    this.floorplanModalEl.querySelector('[data-back-3d]')?.addEventListener('click', () => {
+      this.setPortal('user', 'maquette');
+    });
+
+    this.floorplanModalEl.querySelector('[data-go-drive]')?.addEventListener('click', () => {
+      this.setPortal('user', 'drive');
+    });
+
+    this.floorplanModalEl.querySelector('[data-export-svg]')?.addEventListener('click', () => {
+      const svgText = this.svgController?.serializeSvg() || this.currentSvgMarkup;
+      const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${this.currentFloorPlan.id}-piso-${this.activeFloorIndex + 1}.svg`;
+      a.click();
+      URL.revokeObjectURL(url);
+      this.showToast('Arquivo .SVG com camadas editáveis exportado!');
+    });
+
+    const aiForm = this.floorplanModalEl.querySelector('[data-ai-fp-form]') as HTMLFormElement;
+    const aiInput = this.floorplanModalEl.querySelector('#ai-fp-input') as HTMLInputElement;
+    const aiFpBtn = this.floorplanModalEl.querySelector('[data-ai-fp-btn]') as HTMLButtonElement;
+    const anotherBtn = this.floorplanModalEl.querySelector('[data-another-idea-btn]') as HTMLButtonElement;
+
+    aiInput.addEventListener('input', () => {
+      this.chatDraft = aiInput.value;
+      this.aiBriefText = aiInput.value;
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-ai-idea]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const idea = chip.dataset.aiIdea ?? '';
+        this.aiBriefText = idea;
+        void this.sendChatMessage(idea);
+      });
+    });
+
+    aiForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const msg = aiInput.value.trim();
+      if (!msg) {
+        this.showToast('Escreva o que deseja mudar ou criar no seu projeto.');
+        return;
+      }
+      this.aiBriefText = msg;
+      void this.sendChatMessage(msg);
+    });
+
+    anotherBtn.addEventListener('click', () => {
+      const promptText = this.aiBriefText.trim();
+      void this.generateAiVariation({
+        promptText,
+        isAnotherIdea: true,
+        plotWidth: Number.parseFloat(widthInput?.value ?? '') || spec.plotWidth,
+        plotDepth: Number.parseFloat(depthInput?.value ?? '') || spec.plotDepth,
+        stories: Number.parseInt(storiesSelect?.value ?? '', 10) || spec.stories,
+        buttonEl: anotherBtn,
+        otherBtnEl: aiFpBtn,
+      });
+    });
+
+    const chatLog = this.floorplanModalEl.querySelector('[data-chat-log]');
+    if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
+  }
+
+  private renderAccountView() {
+    const signedName = this.getSignedInDisplayName();
+    const signedEmail = this.getSignedInEmail() ?? '';
+    const phone = this.serverPhone || this.emailUser?.phone || '—';
+
+    this.accountViewEl.innerHTML = `
+      <div class="mx-auto max-w-3xl px-5 py-7 md:px-10 space-y-6">
+        <div class="flex flex-wrap items-center justify-between gap-4 border-b border-[#DED9CF] pb-4">
+          <div>
+            <p class="font-mono-tech text-[11px] uppercase tracking-[0.14em] text-[#165B68]">
+              Meu Estúdio · Conta
+            </p>
+            <h1 class="mt-1 font-display text-2xl font-bold text-[#1D232A]">Minha Conta</h1>
+          </div>
+          <span class="font-mono-tech text-xs font-semibold text-[#14533C]">
+            ${this.serverRole === 'admin' ? 'ADMINISTRADOR' : 'CONTA APROVADA'}
+          </span>
+        </div>
+
+        <div class="rounded-2xl border border-[#DED9CF] bg-white p-6 space-y-4">
+          <h2 class="font-display text-base font-bold text-[#1D232A]">Seus Dados</h2>
+          <div class="grid gap-3 sm:grid-cols-2 text-xs">
+            <div class="rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-3.5 space-y-1">
+              <div class="text-[#606B76]">Nome completo</div>
+              <div class="text-sm font-semibold text-[#1D232A]">${escapeHtml(signedName || '—')}</div>
+            </div>
+            <div class="rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-3.5 space-y-1">
+              <div class="text-[#606B76]">Telefone / WhatsApp</div>
+              <div class="text-sm font-semibold text-[#1D232A] tabular-nums">${escapeHtml(phone)}</div>
+            </div>
+            <div class="rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-3.5 space-y-1">
+              <div class="text-[#606B76]">E-mail</div>
+              <div class="text-sm font-medium text-[#1D232A] break-all">${escapeHtml(signedEmail || '—')}</div>
+            </div>
+            <div class="rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-3.5 space-y-1">
+              <div class="text-[#606B76]">Autenticação</div>
+              <div class="font-mono-tech text-xs font-semibold text-[#165B68]">
+                ${this.emailUser ? 'E-mail e Senha' : 'Google OAuth (+ Drive)'}
+              </div>
+            </div>
+          </div>
+          <div class="pt-2">
+            <button
+              type="button"
+              data-acc-signout
+              class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#B93B32] hover:bg-[#FDF2F2] normal-case"
+            >
+              Sair desta conta
+            </button>
+          </div>
+        </div>
+        <div class="rounded-2xl border border-[#DED9CF] bg-white p-6 space-y-4">
+          <div>
+            <h2 class="font-display text-base font-bold text-[#1D232A]">Segurança e Senha</h2>
+            <p class="mt-1 text-xs leading-relaxed text-[#5A6570]">
+              Por segurança, senhas são gravadas de forma criptografada — nunca ficam visíveis em texto puro depois de salvas.
+            </p>
+          </div>
+          ${
+            this.emailUser
+              ? `<form data-change-password-form class="space-y-3">
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <div class="sm:col-span-2">
+                      <label for="acc-curr-pass" class="block text-xs font-semibold text-[#2E3740]">Senha atual</label>
+                      <div class="relative mt-1">
+                        <input id="acc-curr-pass" name="currentPassword" type="password" required autocomplete="current-password" placeholder="Digite sua senha atual" class="min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] py-2 pl-3 pr-11 text-sm text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none" />
+                        <button type="button" data-eye-toggle="acc-curr-pass" aria-label="Mostrar senha" aria-pressed="false" class="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-9 w-9 items-center justify-center rounded-md text-[#5A6570] hover:bg-[#EAE5DA] hover:text-[#1D232A]">
+                          <svg viewBox="0 0 24 24" class="h-4.5 w-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label for="acc-new-pass" class="block text-xs font-semibold text-[#2E3740]">Nova senha</label>
+                      <div class="relative mt-1">
+                        <input id="acc-new-pass" name="newPassword" type="password" minlength="6" required autocomplete="new-password" placeholder="Mín. 6 caracteres" class="min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] py-2 pl-3 pr-11 text-sm text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none" />
+                        <button type="button" data-eye-toggle="acc-new-pass" aria-label="Mostrar senha" aria-pressed="false" class="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-9 w-9 items-center justify-center rounded-md text-[#5A6570] hover:bg-[#EAE5DA] hover:text-[#1D232A]">
+                          <svg viewBox="0 0 24 24" class="h-4.5 w-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label for="acc-confirm-pass" class="block text-xs font-semibold text-[#2E3740]">Confirmar nova senha</label>
+                      <div class="relative mt-1">
+                        <input id="acc-confirm-pass" name="confirmPassword" type="password" minlength="6" required autocomplete="new-password" placeholder="Repita a nova senha" class="min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] py-2 pl-3 pr-11 text-sm text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none" />
+                        <button type="button" data-eye-toggle="acc-confirm-pass" aria-label="Mostrar senha" aria-pressed="false" class="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-9 w-9 items-center justify-center rounded-md text-[#5A6570] hover:bg-[#EAE5DA] hover:text-[#1D232A]">
+                          <svg viewBox="0 0 24 24" class="h-4.5 w-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <span class="text-[11px] text-[#606B76]">Envio automático de código por e-mail pode ser ativado quando um servidor de e-mail for conectado.</span>
+                    <button type="submit" data-change-pass-btn class="min-h-[42px] rounded-lg bg-[#165B68] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap">
+                      Alterar Senha
+                    </button>
+                  </div>
+                </form>`
+              : `<div class="rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-3.5 text-xs text-[#4E5A65]">
+                  Sua conta utiliza <strong>Login com Google</strong>. A senha e a verificação em duas etapas são gerenciadas diretamente na sua conta Google.
+                </div>`
+          }
+        </div>
+      </div>
+    `;
+
+    const eyeOpenSvg = `<svg viewBox="0 0 24 24" class="h-4.5 w-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
+    const eyeOffSvg = `<svg viewBox="0 0 24 24" class="h-4.5 w-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.52 13.52 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>`;
+
+    this.accountViewEl.querySelectorAll<HTMLButtonElement>('[data-eye-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.dataset.eyeToggle ?? '';
+        const inp = this.accountViewEl.querySelector(`#${targetId}`) as HTMLInputElement | null;
+        if (!inp) return;
+        const show = inp.type === 'password';
+        inp.type = show ? 'text' : 'password';
+        btn.innerHTML = show ? eyeOffSvg : eyeOpenSvg;
+        btn.setAttribute('aria-label', show ? 'Ocultar senha' : 'Mostrar senha');
+        btn.setAttribute('aria-pressed', String(show));
+      });
+    });
+
+    const changeForm = this.accountViewEl.querySelector('[data-change-password-form]') as HTMLFormElement | null;
+    changeForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(changeForm);
+      const currentPassword = String(fd.get('currentPassword') ?? '');
+      const newPassword = String(fd.get('newPassword') ?? '');
+      const confirmPassword = String(fd.get('confirmPassword') ?? '');
+      if (newPassword !== confirmPassword) {
+        this.showToast('A nova senha e a confirmação não coincidem.');
+        return;
+      }
+      const btn = changeForm.querySelector('[data-change-pass-btn]') as HTMLButtonElement | null;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Salvando...';
+      }
+      try {
+        const res = await authFetch('/api/me/change-password', {
+          method: 'POST',
+          body: JSON.stringify({ currentPassword, newPassword }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          this.showToast(data.error ?? 'Não foi possível alterar a senha.');
+          return;
+        }
+        changeForm.reset();
+        this.showToast('Senha alterada com sucesso!');
+      } catch {
+        this.showToast('Erro de ligação ao alterar senha.');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Alterar Senha';
+        }
+      }
+    });
+
+    this.accountViewEl.querySelector('[data-acc-signout]')?.addEventListener('click', () => {
+      void this.handleSignOut();
+    });
+  }
+}

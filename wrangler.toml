@@ -1,0 +1,8 @@
+name = "habita-studio"
+compatibility_date = "2026-10-01"
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = "dist"
+
+# Para hospedar frontend no Cloudflare Pages com backend API em Vercel/Node,
+# defina VITE_API_BASE_URL no painel do Cloudflare Pages (Settings -> Environment Variables)
+# e adicione o domínio *.pages.dev em ALLOWED_ORIGINS no backend.
