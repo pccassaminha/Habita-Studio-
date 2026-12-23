@@ -544,6 +544,7 @@ export function getFloorRooms(spec: FloorPlanSpec, floorIndex: number): RoomSpec
   let bathCounter = 1;
   return sourceRooms.map((room, idx) => {
     if (spec.buildingType === 'casa') {
+      const isCompactDuplex = spec.archetype === 'casa_compacta';
       if (room.kind === 'garage') {
         return {
           ...room,
@@ -567,12 +568,70 @@ export function getFloorRooms(spec: FloorPlanSpec, floorIndex: number): RoomSpec
         bathCounter += 1;
         return { ...room, name: `${label} (${floorIndex}º)` };
       }
-      if (room.kind === 'kitchen' || room.kind === 'dining') {
+      if (room.kind === 'living') {
         return {
           ...room,
-          name: `Sala Íntima (${floorIndex}º)`,
+          name: isCompactDuplex ? `Mezanino / Sala Íntima (${floorIndex}º)` : `Sala Íntima (${floorIndex}º)`,
           kind: 'living',
           floorColor: '#EDE4D4',
+        };
+      }
+      if (room.kind === 'kitchen' || room.kind === 'dining') {
+        const hasUpperTerrace =
+          isCompactDuplex ||
+          Boolean(spec.modules?.includes('terraco_lazer') || spec.modules?.includes('varanda'));
+        if (hasUpperTerrace && isCompactDuplex) {
+          return {
+            ...room,
+            name: `Terraço / Varanda (${floorIndex}º)`,
+            kind: 'terrace',
+            floorColor: '#E5DCCB',
+          };
+        }
+        return {
+          ...room,
+          name: `Home Office / Estudo (${floorIndex}º)`,
+          kind: 'office',
+          floorColor: '#ECE7DC',
+        };
+      }
+      if (room.kind === 'office') {
+        if (isCompactDuplex) {
+          const bedLabel = bedroomCounter === 1 ? 'Suíte Principal' : `Quarto ${String(bedroomCounter).padStart(2, '0')}`;
+          bedroomCounter += 1;
+          return {
+            ...room,
+            name: `${bedLabel} (${floorIndex}º)`,
+            kind: 'bedroom',
+            floorColor: '#EFE4CC',
+          };
+        }
+        return { ...room, name: `Escritório (${floorIndex}º)`, kind: 'office' };
+      }
+      if (room.kind === 'storage') {
+        if (isCompactDuplex && room.id === 'closet') {
+          return {
+            ...room,
+            name: `Closet (${floorIndex}º)`,
+            kind: 'closet',
+            floorColor: '#EFE9DD',
+          };
+        }
+        return {
+          ...room,
+          name: `Rouparia / Closet (${floorIndex}º)`,
+          kind: 'closet',
+          floorColor: '#EFE9DD',
+        };
+      }
+      if (room.kind === 'retail') {
+        const bedLabel = bedroomCounter === 1 ? 'Suíte / Estúdio' : `Quarto ${String(bedroomCounter).padStart(2, '0')}`;
+        bedroomCounter += 1;
+        return {
+          ...room,
+          name: `${bedLabel} (${floorIndex}º)`,
+          kind: 'bedroom',
+          floorColor: '#EFE4CC',
         };
       }
       if (room.kind === 'corridor' || room.kind === 'closet') {
@@ -1874,7 +1933,9 @@ export function generateModularFloorPlan(params: {
 
       if (innerW < 6.0) {
         // True T0 / T1 narrow lot (e.g. Estúdio T0 Duplex 6.5×10m):
-        // Sala + Cozinha (top) -> Corredor separating private Quarto Principal & giving public access to WC Social -> Closet/WC Suíte attached to Quarto!
+        // Ground floor: Sala + Cozinha -> Corredor separating social wing from WC Social + Escritório/Escada (duplex) or Quarto Principal (single-story).
+        // When stories >= 2 (Duplex), sleeping Suite & Closet live on the 1º Andar!
+        const isDuplexStudio = archetype === 'casa_compacta' && stories >= 2;
         const q1W = round2(innerW - wcW);
         const totalRightD = round2(corrD + privD);
         const wcRealD = round2(clamp(totalRightD * 0.46, 1.75, 2.25));
@@ -1883,7 +1944,7 @@ export function generateModularFloorPlan(params: {
         if (useCompactCorridor) {
           rooms.push({
             id: 'corredor',
-            name: 'Corredor',
+            name: isDuplexStudio ? 'Corredor / Escada' : 'Corredor',
             x: mx,
             z: round2(curZ + socialD),
             width: q1W,
@@ -1894,16 +1955,27 @@ export function generateModularFloorPlan(params: {
         }
 
         rooms.push(
-          {
-            id: 'quarto1',
-            name: 'Quarto Principal',
-            x: mx,
-            z: round2(curZ + socialD + corrD),
-            width: q1W,
-            depth: privD,
-            kind: 'bedroom',
-            floorColor: '#EFE7D4',
-          },
+          isDuplexStudio
+            ? {
+                id: 'quarto1',
+                name: 'Escritório / Escada',
+                x: mx,
+                z: round2(curZ + socialD + corrD),
+                width: q1W,
+                depth: privD,
+                kind: 'office',
+                floorColor: '#ECE7DC',
+              }
+            : {
+                id: 'quarto1',
+                name: 'Quarto Principal',
+                x: mx,
+                z: round2(curZ + socialD + corrD),
+                width: q1W,
+                depth: privD,
+                kind: 'bedroom',
+                floorColor: '#EFE7D4',
+              },
           {
             id: 'wc_social',
             name: 'WC Social',
@@ -1930,13 +2002,13 @@ export function generateModularFloorPlan(params: {
           } else {
             rooms.push({
               id: 'closet',
-              name: 'Closet',
+              name: isDuplexStudio ? 'Lavandaria / Apoio' : 'Closet',
               x: round2(mx + q1W),
               z: round2(curZ + socialD + wcRealD),
               width: wcW,
               depth: remD,
-              kind: 'closet',
-              floorColor: '#EFE9DD',
+              kind: isDuplexStudio ? 'storage' : 'closet',
+              floorColor: isDuplexStudio ? '#E6E4DD' : '#EFE9DD',
             });
           }
         }

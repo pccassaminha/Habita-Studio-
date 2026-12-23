@@ -6,6 +6,12 @@ export interface PlanLightboxOptions {
   svgMarkup: string;
   showFurniture?: boolean;
   onToggleFurniture?: (nextShow: boolean) => string;
+  stories?: number;
+  activeFloorIndex?: number;
+  onSelectFloor?: (floorIndex: number, showFurniture: boolean) => {
+    svgMarkup: string;
+    subtitle?: string;
+  };
 }
 
 const SVG_SANITIZE_CONFIG = {
@@ -54,16 +60,21 @@ export function openPlanPreviewLightbox(options: PlanLightboxOptions): void {
   overlay.style.zIndex = '2147483647';
 
   let showFurniture = Boolean(options.showFurniture);
-  const canToggleFurniture = typeof options.onToggleFurniture === 'function';
+  let activeFloor = Math.max(0, options.activeFloorIndex ?? 0);
+  const totalStories = Math.max(1, options.stories ?? 1);
+  const canSwitchFloor = totalStories > 1 && typeof options.onSelectFloor === 'function';
+  const canToggleFurniture =
+    typeof options.onToggleFurniture === 'function' || typeof options.onSelectFloor === 'function';
+  const floorLabel = (fi: number) => (fi <= 0 ? 'Térreo' : `${fi}º Andar`);
 
   overlay.innerHTML = `
-    <div class="flex items-center justify-between gap-2 border-b border-white/10 bg-[#181E25] px-3 py-2.5 sm:px-5">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#181E25] px-3 py-2.5 sm:px-5">
       <div class="min-w-0">
         <div class="font-display text-sm sm:text-base font-bold text-white truncate">${escapeHtml(options.title)}</div>
         ${
           options.subtitle
-            ? `<div class="font-mono-tech text-[10px] sm:text-[11px] text-[#B8C4CE] truncate">${escapeHtml(options.subtitle)}</div>`
-            : ''
+            ? `<div data-lb-subtitle class="font-mono-tech text-[10px] sm:text-[11px] text-[#B8C4CE] truncate">${escapeHtml(options.subtitle)}</div>`
+            : `<div data-lb-subtitle class="hidden font-mono-tech text-[10px] sm:text-[11px] text-[#B8C4CE] truncate"></div>`
         }
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
@@ -78,6 +89,20 @@ export function openPlanPreviewLightbox(options: PlanLightboxOptions): void {
           Fechar
         </button>
       </div>
+      ${
+        canSwitchFloor
+          ? `<div data-lb-floor-bar class="w-full flex items-center gap-1.5 overflow-x-auto pt-1">
+              ${Array.from({ length: totalStories }, (_, fi) => {
+                const active = fi === activeFloor;
+                return `<button type="button" data-lb-floor="${fi}" class="min-h-[32px] shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold normal-case whitespace-nowrap ${
+                  active
+                    ? 'bg-[#165B68] text-white'
+                    : 'border border-white/20 bg-white/10 text-white/85 hover:bg-white/20'
+                }">${floorLabel(fi)}</button>`;
+              }).join('')}
+            </div>`
+          : ''
+      }
     </div>
 
     <div
@@ -120,6 +145,7 @@ export function openPlanPreviewLightbox(options: PlanLightboxOptions): void {
   const canvas = overlay.querySelector('[data-lb-canvas]') as HTMLElement;
   const svgHost = overlay.querySelector('[data-lb-svg-host]') as HTMLElement;
   const zoomLabel = overlay.querySelector('[data-lb-zoom-label]') as HTMLElement;
+  const subtitleEl = overlay.querySelector('[data-lb-subtitle]') as HTMLElement | null;
   const furnBtn = overlay.querySelector('[data-lb-furn]') as HTMLButtonElement | null;
 
   const mountSvgMarkup = (raw: string) => {
@@ -307,11 +333,41 @@ export function openPlanPreviewLightbox(options: PlanLightboxOptions): void {
   overlay.querySelector('[data-lb-reset]')?.addEventListener('click', resetView);
 
   furnBtn?.addEventListener('click', () => {
-    if (!options.onToggleFurniture) return;
     showFurniture = !showFurniture;
     furnBtn.textContent = showFurniture ? 'Sem Móveis' : 'Com Móveis';
+    if (options.onSelectFloor) {
+      const updated = options.onSelectFloor(activeFloor, showFurniture);
+      mountSvgMarkup(updated.svgMarkup);
+      if (subtitleEl && updated.subtitle) {
+        subtitleEl.textContent = updated.subtitle;
+        subtitleEl.classList.remove('hidden');
+      }
+      return;
+    }
+    if (!options.onToggleFurniture) return;
     const updatedSvg = options.onToggleFurniture(showFurniture);
     mountSvgMarkup(updatedSvg);
+  });
+
+  overlay.querySelectorAll<HTMLButtonElement>('[data-lb-floor]').forEach((fBtn) => {
+    fBtn.addEventListener('click', () => {
+      if (!options.onSelectFloor) return;
+      activeFloor = Number.parseInt(fBtn.dataset.lbFloor ?? '0', 10) || 0;
+      const updated = options.onSelectFloor(activeFloor, showFurniture);
+      mountSvgMarkup(updated.svgMarkup);
+      if (subtitleEl && updated.subtitle) {
+        subtitleEl.textContent = updated.subtitle;
+        subtitleEl.classList.remove('hidden');
+      }
+      overlay.querySelectorAll<HTMLButtonElement>('[data-lb-floor]').forEach((b) => {
+        const isSel = Number.parseInt(b.dataset.lbFloor ?? '0', 10) === activeFloor;
+        b.className = `min-h-[32px] shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold normal-case whitespace-nowrap ${
+          isSel
+            ? 'bg-[#165B68] text-white'
+            : 'border border-white/20 bg-white/10 text-white/85 hover:bg-white/20'
+        }`;
+      });
+    });
   });
 
   applyTransform();

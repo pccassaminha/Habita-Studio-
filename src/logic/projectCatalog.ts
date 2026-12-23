@@ -341,15 +341,12 @@ export function matchesTemplateFeature(
   return tpl.modules.includes(feature);
 }
 
-/** Curated 6 balanced Home Page highlights: 1 of each key regional style + 15×15m and 20×20m plots. */
+/** Curated 3 balanced Home Page highlights: África do Sul, Brasil, and Dubai spanning 15×15m and 20×20m plots. */
 export function getFeaturedHomeTemplates(): CatalogProjectTemplate[] {
   const wanted: Array<{ style: ArchitecturalStyle; width?: number; depth?: number; category?: string }> = [
     { style: 'africa_sul', width: 20, depth: 20, category: 'vivenda_t3' },
     { style: 'brasil', width: 15, depth: 15, category: 'vivenda_t3' },
     { style: 'dubai', width: 20, depth: 20, category: 'vivenda_t4' },
-    { style: 'americano', width: 15, depth: 15, category: 'vivenda_t3' },
-    { style: 'europeu', width: 15, depth: 15, category: 'vivenda_t2' },
-    { style: 'tropical', category: 'anexo_renda' },
   ];
 
   const picked: CatalogProjectTemplate[] = [];

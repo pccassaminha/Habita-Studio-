@@ -7,6 +7,7 @@ import {
   buildEditableLayeredSvg,
   estimateConstructionCost,
   formatKwanza,
+  getFloorName,
   getStoryLabel,
   type ArchitecturalStyle,
 } from '../logic/floorplan.ts';
@@ -57,6 +58,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
   let activePreset: HomeDemoPresetKey = 'casa_terrea';
   let activeStyle: ArchitecturalStyle = 'livre';
   let stageMode: '3d' | '2d' = '3d';
+  let activeFloorIndex = 0;
   let showFurnitureLayer = false;
   let isoPreview: IsoPreviewCanvas | null = null;
   let savedTemplateIds = new Set<string>();
@@ -91,9 +93,14 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
   const handleRestrictedAction = (
     subTab: 'maquette' | 'floorplan' = 'maquette',
     template?: CatalogProjectTemplate,
+    useDemoPreset = false,
   ) => {
     if (canEnterStudio()) {
-      callbacks.onOpenUserArea(subTab, template ? undefined : activePreset, template);
+      callbacks.onOpenUserArea(
+        subTab,
+        template || !useDemoPreset ? undefined : activePreset,
+        template,
+      );
       return;
     }
     if (accessGate === 'needs_profile') {
@@ -161,7 +168,8 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
     }
 
     if (stageMode === '2d' && stage2d) {
-      const rawSvg = buildEditableLayeredSvg(spec, 0);
+      activeFloorIndex = Math.max(0, Math.min(spec.stories - 1, activeFloorIndex));
+      const rawSvg = buildEditableLayeredSvg(spec, activeFloorIndex);
       const cleanSvg = DOMPurify.sanitize(rawSvg, {
         USE_PROFILES: { svg: true, svgFilters: true },
         ADD_ATTR: [
@@ -179,6 +187,25 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
       }
       if (toggleFurnBtn) {
         toggleFurnBtn.textContent = showFurnitureLayer ? 'Ocultar mobiliário' : 'Mostrar mobiliário';
+      }
+      const floorTabsHost = wrapper.querySelector('[data-home-floor-tabs]') as HTMLElement | null;
+      if (floorTabsHost) {
+        if (spec.stories > 1) {
+          floorTabsHost.classList.remove('hidden');
+          floorTabsHost.innerHTML = Array.from({ length: spec.stories }, (_, fi) => {
+            const sel = fi === activeFloorIndex;
+            return `<button type="button" data-home-floor-idx="${fi}" class="min-h-[28px] shrink-0 rounded-md px-2.5 py-0.5 text-[11px] font-semibold normal-case whitespace-nowrap ${sel ? 'bg-[#165B68] text-white' : 'border border-[#D4CFC4] bg-[#FAF8F3] text-[#4E5A65] hover:bg-[#ECE8DF]'}">${getFloorName(fi)}</button>`;
+          }).join('');
+          floorTabsHost.querySelectorAll<HTMLButtonElement>('[data-home-floor-idx]').forEach((fbtn) => {
+            fbtn.addEventListener('click', () => {
+              activeFloorIndex = Number.parseInt(fbtn.dataset.homeFloorIdx ?? '0', 10) || 0;
+              updateShowcase();
+            });
+          });
+        } else {
+          floorTabsHost.classList.add('hidden');
+          floorTabsHost.innerHTML = '';
+        }
       }
     }
 
@@ -382,11 +409,12 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
                         Girar
                       </button>
                     </div>
-                    <div data-home-2d-controls class="hidden">
+                    <div data-home-2d-controls class="hidden flex flex-wrap items-center gap-2.5">
+                      <div data-home-floor-tabs class="hidden flex items-center gap-1 overflow-x-auto no-scrollbar"></div>
                       <button
                         type="button"
                         data-home-toggle-furn
-                        class="text-xs font-medium text-[#165B68] hover:underline normal-case"
+                        class="text-xs font-medium text-[#165B68] hover:underline normal-case whitespace-nowrap"
                       >
                         Mostrar mobiliário
                       </button>
@@ -419,7 +447,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
 
       <div class="relative z-10 bg-[#F6F4EF] overflow-x-hidden">
         <div class="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 sm:py-10 md:px-10 md:py-14 space-y-10 md:space-y-14">
-          <!-- Curated International Highlights (6 diverse cards with live 2D floorplan previews) -->
+          <!-- Curated International Highlights (3 diverse cards with live 2D floorplan previews) -->
           <div class="space-y-4">
             <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
               <div class="space-y-1 max-w-2xl">
@@ -631,6 +659,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
     wrapper.querySelectorAll<HTMLButtonElement>('[data-home-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
         activePreset = btn.dataset.homePreset as HomeDemoPresetKey;
+        activeFloorIndex = 0;
         updateShowcase();
       });
     });
@@ -688,11 +717,11 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
     });
 
     wrapper.querySelector('[data-home-edit-demo]')?.addEventListener('click', () => {
-      handleRestrictedAction('floorplan');
+      handleRestrictedAction('floorplan', undefined, true);
     });
 
     wrapper.querySelector('[data-home-3d-demo]')?.addEventListener('click', () => {
-      handleRestrictedAction('maquette');
+      handleRestrictedAction('maquette', undefined, true);
     });
 
     wrapper.querySelector('[data-home-offer-cta]')?.addEventListener('click', () => {

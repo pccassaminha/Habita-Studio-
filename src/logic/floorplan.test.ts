@@ -313,17 +313,18 @@ test('ARCHITECTURAL_STYLE_PALETTES assigns distinct roof silhouettes and colors 
   }
 });
 
-test('getFeaturedHomeTemplates covers África do Sul, Brasil, Dubai, Americano, Europeu and includes 15×15m and 20×20m plots', () => {
+test('getFeaturedHomeTemplates shows 3 Home highlights (África do Sul, Brasil, Dubai) with 15×15m and 20×20m plots while keeping full catalog intact', () => {
   const featured = getFeaturedHomeTemplates();
-  assert.equal(featured.length, 6);
+  assert.equal(featured.length, 3);
   const styles = new Set(featured.map((t) => t.architecturalStyle));
   assert.ok(styles.has('africa_sul'));
   assert.ok(styles.has('brasil'));
   assert.ok(styles.has('dubai'));
-  assert.ok(styles.has('americano'));
-  assert.ok(styles.has('europeu'));
   assert.ok(featured.some((t) => t.plotWidth === 15 && t.plotDepth === 15), 'Expected a 15×15m featured lot');
   assert.ok(featured.some((t) => t.plotWidth === 20 && t.plotDepth === 20), 'Expected a 20×20m featured lot');
+  assert.ok(DEFAULT_PROJECT_TEMPLATES.some((t) => t.architecturalStyle === 'americano'));
+  assert.ok(DEFAULT_PROJECT_TEMPLATES.some((t) => t.architecturalStyle === 'europeu'));
+  assert.ok(DEFAULT_PROJECT_TEMPLATES.some((t) => t.architecturalStyle === 'tropical'));
 });
 
 test('DEFAULT_PROJECT_TEMPLATES provides 100+ starter projects spanning every BuildingArchetype and all 8 styles', () => {
@@ -666,5 +667,31 @@ test('room-targeted placement puts new doors, windows, furniture, and electrical
   assert.equal(elecPt?.roomId, corridor.id);
 });
 
+test('multi-floor room zoning separates T0 Duplex floors and preserves upper Sala Íntima', () => {
+  const t0Duplex = generateModularFloorPlan({
+    archetype: 'casa_compacta',
+    plotWidth: 6.5,
+    plotDepth: 10,
+    stories: 2,
+    modules: ['terraco_lazer'],
+    title: 'Estúdio T0 Duplex',
+  });
+  assert.equal(
+    t0Duplex.rooms.some((r) => r.kind === 'bedroom'),
+    false,
+    'T0 Duplex ground floor should stay social/office and move sleeping suite upstairs',
+  );
+  const t0Upper = getFloorRooms(t0Duplex, 1);
+  assert.ok(t0Upper.some((r) => r.kind === 'bedroom' && r.name.includes('Suíte Principal')));
+  assert.ok(t0Upper.some((r) => r.kind === 'closet' && r.name.includes('Closet')));
+  assert.ok(t0Upper.some((r) => r.kind === 'terrace' && r.name.includes('Terraço')));
 
-
+  const vivenda = generateModularFloorPlan({
+    archetype: 'vivenda_t3',
+    plotWidth: 15,
+    plotDepth: 20,
+    stories: 2,
+  });
+  const vUpper = getFloorRooms(vivenda, 1);
+  assert.ok(vUpper.some((r) => r.kind === 'living' && r.name.includes('Sala Íntima')));
+});

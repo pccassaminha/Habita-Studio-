@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import {
   ARCHITECTURAL_STYLE_PALETTES,
+  generateDefaultFurniture,
+  getEffectiveOpenings,
+  getFloorRooms,
   type ArchitecturalStyle,
   type FloorPlanSpec,
   type FurnitureSpec,
@@ -640,6 +643,7 @@ function buildFurnitureMesh(
   archStyle: ArchitecturalStyle,
   textures: ProceduralTexturePack,
   castShadow: boolean,
+  baseFloorY = 0.034,
 ): THREE.Group {
   const grp = new THREE.Group();
   const fw = Math.max(0.03, item.width * scale);
@@ -974,7 +978,7 @@ function buildFurnitureMesh(
     grp.add(top);
   }
 
-  grp.position.set(toLocalX(item.x), 0, toLocalZ(item.z));
+  grp.position.set(toLocalX(item.x), baseFloorY - 0.034, toLocalZ(item.z));
   grp.rotation.y = (-item.rotation * Math.PI) / 180;
   return grp;
 }
@@ -1796,26 +1800,132 @@ export function buildArchitecturalMaquette(
       }
     }
 
-    // Interior partition cross-walls with warm putty plaster & crisp dark top caps
+    // Real upper-floor rooms, textured floors, interior partition walls, doors & furniture from getFloorRooms(spec, f)
+    const upperRooms = f <= 4 ? getFloorRooms(spec, f) : [];
     const partMat = new THREE.MeshStandardMaterial({
       color: 0xd5cab8,
       map: textures.plasterMap,
       roughness: 0.84,
       metalness: 0.02,
     });
-    const partH = floorH * 0.84;
-    const partV = new THREE.Mesh(new THREE.BoxGeometry(0.01, partH, ud * 0.88), partMat);
-    partV.position.set(ux, topY + partH / 2 + 0.008, uz);
-    fGroup.add(partV);
-    const partVCap = new THREE.Mesh(new THREE.BoxGeometry(0.0112, 0.004, ud * 0.88), wallCapMat);
-    partVCap.position.set(ux, topY + partH + 0.01, uz);
-    fGroup.add(partVCap);
-    const partHMesh = new THREE.Mesh(new THREE.BoxGeometry(uw * 0.88, partH, 0.01), partMat);
-    partHMesh.position.set(ux, topY + partH / 2 + 0.008, uz - ud * 0.04);
-    fGroup.add(partHMesh);
-    const partHCap = new THREE.Mesh(new THREE.BoxGeometry(uw * 0.88, 0.004, 0.0112), wallCapMat);
-    partHCap.position.set(ux, topY + partH + 0.01, uz - ud * 0.04);
-    fGroup.add(partHCap);
+    if (upperRooms.length > 0) {
+      let uMinX = Infinity;
+      let uMaxX = -Infinity;
+      let uMinZ = Infinity;
+      let uMaxZ = -Infinity;
+      for (const ur of upperRooms) {
+        uMinX = Math.min(uMinX, ur.x);
+        uMaxX = Math.max(uMaxX, ur.x + ur.width);
+        uMinZ = Math.min(uMinZ, ur.z);
+        uMaxZ = Math.max(uMaxZ, ur.z + ur.depth);
+      }
+      const spanX = Math.max(0.5, uMaxX - uMinX);
+      const spanZ = Math.max(0.5, uMaxZ - uMinZ);
+      const deckInnerW = Math.max(0.2, uw - uWallT * 2);
+      const deckInnerD = Math.max(0.2, ud - uWallT * 2);
+      const scaleUX = deckInnerW / spanX;
+      const scaleUZ = deckInnerD / spanZ;
+      const upperScale = (scaleUX + scaleUZ) / 2;
+      const toUpperX = (m: number) => ux - deckInnerW / 2 + (m - uMinX) * scaleUX;
+      const toUpperZ = (m: number) => uz - deckInnerD / 2 + (m - uMinZ) * scaleUZ;
+      const upperFloorTopY = topY + 0.011;
+      const upperRoomMap = new Map(upperRooms.map((ur) => [ur.id, ur]));
+
+      for (const ur of upperRooms) {
+        const urw = ur.width * scaleUX;
+        const urd = ur.depth * scaleUZ;
+        const ucx = toUpperX(ur.x + ur.width / 2);
+        const ucz = toUpperZ(ur.z + ur.depth / 2);
+
+        const uTile = new THREE.Mesh(
+          new THREE.BoxGeometry(Math.max(0.01, urw - 0.002), 0.004, Math.max(0.01, urd - 0.002)),
+          createRoomFloorMaterial(ur, textures, archStyle),
+        );
+        uTile.position.set(ucx, topY + 0.0095, ucz);
+        uTile.receiveShadow = castShadow;
+        fGroup.add(uTile);
+
+        if (ur.kind !== 'terrace' && ur.kind !== 'corridor') {
+          const intH = floorH * 0.84;
+          const intT = Math.max(0.008, uWallT * 0.78);
+          if (ur.x > uMinX + 0.05) {
+            const pWest = new THREE.Mesh(new THREE.BoxGeometry(intT, intH, urd), partMat);
+            pWest.position.set(ucx - urw / 2 + intT / 2, upperFloorTopY + intH / 2, ucz);
+            fGroup.add(pWest);
+            const pWestCap = new THREE.Mesh(new THREE.BoxGeometry(intT + 0.0012, 0.0035, urd), wallCapMat);
+            pWestCap.position.set(ucx - urw / 2 + intT / 2, upperFloorTopY + intH + 0.0017, ucz);
+            fGroup.add(pWestCap);
+          }
+          if (ur.z > uMinZ + 0.05) {
+            const pNorth = new THREE.Mesh(new THREE.BoxGeometry(urw, intH, intT), partMat);
+            pNorth.position.set(ucx, upperFloorTopY + intH / 2, ucz - urd / 2 + intT / 2);
+            fGroup.add(pNorth);
+            const pNorthCap = new THREE.Mesh(new THREE.BoxGeometry(urw, 0.0035, intT + 0.0012), wallCapMat);
+            pNorthCap.position.set(ucx, upperFloorTopY + intH + 0.0017, ucz - urd / 2 + intT / 2);
+            fGroup.add(pNorthCap);
+          }
+        }
+      }
+
+      const upperOpenings = getEffectiveOpenings(spec, f);
+      for (const op of upperOpenings) {
+        const uRoom = upperRoomMap.get(op.roomId);
+        if (!uRoom) continue;
+        const opMesh = buildOpeningMesh(
+          op,
+          uRoom,
+          upperScale,
+          floorH,
+          toUpperX,
+          toUpperZ,
+          mullionMat,
+          glassMat,
+          doorWoodMat,
+        );
+        const pivot = new THREE.Group();
+        pivot.position.set(opMesh.position.x, upperFloorTopY, opMesh.position.z);
+        opMesh.position.set(0, -0.034, 0);
+        pivot.add(opMesh);
+        fGroup.add(pivot);
+        orientedWalls.push({ pivot, cardinal: op.wall, floorIndex: f, currentScaleY: 1 });
+      }
+
+      const customUpperFurn = Array.isArray(spec.furniture)
+        ? spec.furniture.filter((fi) => (fi.floorIndex ?? 0) === f)
+        : [];
+      const upperFurn =
+        customUpperFurn.length > 0 ? customUpperFurn : generateDefaultFurniture(upperRooms, f);
+      for (const item of upperFurn) {
+        fGroup.add(
+          buildFurnitureMesh(
+            item,
+            upperScale,
+            toUpperX,
+            toUpperZ,
+            collarMat,
+            accentMat,
+            archStyle,
+            textures,
+            castShadow,
+            upperFloorTopY,
+          ),
+        );
+      }
+    } else {
+      const partH = floorH * 0.84;
+      const partV = new THREE.Mesh(new THREE.BoxGeometry(0.01, partH, ud * 0.88), partMat);
+      partV.position.set(ux, topY + partH / 2 + 0.008, uz);
+      fGroup.add(partV);
+      const partVCap = new THREE.Mesh(new THREE.BoxGeometry(0.0112, 0.004, ud * 0.88), wallCapMat);
+      partVCap.position.set(ux, topY + partH + 0.01, uz);
+      fGroup.add(partVCap);
+      const partHMesh = new THREE.Mesh(new THREE.BoxGeometry(uw * 0.88, partH, 0.01), partMat);
+      partHMesh.position.set(ux, topY + partH / 2 + 0.008, uz - ud * 0.04);
+      fGroup.add(partHMesh);
+      const partHCap = new THREE.Mesh(new THREE.BoxGeometry(uw * 0.88, 0.004, 0.0112), wallCapMat);
+      partHCap.position.set(ux, topY + partH + 0.01, uz - ud * 0.04);
+      fGroup.add(partHCap);
+    }
 
     // The slab above floor f belongs to the NEXT floor (or to roofGroup if f === extraFloors)
     const nextSlabParent: THREE.Object3D =

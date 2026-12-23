@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as xb from 'xrblocks';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { FloorPlanSpec } from '../logic/floorplan.ts';
-import { FLOORPLAN_PRESETS } from '../logic/floorplan.ts';
+import { FLOORPLAN_PRESETS, getFloorRooms } from '../logic/floorplan.ts';
 import {
   createProceduralTexturePack,
   disposeObject3D,
@@ -346,6 +346,13 @@ export class HabitaXRScene extends xb.Script {
     if (this.viewMode === 'exterior') {
       // Switching floor from exterior opens interior cutaway cleanly on that floor
       this.setCameraView('interior');
+    } else if (this.viewMode === 'walk') {
+      const floorRooms = getFloorRooms(this.currentFloorPlan, this.activeFloorIndex);
+      const targetRoom =
+        floorRooms.find((r) => r.kind === 'bedroom' || r.kind === 'living') ?? floorRooms[0];
+      if (targetRoom) {
+        this.focusRoom(targetRoom.id);
+      }
     }
     this.updateSpatialLabel();
   }
@@ -411,9 +418,10 @@ export class HabitaXRScene extends xb.Script {
     } else if (mode === 'walk') {
       this.roofCutaway = true;
       this.activeFloorIndex = Math.min(this.activeFloorIndex, Math.max(0, (this.currentFloorPlan.stories || 1) - 1));
+      const floorRooms = getFloorRooms(this.currentFloorPlan, this.activeFloorIndex);
       const firstRoom =
-        this.currentFloorPlan.rooms.find((r) => r.kind === 'living') ??
-        this.currentFloorPlan.rooms[0];
+        floorRooms.find((r) => r.kind === 'living' || r.kind === 'bedroom') ??
+        floorRooms[0];
       if (firstRoom) {
         this.focusRoom(firstRoom.id);
       } else {
@@ -437,13 +445,17 @@ export class HabitaXRScene extends xb.Script {
   }
 
   public focusRoom(roomId: string) {
-    const room = this.currentFloorPlan.rooms.find((r) => r.id === roomId);
-    if (!room) return;
+    const activeFloorRooms = getFloorRooms(this.currentFloorPlan, this.activeFloorIndex);
+    let room = activeFloorRooms.find((r) => r.id === roomId);
+    if (!room) {
+      room = this.currentFloorPlan.rooms.find((r) => r.id === roomId);
+      if (!room) return;
+      this.activeFloorIndex = 0;
+    }
     this.walkRoomId = room.id;
     this.viewMode = 'walk';
     this.roofCutaway = true;
     this.autoRotate = false;
-    this.activeFloorIndex = 0;
 
     const scale = this.maquetteHandles?.scale ?? 1.12 / Math.max(this.currentFloorPlan.plotWidth, this.currentFloorPlan.plotDepth);
     const lx = (room.x + room.width / 2 - this.currentFloorPlan.plotWidth / 2) * scale;

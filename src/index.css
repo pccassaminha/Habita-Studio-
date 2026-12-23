@@ -146,6 +146,28 @@ canvas {
   display: none;
 }
 
+.dock-scroll-x {
+  overflow-x: auto;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(22, 91, 104, 0.42) rgba(212, 207, 196, 0.35);
+}
+
+.dock-scroll-x::-webkit-scrollbar {
+  height: 5px;
+}
+
+.dock-scroll-x::-webkit-scrollbar-track {
+  background: rgba(212, 207, 196, 0.35);
+  border-radius: 999px;
+}
+
+.dock-scroll-x::-webkit-scrollbar-thumb {
+  background: rgba(22, 91, 104, 0.48);
+  border-radius: 999px;
+}
+
 @media (max-width: 640px) {
   #XRButtonWrapper {
     right: 12px !important;
