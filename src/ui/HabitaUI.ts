@@ -52,7 +52,6 @@ import {
   renderCube3DIconSvg,
   renderDownloadIconSvg,
 } from './saveIcon.ts';
-import { exportTechnicalA3Pdf } from '../logic/pdfExporter.ts';
 import {
   DEFAULT_PAYMENT_SETTINGS,
   type PaymentMethod,
@@ -72,7 +71,12 @@ import {
   subscribeAuth,
   type EmailAccountProfile,
 } from '../lib/firebase.ts';
-import type { BackgroundPreset, HabitaXRScene, LightingPreset } from '../scene/HabitaXRScene.ts';
+import type {
+  BackgroundPreset,
+  HabitaXRScene,
+  LightingPreset,
+  MaquetteViewMode,
+} from '../scene/HabitaXRScene.ts';
 import { LayeredSvgController } from './svgEditor.ts';
 import {
   addFurnitureToFirstRoom,
@@ -80,19 +84,18 @@ import {
   renderElementBottomSheet,
   type SelectedElementRef,
 } from './elementSheet.ts';
-import { createDriveGmailView } from './driveGmailView.ts';
+import type { createDriveGmailView } from './driveGmailView.ts';
 import { createHomeView } from './homeView.ts';
-import { createCompleteProfileView } from './completeProfileView.ts';
-import { createPaymentsView, type ConfirmPaymentResult } from './paymentsView.ts';
-import {
+import type { createCompleteProfileView } from './completeProfileView.ts';
+import type { ConfirmPaymentResult, createPaymentsView } from './paymentsView.ts';
+import type {
+  AdminBillingSummary,
+  AdminPwaMetrics,
+  AdminTab,
+  AdminUserRow,
   createAdminView,
-  type AdminBillingSummary,
-  type AdminPwaMetrics,
-  type AdminTab,
-  type AdminUserRow,
 } from './adminView.ts';
-import { openAuthModal } from './authModal.ts';
-import { openPlanPreviewLightbox } from './planLightbox.ts';
+import type { PlanLightboxOptions } from './planLightbox.ts';
 import { pwaManager, type PwaSyncPayload } from '../lib/pwa.ts';
 import { installGlobalDoubleClickGuard, runLockedAction } from '../lib/clickGuard.ts';
 
@@ -118,9 +121,24 @@ function escapeHtml(text: string): string {
     .replaceAll("'", '&#39;');
 }
 
+function readStoredBgPreset(): BackgroundPreset {
+  try {
+    const v = window.localStorage.getItem('habita_bg_preset');
+    if (v === 'branco' || v === 'preto' || v === 'padrao') return v;
+  } catch {
+    // Ignore storage unavailability
+  }
+  return 'padrao';
+}
+
 export class HabitaUI {
   private root: HTMLElement;
-  private scene: HabitaXRScene;
+  private scene: HabitaXRScene | null = null;
+  private xrLoadPromise: Promise<HabitaXRScene | null> | null = null;
+  private xrLoading = false;
+  private xrLoadError = false;
+  private currentCameraView: MaquetteViewMode = 'exterior';
+  private maquetteFloorIndex = 0;
 
   private activePortal: PortalArea = 'home';
   private userSubTab: UserSubTab = 'floorplan';
@@ -221,14 +239,19 @@ export class HabitaUI {
   });
 
   private homeView!: ReturnType<typeof createHomeView>;
-  private completeProfileView!: ReturnType<typeof createCompleteProfileView>;
-  private paymentsView!: ReturnType<typeof createPaymentsView>;
-  private adminView!: ReturnType<typeof createAdminView>;
-  private driveView!: ReturnType<typeof createDriveGmailView>;
+  private completeProfileView: ReturnType<typeof createCompleteProfileView> | null = null;
+  private completeProfilePromise: Promise<ReturnType<typeof createCompleteProfileView>> | null = null;
+  private paymentsView: ReturnType<typeof createPaymentsView> | null = null;
+  private paymentsPromise: Promise<ReturnType<typeof createPaymentsView>> | null = null;
+  private adminView: ReturnType<typeof createAdminView> | null = null;
+  private adminPromise: Promise<ReturnType<typeof createAdminView> | null> | null = null;
+  private driveView: ReturnType<typeof createDriveGmailView> | null = null;
+  private drivePromise: Promise<ReturnType<typeof createDriveGmailView>> | null = null;
 
   private headerEl!: HTMLElement;
   private mobileDrawerEl!: HTMLElement;
   private userSubNavEl!: HTMLElement;
+  private maquetteLoadingBannerEl!: HTMLElement;
   private bottomDockEl!: HTMLElement;
   private walkHudEl!: HTMLElement;
   private walkJoystickEl!: HTMLElement;
@@ -241,11 +264,10 @@ export class HabitaUI {
   private toastEl!: HTMLElement;
   private floorplanScrollTop?: ReturnType<typeof createAutoHideScrollTopButton>;
 
-  constructor(root: HTMLElement, scene: HabitaXRScene) {
+  constructor(root: HTMLElement) {
     this.root = root;
-    this.scene = scene;
     installGlobalDoubleClickGuard();
-    this.currentBackground = scene.getBackgroundPreset();
+    this.currentBackground = readStoredBgPreset();
     pwaManager.start((payload) => {
       void this.syncPwaStatusToServer(payload);
     });
@@ -373,174 +395,14 @@ export class HabitaUI {
     });
     this.root.append(this.homeView.element);
 
-    // 4. Mandatory Complete Profile View (blocking screen for Google sign-ins missing full name/phone)
-    this.completeProfileView = createCompleteProfileView({
-      onSubmit: (displayName, phone) => this.submitCompleteProfile(displayName, phone),
-      onSignOut: () => this.handleSignOut(),
-    });
-    this.completeProfileView.element.classList.add('hidden');
-    this.root.append(this.completeProfileView.element);
-
-    // 5. Payment Page (single-method selector + direct WhatsApp confirmation)
-    this.paymentsView = createPaymentsView({
-      onConfirmPayment: (method) => this.submitPaymentConfirmation(method),
-      onOpenStudio: () => this.setPortal('user', 'maquette'),
-      onSignOut: () => {
-        void this.handleSignOut();
-      },
-    });
-    this.paymentsView.element.classList.add('hidden');
-    this.root.append(this.paymentsView.element);
-
-    // 6. Admin View (lightweight basic user list first; heavy tabs load strictly on demand)
-    this.adminView = createAdminView({
-      onToggleUserApproval: async (user, nextStatus, billing) => {
-        if (this.getAccessGate() !== 'admin') return;
-        await runLockedAction(`admin:approval:${user.id}`, async () => {
-          try {
-            const res = await authFetch(`/api/admin/users/${user.id}/approval`, {
-              method: 'PATCH',
-              body: JSON.stringify({
-                approvalStatus: nextStatus,
-                amountKz: billing?.amountKz,
-                paymentMethod: billing?.paymentMethod,
-              }),
-            });
-            if (!res.ok) {
-              const data = (await res.json().catch(() => ({}))) as { error?: string };
-              this.showToast(data.error ?? 'Não foi possível atualizar o status no servidor.');
-              return;
-            }
-            this.adminBillingLoaded = false;
-            this.adminPwaLoaded = false;
-            await this.loadAdminBootstrap(true);
-            await this.ensureAdminTabData(this.adminView.getActiveTab());
-            this.showToast(
-              nextStatus === 'aprovado'
-                ? `${user.displayName || user.email} aprovado e lançado no Faturamento!`
-                : nextStatus === 'arquivado'
-                  ? `${user.displayName || user.email} recusado e movido para Arquivados.`
-                  : `Status de ${user.displayName || user.email} atualizado para Pendente.`,
-            );
-          } catch {
-            this.showToast('Erro de ligação ao atualizar o status do usuário.');
-          }
-        });
-      },
-      onDeleteArchivedUser: async (user) => {
-        if (this.getAccessGate() !== 'admin') return;
-        await runLockedAction(`admin:delete:${user.id}`, async () => {
-          try {
-            const res = await authFetch(`/api/admin/users/${user.id}`, {
-              method: 'DELETE',
-            });
-            if (!res.ok) {
-              const data = (await res.json().catch(() => ({}))) as { error?: string };
-              this.showToast(data.error ?? 'Não foi possível eliminar a transação arquivada.');
-              return;
-            }
-            this.adminBillingLoaded = false;
-            this.adminPwaLoaded = false;
-            await this.loadAdminBootstrap(true);
-            await this.ensureAdminTabData(this.adminView.getActiveTab());
-            this.showToast(`Transação de ${user.displayName || user.email} eliminada.`);
-          } catch {
-            this.showToast('Erro de ligação ao eliminar a transação.');
-          }
-        });
-      },
-      onCreateManualUser: async (payload) => {
-        if (this.getAccessGate() !== 'admin') {
-          return { ok: false, error: 'Apenas administradores podem cadastrar usuários.' };
-        }
-        const resLocked = await runLockedAction('admin:create-user', async () => {
-          try {
-            const res = await authFetch('/api/admin/users', {
-              method: 'POST',
-              body: JSON.stringify(payload),
-            });
-            const data = (await res.json().catch(() => ({}))) as { error?: string };
-            if (!res.ok) {
-              return { ok: false, error: data.error ?? 'Não foi possível cadastrar o usuário.' };
-            }
-            this.adminBillingLoaded = false;
-            this.adminPwaLoaded = false;
-            await this.loadAdminBootstrap(true);
-            await this.ensureAdminTabData(this.adminView.getActiveTab());
-            this.showToast(`Usuário ${payload.displayName} cadastrado com sucesso!`);
-            return { ok: true };
-          } catch {
-            return { ok: false, error: 'Erro de ligação ao cadastrar usuário.' };
-          }
-        });
-        return resLocked ?? { ok: false, error: 'Aguarde a conclusão do cadastro anterior.' };
-      },
-      onResetUserPassword: async (userId, newPassword) => {
-        if (this.getAccessGate() !== 'admin') {
-          return { ok: false, error: 'Apenas administradores podem alterar senhas.' };
-        }
-        const resLocked = await runLockedAction(`admin:reset-pw:${userId}`, async () => {
-          try {
-            const res = await authFetch(`/api/admin/users/${userId}/password`, {
-              method: 'PATCH',
-              body: JSON.stringify({ newPassword }),
-            });
-            const data = (await res.json().catch(() => ({}))) as { error?: string };
-            if (!res.ok) {
-              return { ok: false, error: data.error ?? 'Erro ao atualizar a senha.' };
-            }
-            this.showToast('Senha atualizada com segurança!');
-            return { ok: true };
-          } catch {
-            return { ok: false, error: 'Erro de ligação ao alterar senha.' };
-          }
-        });
-        return resLocked ?? { ok: false, error: 'Aguarde a operação anterior.' };
-      },
-      onSavePaymentSettings: async (nextSettings) => {
-        if (this.getAccessGate() !== 'admin') return false;
-        const resLocked = await runLockedAction('admin:save-settings', async () => {
-          try {
-            const res = await authFetch('/api/admin/payment-settings', {
-              method: 'PUT',
-              body: JSON.stringify(nextSettings),
-            });
-            if (!res.ok) {
-              const data = (await res.json().catch(() => ({}))) as { error?: string };
-              this.showToast(data.error ?? 'Erro ao salvar configurações no servidor.');
-              return false;
-            }
-            const data = (await res.json()) as { settings?: PaymentSettings };
-            this.paymentSettings = data.settings ?? { ...nextSettings };
-            this.paymentSettingsLoaded = true;
-            this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
-            this.refreshPaymentsView();
-            this.refreshAdminView();
-            this.showToast('Configurações de pagamento e WhatsApp salvas!');
-            return true;
-          } catch {
-            this.showToast('Erro de ligação ao salvar configurações.');
-            return false;
-          }
-        });
-        return resLocked ?? false;
-      },
-      onSelectTab: (tab: AdminTab) => {
-        void this.ensureAdminTabData(tab);
-      },
-      onRefreshData: async (activeTab: AdminTab) => {
-        await this.loadAdminBootstrap(true);
-        await this.ensureAdminTabData(activeTab, true);
-        this.showToast('Dados da aba atualizados.');
-      },
-      onOpenUserArea: () => {
-        this.setPortal('user', 'floorplan');
-      },
-    });
-    this.adminView.element.classList.add('hidden');
-    this.root.append(this.adminView.element);
+    // 4-6 & 9 (CompleteProfile, Payments, Admin, DriveGmail) are lazy-loaded strictly by user gate/tab.
 
     // 7. Collapsible Bottom Control Dock (Maquete 3D)
+    this.maquetteLoadingBannerEl = document.createElement('div');
+    this.maquetteLoadingBannerEl.className =
+      'pointer-auto fixed inset-0 z-20 flex items-center justify-center bg-[#EDEAE2]/90 px-4 hidden';
+    this.root.append(this.maquetteLoadingBannerEl);
+
     this.bottomDockEl = document.createElement('div');
     this.bottomDockEl.className =
       'pointer-auto fixed bottom-3 left-1/2 z-30 w-[min(940px,95vw)] -translate-x-1/2 hidden';
@@ -572,13 +434,6 @@ export class HabitaUI {
     this.bindVirtualJoystick();
     this.root.append(this.walkJoystickEl);
 
-    this.scene.setWalkRoomChangedListener(() => {
-      this.renderWalkHud();
-      if (this.scene.getCameraView() === 'walk') {
-        this.renderMaquetteDock();
-      }
-    });
-
     // 8. 2D Editable Layered SVG & Terrain/Multi-Story Configurator View
     this.floorplanModalEl = document.createElement('section');
     this.floorplanModalEl.className =
@@ -599,24 +454,6 @@ export class HabitaUI {
     this.pdfModalHostEl = document.createElement('div');
     this.pdfModalHostEl.className = 'pointer-auto';
     this.root.append(this.pdfModalHostEl);
-
-    // 9. Google Drive & Gmail View
-    this.driveView = createDriveGmailView({
-      onRequestGoogleSignIn: async () => {
-        await this.handleGoogleSignIn();
-      },
-      getCurrentProjectPayload: () => ({
-        title: this.currentFloorPlan.title,
-        projectType: this.currentFloorPlan.buildingType,
-        summary: this.currentFloorPlan.memorial,
-        svgContent: this.svgController?.serializeSvg() || this.currentSvgMarkup,
-        jsonContent: JSON.stringify({
-          floorplan: this.currentFloorPlan,
-        }),
-      }),
-    });
-    this.driveView.element.classList.add('hidden');
-    this.root.append(this.driveView.element);
 
     // 10. User Account View
     this.accountViewEl = document.createElement('section');
@@ -716,7 +553,7 @@ export class HabitaUI {
       }
       if (this.getAccessGate() === 'admin') {
         this.adminPwaLoaded = false;
-        if (this.activePortal === 'admin' && this.adminView.getActiveTab() === 'pwa') {
+        if (this.activePortal === 'admin' && this.adminView?.getActiveTab() === 'pwa') {
           void this.loadAdminPwaMetrics(true);
         }
       }
@@ -773,11 +610,11 @@ export class HabitaUI {
       this.activePortal = 'home';
     } else if (gate === 'needs_profile') {
       this.activePortal = 'complete_profile';
-      this.refreshCompleteProfileView();
+      void this.ensureCompleteProfileView().then(() => this.refreshCompleteProfileView());
     } else if (gate === 'pending_payment') {
       this.activePortal = 'payments';
+      void this.ensurePaymentsView().then(() => this.refreshPaymentsView());
       void this.loadPaymentSettings();
-      this.refreshPaymentsView();
     } else if (gate === 'admin') {
       // Open studio directly without downloading heavy admin analytics until the Admin panel is opened
       this.activePortal = 'user';
@@ -786,6 +623,8 @@ export class HabitaUI {
       this.renderMaquetteDock();
       if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
       else if (this.userSubTab === 'account') this.renderAccountView();
+      else if (this.userSubTab === 'maquette') void this.ensureXRScene();
+      else if (this.userSubTab === 'drive') void this.ensureDriveView();
     } else {
       this.activePortal = 'user';
       this.userSubTab = preferredStudioTab;
@@ -793,6 +632,8 @@ export class HabitaUI {
       this.renderMaquetteDock();
       if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
       else if (this.userSubTab === 'account') this.renderAccountView();
+      else if (this.userSubTab === 'maquette') void this.ensureXRScene();
+      else if (this.userSubTab === 'drive') void this.ensureDriveView();
     }
 
     this.updateViewVisibility();
@@ -801,31 +642,363 @@ export class HabitaUI {
     this.renderUserSubNav();
   }
 
+  private async ensureCompleteProfileView(): Promise<ReturnType<typeof createCompleteProfileView>> {
+    if (this.completeProfileView) return this.completeProfileView;
+    if (!this.completeProfilePromise) {
+      this.completeProfilePromise = import('./completeProfileView.ts').then(({ createCompleteProfileView }) => {
+        const view = createCompleteProfileView({
+          onSubmit: (displayName, phone) => this.submitCompleteProfile(displayName, phone),
+          onSignOut: () => this.handleSignOut(),
+        });
+        view.element.classList.add('hidden');
+        this.root.append(view.element);
+        this.completeProfileView = view;
+        this.refreshCompleteProfileView();
+        this.updateViewVisibility();
+        return view;
+      });
+    }
+    return this.completeProfilePromise;
+  }
+
+  private async ensurePaymentsView(): Promise<ReturnType<typeof createPaymentsView>> {
+    if (this.paymentsView) return this.paymentsView;
+    if (!this.paymentsPromise) {
+      this.paymentsPromise = import('./paymentsView.ts').then(({ createPaymentsView }) => {
+        const view = createPaymentsView({
+          onConfirmPayment: (method) => this.submitPaymentConfirmation(method),
+          onOpenStudio: () => this.setPortal('user', 'maquette'),
+          onSignOut: () => {
+            void this.handleSignOut();
+          },
+        });
+        view.element.classList.add('hidden');
+        this.root.append(view.element);
+        this.paymentsView = view;
+        this.refreshPaymentsView();
+        this.updateViewVisibility();
+        return view;
+      });
+    }
+    return this.paymentsPromise;
+  }
+
+  private async ensureDriveView(): Promise<ReturnType<typeof createDriveGmailView>> {
+    if (this.driveView) return this.driveView;
+    if (!this.drivePromise) {
+      this.drivePromise = import('./driveGmailView.ts').then(({ createDriveGmailView }) => {
+        const view = createDriveGmailView({
+          onRequestGoogleSignIn: async () => {
+            await this.handleGoogleSignIn();
+          },
+          getCurrentProjectPayload: () => ({
+            title: this.currentFloorPlan.title,
+            projectType: this.currentFloorPlan.buildingType,
+            summary: this.currentFloorPlan.memorial,
+            svgContent: this.svgController?.serializeSvg() || this.currentSvgMarkup,
+            jsonContent: JSON.stringify({
+              floorplan: this.currentFloorPlan,
+            }),
+          }),
+        });
+        view.element.classList.add('hidden');
+        this.root.append(view.element);
+        this.driveView = view;
+        view.setAuthState(this.googleUser, this.workspaceToken);
+        this.updateViewVisibility();
+        return view;
+      });
+    }
+    return this.drivePromise;
+  }
+
+  private async ensureAdminView(): Promise<ReturnType<typeof createAdminView> | null> {
+    if (this.getAccessGate() !== 'admin') return null;
+    if (this.adminView) return this.adminView;
+    if (!this.adminPromise) {
+      this.adminPromise = import('./adminView.ts').then(({ createAdminView }) => {
+        if (this.getAccessGate() !== 'admin') return null;
+        const view = createAdminView({
+          onToggleUserApproval: async (user, nextStatus, billing) => {
+            if (this.getAccessGate() !== 'admin') return;
+            await runLockedAction(`admin:approval:${user.id}`, async () => {
+              try {
+                const res = await authFetch(`/api/admin/users/${user.id}/approval`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({
+                    approvalStatus: nextStatus,
+                    amountKz: billing?.amountKz,
+                    paymentMethod: billing?.paymentMethod,
+                  }),
+                });
+                if (!res.ok) {
+                  const data = (await res.json().catch(() => ({}))) as { error?: string };
+                  this.showToast(data.error ?? 'Não foi possível atualizar o status no servidor.');
+                  return;
+                }
+                this.adminBillingLoaded = false;
+                this.adminPwaLoaded = false;
+                await this.loadAdminBootstrap(true);
+                await this.ensureAdminTabData(view.getActiveTab());
+                this.showToast(
+                  nextStatus === 'aprovado'
+                    ? `${user.displayName || user.email} aprovado e lançado no Faturamento!`
+                    : nextStatus === 'arquivado'
+                      ? `${user.displayName || user.email} recusado e movido para Arquivados.`
+                      : `Status de ${user.displayName || user.email} atualizado para Pendente.`,
+                );
+              } catch {
+                this.showToast('Erro de ligação ao atualizar o status do usuário.');
+              }
+            });
+          },
+          onDeleteArchivedUser: async (user) => {
+            if (this.getAccessGate() !== 'admin') return;
+            await runLockedAction(`admin:delete:${user.id}`, async () => {
+              try {
+                const res = await authFetch(`/api/admin/users/${user.id}`, {
+                  method: 'DELETE',
+                });
+                if (!res.ok) {
+                  const data = (await res.json().catch(() => ({}))) as { error?: string };
+                  this.showToast(data.error ?? 'Não foi possível eliminar a transação arquivada.');
+                  return;
+                }
+                this.adminBillingLoaded = false;
+                this.adminPwaLoaded = false;
+                await this.loadAdminBootstrap(true);
+                await this.ensureAdminTabData(view.getActiveTab());
+                this.showToast(`Transação de ${user.displayName || user.email} eliminada.`);
+              } catch {
+                this.showToast('Erro de ligação ao eliminar a transação.');
+              }
+            });
+          },
+          onCreateManualUser: async (payload) => {
+            if (this.getAccessGate() !== 'admin') {
+              return { ok: false, error: 'Apenas administradores podem cadastrar usuários.' };
+            }
+            const resLocked = await runLockedAction('admin:create-user', async () => {
+              try {
+                const res = await authFetch('/api/admin/users', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                const data = (await res.json().catch(() => ({}))) as { error?: string };
+                if (!res.ok) {
+                  return { ok: false, error: data.error ?? 'Não foi possível cadastrar o usuário.' };
+                }
+                this.adminBillingLoaded = false;
+                this.adminPwaLoaded = false;
+                await this.loadAdminBootstrap(true);
+                await this.ensureAdminTabData(view.getActiveTab());
+                this.showToast(`Usuário ${payload.displayName} cadastrado com sucesso!`);
+                return { ok: true };
+              } catch {
+                return { ok: false, error: 'Erro de ligação ao cadastrar usuário.' };
+              }
+            });
+            return resLocked ?? { ok: false, error: 'Aguarde a conclusão do cadastro anterior.' };
+          },
+          onResetUserPassword: async (userId, newPassword) => {
+            if (this.getAccessGate() !== 'admin') {
+              return { ok: false, error: 'Apenas administradores podem alterar senhas.' };
+            }
+            const resLocked = await runLockedAction(`admin:reset-pw:${userId}`, async () => {
+              try {
+                const res = await authFetch(`/api/admin/users/${userId}/password`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ newPassword }),
+                });
+                const data = (await res.json().catch(() => ({}))) as { error?: string };
+                if (!res.ok) {
+                  return { ok: false, error: data.error ?? 'Erro ao atualizar a senha.' };
+                }
+                this.showToast('Senha atualizada com segurança!');
+                return { ok: true };
+              } catch {
+                return { ok: false, error: 'Erro de ligação ao alterar senha.' };
+              }
+            });
+            return resLocked ?? { ok: false, error: 'Aguarde a operação anterior.' };
+          },
+          onSavePaymentSettings: async (nextSettings) => {
+            if (this.getAccessGate() !== 'admin') return false;
+            const resLocked = await runLockedAction('admin:save-settings', async () => {
+              try {
+                const res = await authFetch('/api/admin/payment-settings', {
+                  method: 'PUT',
+                  body: JSON.stringify(nextSettings),
+                });
+                if (!res.ok) {
+                  const data = (await res.json().catch(() => ({}))) as { error?: string };
+                  this.showToast(data.error ?? 'Erro ao salvar configurações no servidor.');
+                  return false;
+                }
+                const data = (await res.json()) as { settings?: PaymentSettings };
+                this.paymentSettings = data.settings ?? { ...nextSettings };
+                this.paymentSettingsLoaded = true;
+                this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
+                this.refreshPaymentsView();
+                this.refreshAdminView();
+                this.showToast('Configurações de pagamento e WhatsApp salvas!');
+                return true;
+              } catch {
+                this.showToast('Erro de ligação ao salvar configurações.');
+                return false;
+              }
+            });
+            return resLocked ?? false;
+          },
+          onSelectTab: (tab: AdminTab) => {
+            void this.ensureAdminTabData(tab);
+          },
+          onRefreshData: async (activeTab: AdminTab) => {
+            await this.loadAdminBootstrap(true);
+            await this.ensureAdminTabData(activeTab, true);
+            this.showToast('Dados da aba atualizados.');
+          },
+          onOpenUserArea: () => {
+            this.setPortal('user', 'floorplan');
+          },
+        });
+        view.element.classList.add('hidden');
+        this.root.append(view.element);
+        this.adminView = view;
+        this.refreshAdminView();
+        this.updateViewVisibility();
+        return view;
+      });
+    }
+    return this.adminPromise;
+  }
+
+  private renderMaquetteLoadingBanner() {
+    if (!this.maquetteLoadingBannerEl) return;
+    const isMaquetteActive = this.activePortal === 'user' && this.userSubTab === 'maquette';
+    const shouldShow = isMaquetteActive && !this.scene && (this.xrLoading || this.xrLoadError);
+    this.maquetteLoadingBannerEl.classList.toggle('hidden', !shouldShow);
+    if (!shouldShow) {
+      this.maquetteLoadingBannerEl.innerHTML = '';
+      return;
+    }
+
+    if (this.xrLoadError) {
+      this.maquetteLoadingBannerEl.innerHTML = `
+        <div class="max-w-sm rounded-2xl border border-[#D8D3C8] bg-white p-5 text-center shadow-lg space-y-3">
+          <div class="font-display text-sm font-bold text-[#1D232A]">Não foi possível iniciar o motor 3D XR</div>
+          <p class="text-xs text-[#55606B]">Verifique a ligação ou WebGL do navegador. A planta 2D e o PDF A3 continuam disponíveis normalmente.</p>
+          <div class="flex items-center justify-center gap-2">
+            <button type="button" data-retry-xr class="min-h-[38px] rounded-lg bg-[#165B68] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case">Tentar novamente</button>
+            <button type="button" data-xr-back-2d class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-4 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case">Voltar à Planta 2D</button>
+          </div>
+        </div>
+      `;
+      this.maquetteLoadingBannerEl.querySelector('[data-retry-xr]')?.addEventListener('click', () => {
+        this.xrLoadPromise = null;
+        this.xrLoadError = false;
+        void this.ensureXRScene();
+      });
+      this.maquetteLoadingBannerEl.querySelector('[data-xr-back-2d]')?.addEventListener('click', () => {
+        this.setPortal('user', 'floorplan');
+      });
+      return;
+    }
+
+    this.maquetteLoadingBannerEl.innerHTML = `
+      <div class="rounded-2xl border border-[#D8D3C8] bg-white px-5 py-4 text-center shadow-lg space-y-1">
+        <div class="font-display text-sm font-bold text-[#165B68]">A carregar Maquete 3D XR...</div>
+        <div class="text-xs text-[#55606B]">A preparar texturas, iluminação e vista interativa do seu projeto.</div>
+      </div>
+    `;
+  }
+
+  private async ensureXRScene(): Promise<HabitaXRScene | null> {
+    if (this.scene) return this.scene;
+    if (!this.xrLoadPromise) {
+      this.xrLoading = true;
+      this.xrLoadError = false;
+      this.renderMaquetteLoadingBanner();
+      this.xrLoadPromise = import('../scene/xrRuntime.ts')
+        .then(({ bootHabitaXRRuntime }) =>
+          bootHabitaXRRuntime({
+            floorPlan: this.currentFloorPlan,
+            activeFloorIndex: this.maquetteFloorIndex,
+            lighting: this.currentLighting,
+            background: this.currentBackground,
+            cameraView: this.currentCameraView,
+            sceneVisible: this.activePortal === 'user' && this.userSubTab === 'maquette',
+            overlayRoot: this.root,
+            onWalkRoomChanged: () => {
+              this.renderWalkHud();
+              if ((this.scene?.getCameraView() ?? this.currentCameraView) === 'walk') {
+                this.renderMaquetteDock();
+              }
+            },
+          }),
+        )
+        .then((loadedScene) => {
+          this.scene = loadedScene;
+          this.xrLoading = false;
+          this.xrLoadError = false;
+          loadedScene.updateFloorPlan(this.currentFloorPlan);
+          loadedScene.setLightingPreset(this.currentLighting);
+          loadedScene.setBackgroundPreset(this.currentBackground);
+          loadedScene.setCameraView(this.currentCameraView);
+          loadedScene.setActiveFloor(this.maquetteFloorIndex);
+          loadedScene.setSceneVisible(this.activePortal === 'user' && this.userSubTab === 'maquette');
+          this.renderMaquetteLoadingBanner();
+          this.renderMaquetteDock();
+          this.renderWalkHud();
+          this.updateViewVisibility();
+          return loadedScene;
+        })
+        .catch((err) => {
+          console.warn('Falha ao carregar motor 3D XR:', err);
+          this.xrLoading = false;
+          this.xrLoadError = true;
+          this.xrLoadPromise = null;
+          this.renderMaquetteLoadingBanner();
+          return null;
+        });
+    }
+    return this.xrLoadPromise;
+  }
+
+  private openPlanLightboxAsync(options: PlanLightboxOptions) {
+    void import('./planLightbox.ts').then(({ openPlanPreviewLightbox }) => {
+      openPlanPreviewLightbox(options);
+    });
+  }
+
   private launchAuthModal(initialMode: 'login' | 'register') {
     this.mobileMenuOpen = false;
     this.renderMobileDrawer();
 
-    openAuthModal(initialMode, {
-      onGoogleSignIn: () => this.handleGoogleSignIn(),
-      onEmailAuthenticated: (profile, isNewAccount) => {
-        this.emailUser = profile;
-        this.googleUser = null;
-        this.workspaceToken = null;
-        this.serverRole = profile.role;
-        this.serverDisplayName = profile.displayName || '';
-        this.serverPhone = profile.phone || '';
-        this.serverApprovalStatus = profile.approvalStatus;
-        this.serverSelectedPaymentMethod = (profile.selectedPaymentMethod as PaymentMethod | null) ?? null;
-        this.serverPaymentConfirmedAt = profile.paymentConfirmedAt ?? null;
-        this.driveView.setAuthState(null, null);
+    void runLockedAction('modal:auth', async () => {
+      const { openAuthModal } = await import('./authModal.ts');
+      openAuthModal(initialMode, {
+        onGoogleSignIn: () => this.handleGoogleSignIn(),
+        onEmailAuthenticated: (profile, isNewAccount) => {
+          this.emailUser = profile;
+          this.googleUser = null;
+          this.workspaceToken = null;
+          this.serverRole = profile.role;
+          this.serverDisplayName = profile.displayName || '';
+          this.serverPhone = profile.phone || '';
+          this.serverApprovalStatus = profile.approvalStatus;
+          this.serverSelectedPaymentMethod = (profile.selectedPaymentMethod as PaymentMethod | null) ?? null;
+          this.serverPaymentConfirmedAt = profile.paymentConfirmedAt ?? null;
+          this.driveView?.setAuthState(null, null);
 
-        this.routeByGate('floorplan');
-        this.showToast(
-          isNewAccount
-            ? `Conta criada! Agora escolha como deseja pagar para ativar o seu acesso.`
-            : `Bem-vindo de volta, ${profile.displayName || profile.email}!`,
-        );
-      },
+          this.routeByGate('floorplan');
+          this.showToast(
+            isNewAccount
+              ? `Conta criada! Agora escolha como deseja pagar para ativar o seu acesso.`
+              : `Bem-vindo de volta, ${profile.displayName || profile.email}!`,
+          );
+        },
+      });
     });
   }
 
@@ -835,7 +1008,7 @@ export class HabitaUI {
         this.googleUser = user;
         this.emailUser = null;
         this.workspaceToken = token ?? getWorkspaceAccessToken();
-        this.driveView.setAuthState(user, this.workspaceToken);
+        this.driveView?.setAuthState(user, this.workspaceToken);
         await this.syncProfileFromServer();
         this.routeByGate('floorplan');
       },
@@ -844,7 +1017,7 @@ export class HabitaUI {
           this.googleUser = null;
           this.workspaceToken = null;
           this.resetServerProfileState();
-          this.driveView.setAuthState(null, null);
+          this.driveView?.setAuthState(null, null);
           this.routeByGate();
         }
       },
@@ -1001,7 +1174,7 @@ export class HabitaUI {
         this.googleUser = result.user;
         this.emailUser = null;
         this.workspaceToken = result.accessToken;
-        this.driveView.setAuthState(result.user, result.accessToken);
+        this.driveView?.setAuthState(result.user, result.accessToken);
         await this.syncProfileFromServer();
         this.routeByGate('floorplan');
         const gate = this.getAccessGate();
@@ -1124,18 +1297,24 @@ export class HabitaUI {
       } else if (this.userSubTab === 'floorplan') {
         this.renderFloorplanEditor();
       } else if (this.userSubTab === 'maquette') {
+        void this.ensureXRScene();
         this.renderMaquetteDock();
+      } else if (this.userSubTab === 'drive') {
+        void this.ensureDriveView();
       }
     } else if (targetPortal === 'complete_profile') {
-      this.refreshCompleteProfileView();
+      void this.ensureCompleteProfileView().then(() => this.refreshCompleteProfileView());
     } else if (targetPortal === 'payments') {
+      void this.ensurePaymentsView().then(() => this.refreshPaymentsView());
       void this.loadPaymentSettings();
-      this.refreshPaymentsView();
     } else if (targetPortal === 'admin') {
-      // Lightweight bootstrap ONLY (basic user names/contacts/status + counts); heavy tabs load strictly on click
-      void this.loadAdminBootstrap();
-      void this.ensureAdminTabData(this.adminView.getActiveTab());
-      this.refreshAdminView();
+      // Strictly Admin-only: never download or render Admin bundle for non-admin accounts
+      void this.ensureAdminView().then((view) => {
+        if (!view) return;
+        void this.loadAdminBootstrap();
+        void this.ensureAdminTabData(view.getActiveTab());
+        this.refreshAdminView();
+      });
     }
 
     this.homeView.setAccessGate(gate);
@@ -1159,25 +1338,27 @@ export class HabitaUI {
     const isHome = this.activePortal === 'home';
     const isCompleteProfile = this.activePortal === 'complete_profile';
     const isPayments = this.activePortal === 'payments';
-    const isAdmin = this.activePortal === 'admin';
+    const isAdmin = this.activePortal === 'admin' && gate === 'admin';
     const isUser = this.activePortal === 'user';
 
     this.homeView.element.classList.toggle('hidden', !isHome);
-    this.completeProfileView.element.classList.toggle('hidden', !isCompleteProfile);
-    this.paymentsView.element.classList.toggle('hidden', !isPayments);
-    this.adminView.element.classList.toggle('hidden', !isAdmin);
+    this.completeProfileView?.element.classList.toggle('hidden', !isCompleteProfile);
+    this.paymentsView?.element.classList.toggle('hidden', !isPayments);
+    this.adminView?.element.classList.toggle('hidden', !isAdmin);
     this.userSubNavEl.classList.toggle('hidden', !isUser);
 
     const showMaquette = isUser && this.userSubTab === 'maquette';
-    this.scene.setSceneVisible(showMaquette);
+    this.scene?.setSceneVisible(showMaquette);
+    this.renderMaquetteLoadingBanner();
 
-    const showWalkOverlay = showMaquette && this.scene.getCameraView() === 'walk';
+    const activeCamView = this.scene?.getCameraView() ?? this.currentCameraView;
+    const showWalkOverlay = showMaquette && activeCamView === 'walk';
     this.walkHudEl.classList.toggle('hidden', !showWalkOverlay);
     this.walkJoystickEl.classList.toggle('hidden', !showWalkOverlay);
     if (showWalkOverlay) {
       this.renderWalkHud();
     } else {
-      this.scene.setWalkInput(0, 0);
+      this.scene?.setWalkInput(0, 0);
       this.walkJoystickPointerId = null;
       this.walkJoystickKnobEl.style.transform = 'translate(0px, 0px)';
     }
@@ -1186,7 +1367,7 @@ export class HabitaUI {
     this.bottomDockEl.classList.toggle('hidden', !showMaquette);
     this.floorplanModalEl.classList.toggle('hidden', !showFloorplan);
     this.floorplanScrollTop?.setEnabled(showFloorplan);
-    this.driveView.element.classList.toggle('hidden', !(isUser && this.userSubTab === 'drive'));
+    this.driveView?.element.classList.toggle('hidden', !(isUser && this.userSubTab === 'drive'));
     this.accountViewEl.classList.toggle('hidden', !(isUser && this.userSubTab === 'account'));
   }
 
@@ -1204,13 +1385,13 @@ export class HabitaUI {
       const ox = dist > 0 ? Math.cos(angle) * clamped : 0;
       const oy = dist > 0 ? Math.sin(angle) * clamped : 0;
       this.walkJoystickKnobEl.style.transform = `translate(${ox.toFixed(1)}px, ${oy.toFixed(1)}px)`;
-      this.scene.setWalkInput(ox / maxRadius, -oy / maxRadius);
+      this.scene?.setWalkInput(ox / maxRadius, -oy / maxRadius);
     };
 
     const reset = () => {
       this.walkJoystickPointerId = null;
       this.walkJoystickKnobEl.style.transform = 'translate(0px, 0px)';
-      this.scene.setWalkInput(0, 0);
+      this.scene?.setWalkInput(0, 0);
     };
 
     this.walkJoystickEl.addEventListener('pointerdown', (e) => {
@@ -1245,9 +1426,9 @@ export class HabitaUI {
 
   private renderWalkHud() {
     if (!this.walkHudEl) return;
-    const roomId = this.scene.getActiveWalkRoomId();
+    const roomId = this.scene?.getActiveWalkRoomId() ?? null;
     const room = roomId ? this.currentFloorPlan.rooms.find((r) => r.id === roomId) : null;
-    const floorNum = this.scene.getActiveFloor() + 1;
+    const floorNum = (this.scene?.getActiveFloor() ?? this.maquetteFloorIndex) + 1;
     const label = room ? `${room.name} · Piso ${floorNum}` : `Exterior / Lote · Piso ${floorNum}`;
 
     this.walkHudEl.innerHTML = `
@@ -1263,7 +1444,8 @@ export class HabitaUI {
       </button>
     `;
     this.walkHudEl.querySelector('[data-exit-walk-btn]')?.addEventListener('click', () => {
-      this.scene.setCameraView('exterior');
+      this.currentCameraView = 'exterior';
+      this.scene?.setCameraView('exterior');
       this.currentRoofCutaway = false;
       this.renderMaquetteDock();
       this.updateViewVisibility();
@@ -1271,7 +1453,7 @@ export class HabitaUI {
   }
 
   private refreshCompleteProfileView() {
-    this.completeProfileView.update({
+    this.completeProfileView?.update({
       displayName: this.serverDisplayName || this.emailUser?.displayName || this.googleUser?.displayName || '',
       phone: isValidPhoneNumber(this.serverPhone) ? this.serverPhone : '',
       email: this.getSignedInEmail() ?? '',
@@ -1280,7 +1462,7 @@ export class HabitaUI {
 
   private refreshPaymentsView() {
     const gate = this.getAccessGate();
-    this.paymentsView.update({
+    this.paymentsView?.update({
       settings: this.paymentSettings,
       signedInName: this.getSignedInDisplayName() || 'Usuário',
       signedInPhone: this.serverPhone || this.emailUser?.phone || '',
@@ -1293,7 +1475,7 @@ export class HabitaUI {
   }
 
   private refreshAdminView() {
-    this.adminView.update({
+    this.adminView?.update({
       users: this.managedUsers,
       totalProjects: this.totalProjectsCount,
       pwaInstalledCount: this.adminPwaInstalledCount,
@@ -1429,7 +1611,7 @@ export class HabitaUI {
     this.workspaceToken = null;
     this.resetServerProfileState();
     this.mobileMenuOpen = false;
-    this.driveView.setAuthState(null, null);
+    this.driveView?.setAuthState(null, null);
     this.routeByGate();
     this.showToast('Sessão encerrada com segurança.');
   }
@@ -1569,9 +1751,9 @@ export class HabitaUI {
 
   private renderMaquetteDock() {
     const cost = estimateConstructionCost(this.currentFloorPlan);
-    const camView = this.scene.getCameraView();
-    const floorCount = this.scene.getFloorCount();
-    const activeFloor = this.scene.getActiveFloor();
+    const camView = this.scene?.getCameraView() ?? this.currentCameraView;
+    const floorCount = this.scene?.getFloorCount() ?? Math.max(1, this.currentFloorPlan.stories || 1);
+    const activeFloor = this.scene?.getActiveFloor() ?? this.maquetteFloorIndex;
     const showFloorSelector = floorCount > 1;
     const activeFloorRooms = getFloorRooms(this.currentFloorPlan, activeFloor);
 
@@ -1702,7 +1884,7 @@ export class HabitaUI {
                       .slice(0, 12)
                       .map(
                         (r) =>
-                          `<button type="button" data-focus-room="${escapeHtml(r.id)}" class="min-h-[30px] shrink-0 rounded-md px-2.5 py-0.5 text-[11px] font-semibold normal-case ${this.scene.getActiveWalkRoomId() === r.id ? 'bg-[#165B68] text-white' : 'border border-[#BFD9DF] bg-white text-[#1D232A] hover:bg-[#DCEEEF]'}">${escapeHtml(r.name)}</button>`,
+                          `<button type="button" data-focus-room="${escapeHtml(r.id)}" class="min-h-[30px] shrink-0 rounded-md px-2.5 py-0.5 text-[11px] font-semibold normal-case ${this.scene?.getActiveWalkRoomId() === r.id ? 'bg-[#165B68] text-white' : 'border border-[#BFD9DF] bg-white text-[#1D232A] hover:bg-[#DCEEEF]'}">${escapeHtml(r.name)}</button>`,
                       )
                       .join('')}
                   </div>
@@ -1763,14 +1945,15 @@ export class HabitaUI {
         roofColor: palette.roofColor,
         accentColor: palette.accentColor,
       };
-      this.scene.updateFloorPlan(this.currentFloorPlan);
+      this.scene?.updateFloorPlan(this.currentFloorPlan);
       this.renderMaquetteDock();
     });
 
     this.bottomDockEl.querySelectorAll<HTMLButtonElement>('[data-cam-view]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const mode = btn.dataset.camView as 'exterior' | 'interior' | 'top' | 'walk';
-        this.scene.setCameraView(mode);
+        this.currentCameraView = mode;
+        this.scene?.setCameraView(mode);
         this.currentRoofCutaway = mode !== 'exterior';
         this.currentAutoRotate = false;
         this.renderMaquetteDock();
@@ -1782,7 +1965,9 @@ export class HabitaUI {
       btn.addEventListener('click', () => {
         const idx = Number.parseInt(btn.dataset.selectFloor ?? '0', 10);
         if (!Number.isNaN(idx)) {
-          this.scene.setActiveFloor(idx);
+          this.maquetteFloorIndex = Math.max(0, Math.min(Math.max(1, this.currentFloorPlan.stories || 1) - 1, idx));
+          if (this.currentCameraView === 'exterior') this.currentCameraView = 'interior';
+          this.scene?.setActiveFloor(idx);
           this.currentRoofCutaway = true;
           this.renderMaquetteDock();
           this.updateViewVisibility();
@@ -1794,7 +1979,8 @@ export class HabitaUI {
       btn.addEventListener('click', () => {
         const roomId = btn.dataset.focusRoom;
         if (roomId) {
-          this.scene.focusRoom(roomId);
+          this.currentCameraView = 'walk';
+          this.scene?.focusRoom(roomId);
           this.renderMaquetteDock();
           this.updateViewVisibility();
         }
@@ -1804,25 +1990,25 @@ export class HabitaUI {
     this.bottomDockEl.querySelectorAll<HTMLButtonElement>('[data-walk-dir]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const dir = btn.dataset.walkDir;
-        if (dir === 'left') this.scene.walkStep(-1, 0);
-        else if (dir === 'right') this.scene.walkStep(1, 0);
-        else if (dir === 'forward') this.scene.walkStep(0, 1);
-        else if (dir === 'back') this.scene.walkStep(0, -1);
+        if (dir === 'left') this.scene?.walkStep(-1, 0);
+        else if (dir === 'right') this.scene?.walkStep(1, 0);
+        else if (dir === 'forward') this.scene?.walkStep(0, 1);
+        else if (dir === 'back') this.scene?.walkStep(0, -1);
       });
     });
 
     this.bottomDockEl.querySelector('[data-zoom-in]')?.addEventListener('click', () => {
-      this.scene.zoomBy(0.36);
+      this.scene?.zoomBy(0.36);
     });
 
     this.bottomDockEl.querySelector('[data-zoom-out]')?.addEventListener('click', () => {
-      this.scene.zoomBy(-0.3);
+      this.scene?.zoomBy(-0.3);
     });
 
     this.bottomDockEl.querySelectorAll<HTMLButtonElement>('[data-light]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.currentLighting = btn.dataset.light as LightingPreset;
-        this.scene.setLightingPreset(this.currentLighting);
+        this.scene?.setLightingPreset(this.currentLighting);
         this.renderMaquetteDock();
       });
     });
@@ -1832,18 +2018,26 @@ export class HabitaUI {
         const nextBg = btn.dataset.bgPreset as BackgroundPreset;
         if (nextBg !== 'padrao' && nextBg !== 'branco' && nextBg !== 'preto') return;
         this.currentBackground = nextBg;
-        this.scene.setBackgroundPreset(nextBg);
+        if (this.scene) {
+          this.scene.setBackgroundPreset(nextBg);
+        } else {
+          try {
+            window.localStorage.setItem('habita_bg_preset', nextBg);
+          } catch {
+            // Ignore storage unavailability
+          }
+        }
         this.renderMaquetteDock();
       });
     });
 
     this.bottomDockEl.querySelector('[data-rotate]')?.addEventListener('click', () => {
-      this.currentAutoRotate = this.scene.toggleAutoRotate();
+      this.currentAutoRotate = this.scene ? this.scene.toggleAutoRotate() : !this.currentAutoRotate;
       this.renderMaquetteDock();
     });
 
     this.bottomDockEl.querySelector('[data-reset-view]')?.addEventListener('click', () => {
-      this.scene.resetFraming();
+      this.scene?.resetFraming();
       this.currentAutoRotate = false;
       this.renderMaquetteDock();
     });
@@ -1857,7 +2051,7 @@ export class HabitaUI {
     });
 
     this.bottomDockEl.querySelector('[data-capture-render]')?.addEventListener('click', () => {
-      const url = this.scene.captureSnapshotDataUrl();
+      const url = this.scene?.captureSnapshotDataUrl() ?? null;
       if (!url) {
         this.showToast('Não foi possível capturar o quadro 3D.');
         return;
@@ -1922,10 +2116,11 @@ export class HabitaUI {
     }
     this.selectedModules = new Set<ProjectModule>(spec.modules ?? []);
     this.activeFloorIndex = 0;
+    this.maquetteFloorIndex = 0;
     this.selectedElement = null;
     this.selectedTargetRoomId = '';
     this.currentSvgMarkup = this.buildActive2DSvg(null, true);
-    this.scene.updateFloorPlan(spec);
+    this.scene?.updateFloorPlan(spec);
     this.updateViewVisibility();
     this.renderMaquetteDock();
     this.renderFloorplanEditor();
@@ -2335,7 +2530,7 @@ export class HabitaUI {
         mutator(this.currentFloorPlan);
         this.currentSvgMarkup = this.buildActive2DSvg(this.selectedElement?.id ?? null, true);
         if (this.selectedElement?.kind !== 'electrical') {
-          this.scene.updateFloorPlan(this.currentFloorPlan);
+          this.scene?.updateFloorPlan(this.currentFloorPlan);
         }
         this.renderFloorplanEditor();
         this.renderElementSheet();
@@ -2531,6 +2726,7 @@ export class HabitaUI {
       dlBtn.disabled = true;
       dlBtn.textContent = 'Gerando PDF A3...';
       try {
+        const { exportTechnicalA3Pdf } = await import('../logic/pdfExporter.ts');
         const result = await exportTechnicalA3Pdf(spec, {
           floorIndex: this.activeFloorIndex,
           includeArchitectural: includeArch,
@@ -2562,6 +2758,7 @@ export class HabitaUI {
     if (this.studioViewMode === 'vitrine') this.renderFloorplanEditor();
     try {
       const spec = instantiateProjectTemplate(tpl);
+      const { exportTechnicalA3Pdf } = await import('../logic/pdfExporter.ts');
       const result = await exportTechnicalA3Pdf(spec, {
         floorIndex: 0,
         clientName: this.getSignedInDisplayName() || 'Cliente Habita Studio',
@@ -3287,7 +3484,7 @@ export class HabitaUI {
           if (!tpl) return;
           const previewSpec = instantiateProjectTemplate(tpl);
           const initialFloor = Math.max(0, Math.min(previewSpec.stories - 1, this.previewTemplateFloorIndex));
-          openPlanPreviewLightbox({
+          this.openPlanLightboxAsync({
             title: tpl.title,
             subtitle: `Terreno ${tpl.plotWidth}×${tpl.plotDepth}m · ${getFloorName(initialFloor)} (${getStoryLabel(tpl.stories)})`,
             svgMarkup: buildEditableLayeredSvg(previewSpec, initialFloor, {
@@ -4139,7 +4336,7 @@ export class HabitaUI {
           roofColor: palette.roofColor,
           accentColor: palette.accentColor,
         };
-        this.scene.updateFloorPlan(this.currentFloorPlan);
+        this.scene?.updateFloorPlan(this.currentFloorPlan);
         this.renderMaquetteDock();
         this.renderFloorplanEditor();
       });
@@ -4461,7 +4658,7 @@ export class HabitaUI {
       if (!added) return;
       this.selectedElement = { kind: 'door', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
-      this.scene.updateFloorPlan(this.currentFloorPlan);
+      this.scene?.updateFloorPlan(this.currentFloorPlan);
       this.renderFloorplanEditor();
       this.renderElementSheet();
       this.showToast(`Nova porta adicionada em "${getChosenTargetRoomLabel()}"! Use o painel abaixo para ajustar.`);
@@ -4473,7 +4670,7 @@ export class HabitaUI {
       if (!added) return;
       this.selectedElement = { kind: 'window', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
-      this.scene.updateFloorPlan(this.currentFloorPlan);
+      this.scene?.updateFloorPlan(this.currentFloorPlan);
       this.renderFloorplanEditor();
       this.renderElementSheet();
       this.showToast(`Nova janela adicionada em "${getChosenTargetRoomLabel()}"! Use o painel abaixo para ajustar.`);
@@ -4486,7 +4683,7 @@ export class HabitaUI {
       if (!added) return;
       this.selectedElement = { kind: 'furniture', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
-      this.scene.updateFloorPlan(this.currentFloorPlan);
+      this.scene?.updateFloorPlan(this.currentFloorPlan);
       this.renderFloorplanEditor();
       this.renderElementSheet();
       this.showToast(`Novo móvel adicionado em "${getChosenTargetRoomLabel()}"! Use o painel abaixo para ajustar.`);
@@ -4521,7 +4718,7 @@ export class HabitaUI {
           : this.planViewMode === 'electrical_circuitos'
             ? ' · Elétrico: Circuitos'
             : '';
-      openPlanPreviewLightbox({
+      this.openPlanLightboxAsync({
         title: activeSpec.title,
         subtitle: `${activeSpec.plotWidth.toFixed(1)}×${activeSpec.plotDepth.toFixed(1)}m · ${getFloorName(floorIdx)} (${getStoryLabel(activeSpec.stories)})${layerLabel}`,
         svgMarkup: this.buildActive2DSvg(null, false),

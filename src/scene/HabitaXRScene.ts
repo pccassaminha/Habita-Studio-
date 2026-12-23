@@ -78,6 +78,7 @@ export class HabitaXRScene extends xb.Script {
   private elapsed = 0;
   private isSoftwareGl = false;
   private sceneVisible = false;
+  private initialized = false;
 
   private isPointerDragging = false;
   private activePointerId: number | null = null;
@@ -154,6 +155,7 @@ export class HabitaXRScene extends xb.Script {
     };
     this.add(this.stageGroup);
 
+    this.initialized = true;
     this.rebuildMaquette(this.currentFloorPlan);
     this.applyLighting();
     this.buildSpatialCard();
@@ -586,6 +588,7 @@ export class HabitaXRScene extends xb.Script {
   }
 
   private rebuildMaquette(spec: FloorPlanSpec) {
+    if (!this.initialized || !this.textures) return;
     if (this.maquetteHandles) {
       this.stageGroup.remove(this.maquetteHandles.root);
       disposeObject3D(this.maquetteHandles.root);
@@ -596,6 +599,7 @@ export class HabitaXRScene extends xb.Script {
   }
 
   private applyLighting() {
+    if (!this.initialized || !this.hemiLight || !this.keyLight || !this.rimLight || !xb.core?.scene) return;
     const scene = xb.core.scene;
     let defaultBgHex = 0xe3ded4;
     let defaultFogDensity = 0.042;
@@ -798,13 +802,15 @@ export class HabitaXRScene extends xb.Script {
   }
 
   dispose() {
-    window.removeEventListener('pointerdown', this.boundPointerDown);
-    window.removeEventListener('pointermove', this.boundPointerMove);
-    window.removeEventListener('pointerup', this.boundPointerUp);
-    window.removeEventListener('pointercancel', this.boundPointerUp);
-    window.removeEventListener('wheel', this.boundWheel);
-    window.removeEventListener('keydown', this.boundKeyDown);
-    window.removeEventListener('keyup', this.boundKeyUp);
+    if (this.boundPointerDown) window.removeEventListener('pointerdown', this.boundPointerDown);
+    if (this.boundPointerMove) window.removeEventListener('pointermove', this.boundPointerMove);
+    if (this.boundPointerUp) {
+      window.removeEventListener('pointerup', this.boundPointerUp);
+      window.removeEventListener('pointercancel', this.boundPointerUp);
+    }
+    if (this.boundWheel) window.removeEventListener('wheel', this.boundWheel);
+    if (this.boundKeyDown) window.removeEventListener('keydown', this.boundKeyDown);
+    if (this.boundKeyUp) window.removeEventListener('keyup', this.boundKeyUp);
 
     if (this.maquetteHandles) disposeObject3D(this.maquetteHandles.root);
     this.textures?.dispose();

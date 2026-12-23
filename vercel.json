@@ -5,7 +5,10 @@
   "framework": "vite",
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index.ts" },
-    { "source": "/((?!api/|assets/).*)", "destination": "/index.html" }
+    {
+      "source": "/((?!api/|assets/|sw\\.js|manifest\\.webmanifest|icon\\.svg|pwa-.*\\.png|apple-touch-icon\\.png).*)",
+      "destination": "/index.html"
+    }
   ],
   "headers": [
     {

@@ -1,5 +1,5 @@
 /* Habita Studio Service Worker — lightweight, API-safe, controlled updates */
-const APP_VERSION = 'habita-v1.0.0';
+const APP_VERSION = 'habita-v1.0.1';
 const SHELL_CACHE = `habita-shell-${APP_VERSION}`;
 const SHELL_ASSETS = [
   '/',
@@ -92,11 +92,13 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put('/', copy).catch(() => undefined));
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(SHELL_CACHE).then((cache) => cache.put('/', copy).catch(() => undefined));
+          }
           return res;
         })
-        .catch(() => caches.match('/') || caches.match(req)),
+        .catch(() => caches.match('/').then((cached) => cached || caches.match(req))),
     );
     return;
   }

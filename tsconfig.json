@@ -6,6 +6,7 @@
     "lib": ["ES2023", "DOM", "DOM.Iterable", "ESNext.Temporal"],
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
     "resolveJsonModule": true,
     "noEmit": true,
     "strict": true,
@@ -17,10 +18,9 @@
     "importHelpers": true,
     "experimentalDecorators": true,
     "useDefineForClassFields": false,
-    "types": ["dom-speech-recognition", "node"],
     "paths": {
       "rapier3d": ["./node_modules/@dimforge/rapier3d-simd-compat/rapier"]
     }
   },
-  "include": ["src/**/*.ts", "server.ts"]
+  "include": ["src/**/*.ts", "server.ts", "api/**/*.ts"]
 }

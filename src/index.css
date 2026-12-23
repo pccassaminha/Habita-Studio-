@@ -40,6 +40,10 @@ canvas {
 }
 
 /* Reposition XR Blocks Enter XR wrapper to bottom-right so it never blocks top nav or center 3D */
+body:not([data-habita-portal="user"][data-habita-tab="maquette"]) #XRButtonWrapper {
+  display: none !important;
+}
+
 #XRButtonWrapper {
   position: fixed !important;
   top: auto !important;
@@ -195,5 +199,43 @@ canvas {
     background: rgba(29, 35, 42, 0.22);
     border-radius: 999px;
   }
+}
+
+.habita-boot-splash {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background-color: #f6f4ef;
+  color: #1d232a;
+  pointer-events: auto;
+}
+
+.habita-boot-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background-color: #165b68;
+  color: #ffffff;
+  font-family: 'Space Grotesk', 'Inter', sans-serif;
+  font-weight: 700;
+  font-size: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.habita-boot-title {
+  font-family: 'Space Grotesk', 'Inter', sans-serif;
+  font-weight: 700;
+  font-size: 16px;
+}
+
+.habita-boot-sub {
+  font-size: 12px;
+  color: #55606b;
 }
 
