@@ -14,6 +14,9 @@ export const users = pgTable('users', {
   selectedPaymentMethod: text('selected_payment_method').notNull().default(''),
   paymentConfirmedAt: timestamp('payment_confirmed_at'),
   paymentReference: text('payment_reference').notNull().default(''),
+  interiorAccessStatus: text('interior_access_status').notNull().default('bloqueado'),
+  interiorPaymentMethod: text('interior_payment_method').notNull().default(''),
+  interiorPaymentConfirmedAt: timestamp('interior_payment_confirmed_at'),
   driveFolderId: text('drive_folder_id').notNull().default(''),
   pwaInstalled: boolean('pwa_installed').notNull().default(false),
   pwaPlatform: text('pwa_platform').notNull().default('desconhecido'),
@@ -53,6 +56,11 @@ export const waitlistSignups = pgTable('waitlist_signups', {
 export const paymentSettings = pgTable('payment_settings', {
   id: serial('id').primaryKey(),
   planPriceKz: integer('plan_price_kz').notNull().default(4900),
+  interiorPriceKz: integer('interior_price_kz').notNull().default(1600),
+  interiorMaxUploadKb: integer('interior_max_upload_kb').notNull().default(1024),
+  interiorStorageQuotaMb: integer('interior_storage_quota_mb').notNull().default(3),
+  interiorRetentionDays: integer('interior_retention_days').notNull().default(30),
+  interiorMonthlyGenLimit: integer('interior_monthly_gen_limit').notNull().default(20),
   iban: text('iban').notNull().default('AO06 0040 0000 4829 1034 1015 8'),
   ibanHolder: text('iban_holder').notNull().default('Habita Studio Angola, Lda'),
   bankName: text('bank_name').notNull().default('Banco BAI'),
@@ -87,10 +95,39 @@ export const appInstallEvents = pgTable('app_install_events', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const interiorRenders = pgTable('interior_renders', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  roomName: text('room_name').notNull().default('Ambiente'),
+  dimensionsLabel: text('dimensions_label').notNull().default(''),
+  styleLabel: text('style_label').notNull().default('Moderno Quente'),
+  paletteLabel: text('palette_label').notNull().default('Areia & Terracota'),
+  aspectRatio: text('aspect_ratio').notNull().default('16:9'),
+  editNote: text('edit_note').notNull().default(''),
+  mimeType: text('mime_type').notNull().default('image/webp'),
+  imageDataUrl: text('image_data_url').notNull(),
+  sizeBytes: integer('size_bytes').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  expiresAt: timestamp('expires_at').notNull(),
+});
+
+export const interiorGenerationLogs = pgTable('interior_generation_logs', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  roomName: text('room_name').notNull().default('Ambiente'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   projects: many(projects),
   billingEntries: many(billingEntries),
   appInstallEvents: many(appInstallEvents),
+  interiorRenders: many(interiorRenders),
+  interiorGenerationLogs: many(interiorGenerationLogs),
 }));
 
 export const projectsRelations = relations(projects, ({ one }) => ({
@@ -110,6 +147,20 @@ export const billingEntriesRelations = relations(billingEntries, ({ one }) => ({
 export const appInstallEventsRelations = relations(appInstallEvents, ({ one }) => ({
   user: one(users, {
     fields: [appInstallEvents.userId],
+    references: [users.id],
+  }),
+}));
+
+export const interiorRendersRelations = relations(interiorRenders, ({ one }) => ({
+  user: one(users, {
+    fields: [interiorRenders.userId],
+    references: [users.id],
+  }),
+}));
+
+export const interiorGenerationLogsRelations = relations(interiorGenerationLogs, ({ one }) => ({
+  user: one(users, {
+    fields: [interiorGenerationLogs.userId],
     references: [users.id],
   }),
 }));

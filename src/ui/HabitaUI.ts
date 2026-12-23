@@ -58,6 +58,11 @@ import {
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
 import {
+  canAccessInteriorStudio,
+  isValidInteriorAccessStatus,
+  type InteriorAccessStatus,
+} from '../logic/interiorDesign.ts';
+import {
   deriveAccessGate,
   isValidPhoneNumber,
   type AccessGate,
@@ -91,6 +96,7 @@ import {
   type SelectedElementRef,
 } from './elementSheet.ts';
 import type { createDriveGmailView } from './driveGmailView.ts';
+import type { createInteriorDesignView } from './interiorDesignView.ts';
 import { createHomeView } from './homeView.ts';
 import type { createCompleteProfileView } from './completeProfileView.ts';
 import type { ConfirmPaymentResult, createPaymentsView } from './paymentsView.ts';
@@ -106,7 +112,7 @@ import { pwaManager, type PwaSyncPayload } from '../lib/pwa.ts';
 import { installGlobalDoubleClickGuard, runLockedAction } from '../lib/clickGuard.ts';
 
 type PortalArea = 'home' | 'complete_profile' | 'payments' | 'user' | 'admin';
-type UserSubTab = 'maquette' | 'floorplan' | 'drive' | 'account';
+type UserSubTab = 'maquette' | 'floorplan' | 'interiores' | 'drive' | 'account';
 
 interface SavedProjectRow {
   id: number;
@@ -212,6 +218,9 @@ export class HabitaUI {
   private serverApprovalStatus: 'pendente' | 'aprovado' = 'pendente';
   private serverSelectedPaymentMethod: PaymentMethod | null = null;
   private serverPaymentConfirmedAt: string | null = null;
+  private serverInteriorAccessStatus: InteriorAccessStatus = 'bloqueado';
+  private serverInteriorPaymentMethod: PaymentMethod | null = null;
+  private serverInteriorPaymentConfirmedAt: string | null = null;
 
   private managedUsers: AdminUserRow[] = [];
   private billingSummary: AdminBillingSummary | null = null;
@@ -253,6 +262,8 @@ export class HabitaUI {
   private adminPromise: Promise<ReturnType<typeof createAdminView> | null> | null = null;
   private driveView: ReturnType<typeof createDriveGmailView> | null = null;
   private drivePromise: Promise<ReturnType<typeof createDriveGmailView>> | null = null;
+  private interiorView: ReturnType<typeof createInteriorDesignView> | null = null;
+  private interiorPromise: Promise<ReturnType<typeof createInteriorDesignView>> | null = null;
 
   private headerEl!: HTMLElement;
   private mobileDrawerEl!: HTMLElement;
@@ -337,6 +348,9 @@ export class HabitaUI {
     this.serverApprovalStatus = 'pendente';
     this.serverSelectedPaymentMethod = null;
     this.serverPaymentConfirmedAt = null;
+    this.serverInteriorAccessStatus = 'bloqueado';
+    this.serverInteriorPaymentMethod = null;
+    this.serverInteriorPaymentConfirmedAt = null;
     this.managedUsers = [];
     this.billingSummary = null;
     this.pwaMetrics = null;
@@ -572,10 +586,13 @@ export class HabitaUI {
     try {
       const res = await fetch(resolveApiUrl('/api/public-plan'));
       if (!res.ok) return;
-      const data = (await res.json()) as { planPriceKz?: number };
+      const data = (await res.json()) as { planPriceKz?: number; interiorPriceKz?: number };
       if (typeof data.planPriceKz === 'number' && Number.isFinite(data.planPriceKz)) {
         this.paymentSettings.planPriceKz = data.planPriceKz;
         this.homeView.setPlanPriceKz(data.planPriceKz);
+      }
+      if (typeof data.interiorPriceKz === 'number' && Number.isFinite(data.interiorPriceKz)) {
+        this.paymentSettings.interiorPriceKz = data.interiorPriceKz;
       }
     } catch {
       // Keep default plan price display
@@ -598,6 +615,7 @@ export class HabitaUI {
           this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
           if (this.activePortal === 'payments') this.refreshPaymentsView();
           if (this.activePortal === 'admin') this.refreshAdminView();
+          this.refreshInteriorView();
         }
       } catch {
         // Keep current settings
@@ -630,7 +648,10 @@ export class HabitaUI {
       if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
       else if (this.userSubTab === 'account') this.renderAccountView();
       else if (this.userSubTab === 'maquette') void this.ensureXRScene();
-      else if (this.userSubTab === 'drive') void this.ensureDriveView();
+      else if (this.userSubTab === 'interiores') {
+        void this.ensureInteriorView().then(() => this.refreshInteriorView());
+        void this.loadPaymentSettings();
+      } else if (this.userSubTab === 'drive') void this.ensureDriveView();
     } else {
       this.activePortal = 'user';
       this.userSubTab = preferredStudioTab;
@@ -639,7 +660,10 @@ export class HabitaUI {
       if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
       else if (this.userSubTab === 'account') this.renderAccountView();
       else if (this.userSubTab === 'maquette') void this.ensureXRScene();
-      else if (this.userSubTab === 'drive') void this.ensureDriveView();
+      else if (this.userSubTab === 'interiores') {
+        void this.ensureInteriorView().then(() => this.refreshInteriorView());
+        void this.loadPaymentSettings();
+      } else if (this.userSubTab === 'drive') void this.ensureDriveView();
     }
 
     this.updateViewVisibility();
@@ -724,6 +748,40 @@ export class HabitaUI {
     return this.drivePromise;
   }
 
+  private async ensureInteriorView(): Promise<ReturnType<typeof createInteriorDesignView>> {
+    if (this.interiorView) return this.interiorView;
+    if (!this.interiorPromise) {
+      this.interiorPromise = withProcessing('A carregar Design de Interiores...', () =>
+        import('./interiorDesignView.ts'),
+      ).then(({ createInteriorDesignView }) => {
+        const view = createInteriorDesignView({
+          onConfirmInteriorPayment: (method) => this.submitInteriorPaymentConfirmation(method),
+          onRefreshStatus: async () => {
+            await withProcessing('A verificar status do módulo...', async () => {
+              await this.syncProfileFromServer();
+              await this.loadPaymentSettings(true);
+              this.refreshInteriorView();
+              this.renderUserSubNav();
+              this.showToast(
+                canAccessInteriorStudio(this.serverRole, this.serverInteriorAccessStatus)
+                  ? 'Acesso ao Design de Interiores liberado!'
+                  : 'Status atualizado.',
+              );
+            });
+          },
+          onNotify: (msg) => this.showToast(msg),
+        });
+        view.element.classList.add('hidden');
+        this.root.append(view.element);
+        this.interiorView = view;
+        this.refreshInteriorView();
+        this.updateViewVisibility();
+        return view;
+      });
+    }
+    return this.interiorPromise;
+  }
+
   private async ensureAdminView(): Promise<ReturnType<typeof createAdminView> | null> {
     if (this.getAccessGate() !== 'admin') return null;
     if (this.adminView) return this.adminView;
@@ -770,6 +828,48 @@ export class HabitaUI {
                 );
                 } catch {
                   this.showToast('Erro de ligação ao atualizar o status do usuário.');
+                }
+              });
+            });
+          },
+          onToggleInteriorApproval: async (user, nextStatus, billing) => {
+            if (this.getAccessGate() !== 'admin') return;
+            await runLockedAction(`admin:interior-approval:${user.id}`, async () => {
+              const label =
+                nextStatus === 'aprovado'
+                  ? 'A liberar Design de Interiores...'
+                  : nextStatus === 'arquivado'
+                    ? 'A recusar pedido de Interiores...'
+                    : 'A atualizar acesso de Interiores...';
+              await withProcessing(label, async () => {
+                try {
+                  const res = await authFetch(`/api/admin/users/${user.id}/interior-approval`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({
+                      interiorAccessStatus: nextStatus,
+                      amountKz: billing?.amountKz,
+                      paymentMethod: billing?.paymentMethod,
+                    }),
+                  });
+                  if (!res.ok) {
+                    const data = (await res.json().catch(() => ({}))) as { error?: string };
+                    this.showToast(
+                      data.error ?? 'Não foi possível atualizar o acesso de Interiores.',
+                    );
+                    return;
+                  }
+                  this.adminBillingLoaded = false;
+                  await this.loadAdminBootstrap(true);
+                  await this.ensureAdminTabData(view.getActiveTab());
+                  this.showToast(
+                    nextStatus === 'aprovado'
+                      ? `Design de Interiores liberado para ${user.displayName || user.email} e lançado no Faturamento!`
+                      : nextStatus === 'arquivado'
+                        ? `Pedido de Interiores de ${user.displayName || user.email} recusado.`
+                        : `Acesso de Interiores de ${user.displayName || user.email} revogado.`,
+                  );
+                } catch {
+                  this.showToast('Erro de ligação ao atualizar o módulo Design de Interiores.');
                 }
               });
             });
@@ -869,6 +969,7 @@ export class HabitaUI {
                   this.paymentSettingsLoaded = true;
                   this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
                   this.refreshPaymentsView();
+                  this.refreshInteriorView();
                   this.refreshAdminView();
                   this.showToast('Configurações de pagamento e WhatsApp salvas!');
                   return true;
@@ -1026,6 +1127,14 @@ export class HabitaUI {
           this.serverApprovalStatus = profile.approvalStatus;
           this.serverSelectedPaymentMethod = (profile.selectedPaymentMethod as PaymentMethod | null) ?? null;
           this.serverPaymentConfirmedAt = profile.paymentConfirmedAt ?? null;
+          this.serverInteriorAccessStatus = isValidInteriorAccessStatus(profile.interiorAccessStatus)
+            ? profile.interiorAccessStatus
+            : profile.role === 'admin'
+              ? 'aprovado'
+              : 'bloqueado';
+          this.serverInteriorPaymentMethod =
+            (profile.interiorPaymentMethod as PaymentMethod | null) ?? null;
+          this.serverInteriorPaymentConfirmedAt = profile.interiorPaymentConfirmedAt ?? null;
           this.driveView?.setAuthState(null, null);
 
           this.routeByGate('floorplan');
@@ -1049,6 +1158,14 @@ export class HabitaUI {
     this.serverApprovalStatus = profile.approvalStatus;
     this.serverSelectedPaymentMethod = (profile.selectedPaymentMethod as PaymentMethod | null) ?? null;
     this.serverPaymentConfirmedAt = profile.paymentConfirmedAt ?? null;
+    this.serverInteriorAccessStatus = isValidInteriorAccessStatus(profile.interiorAccessStatus)
+      ? profile.interiorAccessStatus
+      : profile.role === 'admin'
+        ? 'aprovado'
+        : 'bloqueado';
+    this.serverInteriorPaymentMethod =
+      (profile.interiorPaymentMethod as PaymentMethod | null) ?? null;
+    this.serverInteriorPaymentConfirmedAt = profile.interiorPaymentConfirmedAt ?? null;
     this.driveView?.setAuthState(null, null);
   }
 
@@ -1111,6 +1228,9 @@ export class HabitaUI {
           approvalStatus: 'pendente' | 'aprovado';
           selectedPaymentMethod?: PaymentMethod | null;
           paymentConfirmedAt?: string | null;
+          interiorAccessStatus?: InteriorAccessStatus;
+          interiorPaymentMethod?: PaymentMethod | null;
+          interiorPaymentConfirmedAt?: string | null;
           pwaInstalled?: boolean;
           pwaNotificationsEnabled?: boolean;
         };
@@ -1122,10 +1242,20 @@ export class HabitaUI {
         this.serverApprovalStatus = data.user.approvalStatus;
         this.serverSelectedPaymentMethod = data.user.selectedPaymentMethod ?? null;
         this.serverPaymentConfirmedAt = data.user.paymentConfirmedAt ?? null;
+        this.serverInteriorAccessStatus = isValidInteriorAccessStatus(
+          data.user.interiorAccessStatus,
+        )
+          ? data.user.interiorAccessStatus
+          : data.user.role === 'admin'
+            ? 'aprovado'
+            : 'bloqueado';
+        this.serverInteriorPaymentMethod = data.user.interiorPaymentMethod ?? null;
+        this.serverInteriorPaymentConfirmedAt = data.user.interiorPaymentConfirmedAt ?? null;
         pwaManager.hydrateFromServer({
           pwaInstalled: data.user.pwaInstalled,
           pwaNotificationsEnabled: data.user.pwaNotificationsEnabled,
         });
+        this.refreshInteriorView();
 
         // Report standalone app launches once per session for accurate Admin metrics
         const snap = pwaManager.getSnapshot();
@@ -1241,8 +1371,13 @@ export class HabitaUI {
       await this.loadAdminPwaMetrics(force);
     } else if (tab === 'settings') {
       await this.loadPaymentSettings(force);
-    } else if (!this.adminBootstrapLoaded || force) {
-      await this.loadAdminBootstrap(force);
+    } else {
+      if (!this.adminBootstrapLoaded || force) {
+        await this.loadAdminBootstrap(force);
+      }
+      if ((tab === 'interiores' || tab === 'active') && (!this.paymentSettingsLoaded || force)) {
+        await this.loadPaymentSettings(force);
+      }
     }
   }
 
@@ -1377,6 +1512,56 @@ export class HabitaUI {
     });
   }
 
+  private async submitInteriorPaymentConfirmation(
+    method: PaymentMethod,
+  ): Promise<ConfirmPaymentResult> {
+    return withProcessing('A registar pagamento de Interiores...', async () => {
+      try {
+        const res = await authFetch('/api/me/confirm-interior-payment', {
+          method: 'POST',
+          body: JSON.stringify({ method }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          whatsappUrl?: string;
+          whatsappMessage?: string;
+          user?: {
+            interiorAccessStatus?: InteriorAccessStatus;
+            interiorPaymentMethod?: PaymentMethod | null;
+            interiorPaymentConfirmedAt?: string | null;
+          };
+        };
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: data.error ?? 'Não foi possível confirmar o pagamento do módulo.',
+          };
+        }
+
+        this.serverInteriorAccessStatus = isValidInteriorAccessStatus(
+          data.user?.interiorAccessStatus,
+        )
+          ? data.user!.interiorAccessStatus!
+          : 'pendente';
+        this.serverInteriorPaymentMethod = data.user?.interiorPaymentMethod ?? method;
+        this.serverInteriorPaymentConfirmedAt =
+          data.user?.interiorPaymentConfirmedAt ?? new Date().toISOString();
+        this.refreshInteriorView();
+        this.renderUserSubNav();
+        this.showToast(
+          'Pedido registado! Envie o comprovativo no WhatsApp para liberar o Design de Interiores.',
+        );
+        return {
+          ok: true,
+          whatsappUrl: data.whatsappUrl,
+          whatsappMessage: data.whatsappMessage,
+        };
+      } catch {
+        return { ok: false, error: 'Erro de ligação ao confirmar o pagamento.' };
+      }
+    });
+  }
+
   public setPortal(portal: PortalArea, subTab?: UserSubTab) {
     const gate = this.getAccessGate();
 
@@ -1409,6 +1594,9 @@ export class HabitaUI {
       } else if (this.userSubTab === 'maquette') {
         void this.ensureXRScene();
         this.renderMaquetteDock();
+      } else if (this.userSubTab === 'interiores') {
+        void this.ensureInteriorView().then(() => this.refreshInteriorView());
+        void this.loadPaymentSettings();
       } else if (this.userSubTab === 'drive') {
         void this.ensureDriveView();
       }
@@ -1477,6 +1665,10 @@ export class HabitaUI {
     this.bottomDockEl.classList.toggle('hidden', !showMaquette);
     this.floorplanModalEl.classList.toggle('hidden', !showFloorplan);
     this.floorplanScrollTop?.setEnabled(showFloorplan);
+    this.interiorView?.element.classList.toggle(
+      'hidden',
+      !(isUser && this.userSubTab === 'interiores'),
+    );
     this.driveView?.element.classList.toggle('hidden', !(isUser && this.userSubTab === 'drive'));
     this.accountViewEl.classList.toggle('hidden', !(isUser && this.userSubTab === 'account'));
   }
@@ -1581,6 +1773,20 @@ export class HabitaUI {
       selectedPaymentMethod: this.serverSelectedPaymentMethod,
       paymentConfirmedAt: this.serverPaymentConfirmedAt,
       canAccessStudio: gate === 'approved' || gate === 'admin',
+    });
+  }
+
+  private refreshInteriorView() {
+    this.interiorView?.update({
+      floorPlan: this.currentFloorPlan,
+      settings: this.paymentSettings,
+      signedInName: this.getSignedInDisplayName() || 'Usuário',
+      signedInPhone: this.serverPhone || this.emailUser?.phone || '',
+      signedInEmail: this.getSignedInEmail() ?? '',
+      role: this.serverRole,
+      interiorAccessStatus: this.serverInteriorAccessStatus,
+      interiorPaymentMethod: this.serverInteriorPaymentMethod,
+      interiorPaymentConfirmedAt: this.serverInteriorPaymentConfirmedAt,
     });
   }
 
@@ -1828,9 +2034,14 @@ export class HabitaUI {
     const leftTabs = document.createElement('div');
     leftTabs.className = 'flex items-center gap-1 shrink-0';
 
+    const interiorUnlocked = canAccessInteriorStudio(
+      this.serverRole,
+      this.serverInteriorAccessStatus,
+    );
     const subTabs: { id: UserSubTab; label: string }[] = [
       { id: 'floorplan', label: 'Vitrine & Planta 2D' },
       { id: 'maquette', label: 'Maquete 3D' },
+      { id: 'interiores', label: interiorUnlocked ? 'Design de Interiores' : 'Interiores · Pro' },
       { id: 'drive', label: 'Drive & Gmail' },
       { id: 'account', label: 'Conta' },
     ];
@@ -2235,6 +2446,7 @@ export class HabitaUI {
     this.renderMaquetteDock();
     this.renderFloorplanEditor();
     this.renderElementSheet();
+    this.refreshInteriorView();
   }
 
   private async loadSavedProjects() {

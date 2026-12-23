@@ -22,6 +22,7 @@ import {
 import { createAutoHideScrollTopButton } from './scrollTopButton.ts';
 import { renderBookmarkIconSvg } from './saveIcon.ts';
 import heroArchBackdrop from '../assets/images/hero_arch_backdrop_1797993845722.jpg';
+import interiorDesignShowcase from '../assets/images/interior_design_showcase_1798018798304.jpg';
 
 export type HomeDemoPresetKey =
   | 'casa_terrea'
@@ -32,7 +33,7 @@ export type HomeDemoPresetKey =
 
 export interface HomeViewCallbacks {
   onOpenUserArea: (
-    subTab?: 'maquette' | 'floorplan' | 'drive' | 'account',
+    subTab?: 'maquette' | 'floorplan' | 'interiores' | 'drive' | 'account',
     presetKey?: HomeDemoPresetKey,
     template?: CatalogProjectTemplate,
   ) => void;
@@ -91,7 +92,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
   const canEnterStudio = () => accessGate === 'approved' || accessGate === 'admin';
 
   const handleRestrictedAction = (
-    subTab: 'maquette' | 'floorplan' = 'maquette',
+    subTab: 'maquette' | 'floorplan' | 'interiores' = 'maquette',
     template?: CatalogProjectTemplate,
     useDemoPreset = false,
   ) => {
@@ -470,6 +471,107 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
             <div data-home-catalog-grid class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
           </div>
 
+          <!-- Promotional Showcase: Interior Design Studio (What's Included, no separate price shown) -->
+          <section
+            aria-label="Destaque do Módulo Design de Interiores"
+            data-home-interior-promo="true"
+            class="overflow-hidden rounded-2xl border border-[#DED9CF] bg-white shadow-[0_12px_36px_-22px_rgba(29,35,42,0.35)]"
+          >
+            <div class="grid gap-0 lg:grid-cols-12 items-stretch">
+              <div class="lg:col-span-6 flex flex-col bg-[#1D232A]">
+                <div class="relative flex-1 min-h-[220px] sm:min-h-[290px] overflow-hidden">
+                  <img
+                    src="${interiorDesignShowcase}"
+                    alt="Exemplo de sala de estar e jantar decorada no estilo Moderno Quente gerada com base na planta"
+                    loading="lazy"
+                    decoding="async"
+                    referrerpolicy="no-referrer"
+                    class="h-full w-full object-cover object-center"
+                  />
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#171C22] px-4 py-3 text-[11px] text-[#D7DFE6]">
+                  <span class="font-medium text-white">Exemplo: Sala de Estar &amp; Jantar · Moderno Quente</span>
+                  <span class="flex items-center gap-1.5" aria-label="Paleta Areia e Terracota">
+                    <span class="inline-block h-3 w-3 rounded-full border border-white/30" style="background:#F2ECE1"></span>
+                    <span class="inline-block h-3 w-3 rounded-full border border-white/30" style="background:#C47A53"></span>
+                    <span class="inline-block h-3 w-3 rounded-full border border-white/30" style="background:#2F3A3F"></span>
+                    <span class="font-mono-tech text-[10px] text-[#AEB9C4]">Areia &amp; Terracota</span>
+                  </span>
+                </div>
+              </div>
+
+              <div class="lg:col-span-6 p-5 sm:p-7 md:p-8 flex flex-col justify-between gap-5">
+                <div class="space-y-3">
+                  <p class="font-mono-tech text-[11px] font-semibold uppercase tracking-[0.14em] text-[#9A5A16]">
+                    Novidade · Módulo Adicional no Estúdio
+                  </p>
+                  <h2
+                    class="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#1D232A] leading-snug"
+                    style="text-wrap: balance;"
+                  >
+                    Design de Interiores fotorrealista a partir da sua planta
+                  </h2>
+                  <p class="text-sm leading-relaxed text-[#55606B]">
+                    Antes de comprar tintas, pisos ou mobiliário, visualize como cada divisão da sua casa vai ficar por dentro — com as cores, materiais e iluminação que escolher.
+                  </p>
+
+                  <div class="pt-1">
+                    <div class="text-xs font-bold uppercase tracking-wide text-[#165B68]">
+                      O que está incluído neste módulo
+                    </div>
+                    <ul class="mt-2.5 grid gap-2.5 sm:grid-cols-2 text-xs text-[#2E3740]">
+                      <li class="rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-3 space-y-0.5">
+                        <div class="font-semibold text-[#1D232A]">Baseado na planta real</div>
+                        <p class="text-[11px] leading-relaxed text-[#55606B]">
+                          Lê automaticamente os cómodos, medidas em m², janelas e mobiliário do seu projeto.
+                        </p>
+                      </li>
+                      <li class="rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-3 space-y-0.5">
+                        <div class="font-semibold text-[#1D232A]">6 estilos e cores livres</div>
+                        <p class="text-[11px] leading-relaxed text-[#55606B]">
+                          Moderno Quente, Luxo, Tropical, Industrial, paletas prontas e cores exatas para paredes.
+                        </p>
+                      </li>
+                      <li class="rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-3 space-y-0.5">
+                        <div class="font-semibold text-[#1D232A]">Pisos, luz e ângulos</div>
+                        <p class="text-[11px] leading-relaxed text-[#55606B]">
+                          Porcelanato, madeira ou mármore; luz da manhã, entardecer dourado ou LED noturno.
+                        </p>
+                      </li>
+                      <li class="rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-3 space-y-0.5">
+                        <div class="font-semibold text-[#1D232A]">Ajustes ao vivo e PNG</div>
+                        <p class="text-[11px] leading-relaxed text-[#55606B]">
+                          Peça alterações mantendo a perspetiva (paredes, sofá, cortinas) e baixe em alta definição.
+                        </p>
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-[#EAE5DA] pt-4">
+                  <span class="text-[11px] text-[#606B76]">
+                    Funcionalidade opcional · Disponível para desbloqueio dentro do Meu Estúdio
+                  </span>
+                  <button
+                    type="button"
+                    data-home-open-interiores
+                    class="min-h-[42px] w-full sm:w-auto rounded-xl bg-[#9A5A16] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#7D4912] transition-colors normal-case whitespace-nowrap text-center shrink-0"
+                  >
+                    ${
+                      canEnterStudio()
+                        ? 'Explorar Design de Interiores'
+                        : accessGate === 'pending_payment'
+                          ? 'Continuar para Pagamento'
+                          : accessGate === 'needs_profile'
+                            ? 'Completar Cadastro'
+                            : 'Criar Conta e Descobrir'
+                    }
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
           <!-- 3 Calm Steps -->
           <div class="border-t border-[#DED9CF] pt-10">
             <div class="grid gap-7 md:grid-cols-3">
@@ -726,6 +828,10 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
 
     wrapper.querySelector('[data-home-offer-cta]')?.addEventListener('click', () => {
       handleRestrictedAction('maquette');
+    });
+
+    wrapper.querySelector('[data-home-open-interiores]')?.addEventListener('click', () => {
+      handleRestrictedAction('interiores');
     });
 
     wrapper.querySelector('[data-footer-login]')?.addEventListener('click', () => {

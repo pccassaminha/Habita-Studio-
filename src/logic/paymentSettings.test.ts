@@ -75,3 +75,32 @@ test('buildWhatsAppPaymentMessage and URL include user summary and chosen method
   assert.equal(isValidPaymentMethod('referencia'), true);
   assert.equal(isValidPaymentMethod('outro'), false);
 });
+
+test('sanitizePaymentSettingsInput validates interior quota, upload KB, retention days, and monthly generation limits', () => {
+  const validRes = sanitizePaymentSettingsInput({
+    ...DEFAULT_PAYMENT_SETTINGS,
+    interiorMaxUploadKb: 1024,
+    interiorStorageQuotaMb: 3,
+    interiorRetentionDays: 30,
+    interiorMonthlyGenLimit: 20,
+  });
+  assert.equal(validRes.valid, true);
+  assert.equal(validRes.data.interiorMaxUploadKb, 1024);
+  assert.equal(validRes.data.interiorStorageQuotaMb, 3);
+  assert.equal(validRes.data.interiorRetentionDays, 30);
+  assert.equal(validRes.data.interiorMonthlyGenLimit, 20);
+
+  const badRes = sanitizePaymentSettingsInput({
+    ...DEFAULT_PAYMENT_SETTINGS,
+    interiorMaxUploadKb: 5000,
+    interiorStorageQuotaMb: 0,
+    interiorRetentionDays: 365,
+    interiorMonthlyGenLimit: 0,
+  });
+  assert.equal(badRes.valid, false);
+  assert.ok(badRes.errors.interiorMaxUploadKb);
+  assert.ok(badRes.errors.interiorStorageQuotaMb);
+  assert.ok(badRes.errors.interiorRetentionDays);
+  assert.ok(badRes.errors.interiorMonthlyGenLimit);
+});
+

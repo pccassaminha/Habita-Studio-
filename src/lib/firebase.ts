@@ -40,6 +40,9 @@ export interface EmailAccountProfile {
   selectedPaymentMethod: string;
   paymentConfirmedAt: string | null;
   paymentReference: string;
+  interiorAccessStatus?: 'bloqueado' | 'pendente' | 'aprovado' | 'arquivado';
+  interiorPaymentMethod?: string;
+  interiorPaymentConfirmedAt?: string | null;
   driveFolderId: string;
 }
 

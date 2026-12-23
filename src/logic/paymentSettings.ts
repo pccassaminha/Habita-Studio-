@@ -8,6 +8,11 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
 
 export interface PaymentSettings {
   planPriceKz: number;
+  interiorPriceKz: number;
+  interiorMaxUploadKb: number;
+  interiorStorageQuotaMb: number;
+  interiorRetentionDays: number;
+  interiorMonthlyGenLimit: number;
   iban: string;
   ibanHolder: string;
   bankName: string;
@@ -20,6 +25,11 @@ export interface PaymentSettings {
 
 export const DEFAULT_PAYMENT_SETTINGS: PaymentSettings = {
   planPriceKz: 4900,
+  interiorPriceKz: 1600,
+  interiorMaxUploadKb: 1024,
+  interiorStorageQuotaMb: 3,
+  interiorRetentionDays: 30,
+  interiorMonthlyGenLimit: 20,
   iban: 'AO06 0040 0000 4829 1034 1015 8',
   ibanHolder: 'Habita Studio Angola, Lda',
   bankName: 'Banco BAI',
@@ -76,6 +86,36 @@ export function buildWhatsAppPaymentMessage(params: {
   return lines.join('\n');
 }
 
+export function buildWhatsAppInteriorPaymentMessage(params: {
+  displayName: string;
+  phone: string;
+  email: string;
+  method: PaymentMethod;
+  interiorPriceKz: number;
+  referenceEntityName?: string;
+}): string {
+  const formattedPrice = `${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 }).format(
+    Math.round(params.interiorPriceKz),
+  )} Kz`;
+  const methodLabel = PAYMENT_METHOD_LABELS[params.method];
+  const lines = [
+    'Olá, suporte Habita Studio!',
+    'Acabei de efetuar o pagamento para desbloquear o módulo *Design de Interiores (IA)* e envio abaixo o meu comprovativo/talão:',
+    '',
+    `Nome: ${sanitizeLine(params.displayName, 120)}`,
+    `Telefone: ${sanitizeLine(params.phone, 40)}`,
+    `E-mail: ${sanitizeLine(params.email, 160)}`,
+    `Módulo: Design de Interiores com IA`,
+    `Método escolhido: ${methodLabel}`,
+    `Valor: ${formattedPrice} (desbloqueio do módulo)`,
+  ];
+  if (params.method === 'referencia' && params.referenceEntityName) {
+    lines.push(`Entidade confirmada: ${sanitizeLine(params.referenceEntityName, 120)}`);
+  }
+  lines.push('', 'Por favor, confirme e libere o meu acesso à área de Design de Interiores.');
+  return lines.join('\n');
+}
+
 export function buildWhatsAppPaymentUrl(
   supportPhone: string,
   message: string,
@@ -118,6 +158,71 @@ export function sanitizePaymentSettingsInput(
   if (!Number.isFinite(parsedPrice) || parsedPrice < 500 || parsedPrice > 10_000_000) {
     errors.planPriceKz = 'Informe um valor entre 500 Kz e 10.000.000 Kz.';
   }
+
+  const rawInterior = raw.interiorPriceKz;
+  const parsedInterior =
+    rawInterior === undefined || rawInterior === null || rawInterior === ''
+      ? DEFAULT_PAYMENT_SETTINGS.interiorPriceKz
+      : Number(rawInterior);
+  const interiorPriceKz =
+    Number.isFinite(parsedInterior) && parsedInterior >= 100 && parsedInterior <= 10_000_000
+      ? Math.round(parsedInterior)
+      : DEFAULT_PAYMENT_SETTINGS.interiorPriceKz;
+
+  if (!Number.isFinite(parsedInterior) || parsedInterior < 100 || parsedInterior > 10_000_000) {
+    errors.interiorPriceKz =
+      'Informe um valor entre 100 Kz e 10.000.000 Kz para o módulo de Interiores.';
+  }
+
+  const parseBoundedInt = (
+    rawVal: unknown,
+    fallback: number,
+    min: number,
+    max: number,
+    key: keyof PaymentSettings,
+    errMsg: string,
+  ): number => {
+    const parsed =
+      rawVal === undefined || rawVal === null || rawVal === '' ? fallback : Number(rawVal);
+    if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+      errors[key] = errMsg;
+      return fallback;
+    }
+    return Math.round(parsed);
+  };
+
+  const interiorMaxUploadKb = parseBoundedInt(
+    raw.interiorMaxUploadKb,
+    DEFAULT_PAYMENT_SETTINGS.interiorMaxUploadKb,
+    100,
+    2048,
+    'interiorMaxUploadKb',
+    'Informe um limite de upload entre 100 KB e 2048 KB (2 MB).',
+  );
+  const interiorStorageQuotaMb = parseBoundedInt(
+    raw.interiorStorageQuotaMb,
+    DEFAULT_PAYMENT_SETTINGS.interiorStorageQuotaMb,
+    1,
+    20,
+    'interiorStorageQuotaMb',
+    'Informe uma cota por utilizador entre 1 MB e 20 MB.',
+  );
+  const interiorRetentionDays = parseBoundedInt(
+    raw.interiorRetentionDays,
+    DEFAULT_PAYMENT_SETTINGS.interiorRetentionDays,
+    1,
+    90,
+    'interiorRetentionDays',
+    'Informe a validade automática das imagens entre 1 e 90 dias.',
+  );
+  const interiorMonthlyGenLimit = parseBoundedInt(
+    raw.interiorMonthlyGenLimit,
+    DEFAULT_PAYMENT_SETTINGS.interiorMonthlyGenLimit,
+    1,
+    200,
+    'interiorMonthlyGenLimit',
+    'Informe um limite de gerações mensais entre 1 e 200.',
+  );
 
   const iban = sanitizeLine(raw.iban, 64);
   const ibanHolder = sanitizeLine(raw.ibanHolder, 120);
@@ -164,6 +269,11 @@ export function sanitizePaymentSettingsInput(
     valid: Object.keys(errors).length === 0,
     data: {
       planPriceKz,
+      interiorPriceKz,
+      interiorMaxUploadKb,
+      interiorStorageQuotaMb,
+      interiorRetentionDays,
+      interiorMonthlyGenLimit,
       iban,
       ibanHolder,
       bankName,

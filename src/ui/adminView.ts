@@ -9,6 +9,7 @@ import {
   type PaymentMethod,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
+import type { InteriorAccessStatus } from '../logic/interiorDesign.ts';
 
 function escapeHtml(value: string): string {
   return value
@@ -28,6 +29,9 @@ export interface AdminUserRow {
   approvalStatus: 'pendente' | 'aprovado' | 'arquivado';
   selectedPaymentMethod: PaymentMethod | string | null;
   paymentConfirmedAt: string | null;
+  interiorAccessStatus?: InteriorAccessStatus;
+  interiorPaymentMethod?: PaymentMethod | string | null;
+  interiorPaymentConfirmedAt?: string | null;
   role: string;
 }
 
@@ -108,6 +112,11 @@ export interface AdminViewCallbacks {
     nextStatus: 'pendente' | 'aprovado' | 'arquivado',
     billing?: { amountKz: number; paymentMethod: PaymentMethod },
   ) => Promise<void>;
+  onToggleInteriorApproval: (
+    user: AdminUserRow,
+    nextStatus: InteriorAccessStatus,
+    billing?: { amountKz: number; paymentMethod: PaymentMethod },
+  ) => Promise<void>;
   onDeleteArchivedUser: (user: AdminUserRow) => Promise<void>;
   onCreateManualUser: (payload: {
     displayName: string;
@@ -128,7 +137,14 @@ export interface AdminViewCallbacks {
   onOpenUserArea: () => void;
 }
 
-export type AdminTab = 'billing' | 'pending' | 'archived' | 'active' | 'pwa' | 'settings';
+export type AdminTab =
+  | 'billing'
+  | 'pending'
+  | 'interiores'
+  | 'archived'
+  | 'active'
+  | 'pwa'
+  | 'settings';
 
 const EMPTY_PWA_METRICS: AdminPwaMetrics = {
   totalUsers: 0,
@@ -194,8 +210,13 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   let searchQuery = '';
   let pwaFilter: 'all' | 'installed' | 'not_installed' = 'all';
 
-  let modalMode: 'none' | 'create_user' | 'reset_password' | 'approve_user' | 'delete_archived' =
-    'none';
+  let modalMode:
+    | 'none'
+    | 'create_user'
+    | 'reset_password'
+    | 'approve_user'
+    | 'approve_interior'
+    | 'delete_archived' = 'none';
   let targetUser: AdminUserRow | null = null;
 
   let currentState = {
@@ -492,6 +513,77 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       });
 
       card.append(h, p, form);
+    } else if (modalMode === 'approve_interior' && targetUser) {
+      const u = targetUser;
+      const defaultMethod: PaymentMethod =
+        u.interiorPaymentMethod && isValidPaymentMethod(u.interiorPaymentMethod)
+          ? u.interiorPaymentMethod
+          : u.selectedPaymentMethod && isValidPaymentMethod(u.selectedPaymentMethod)
+            ? u.selectedPaymentMethod
+            : 'multicaixa_express';
+
+      const h = document.createElement('h3');
+      h.className = 'font-display text-lg font-bold text-[#1D232A]';
+      h.textContent = 'Liberar Módulo Design de Interiores';
+      const p = document.createElement('p');
+      p.className = 'text-xs text-[#606B76]';
+      p.textContent = `Confirme o valor recebido de ${u.displayName || u.email} para desbloquear o Estúdio de Interiores e registar no Faturamento.`;
+
+      const form = document.createElement('form');
+      form.className = 'space-y-3';
+      const amtF = makeInput(
+        'adm-int-amt',
+        'Valor confirmado — Interiores (Kz)',
+        'number',
+        String(currentState.paymentSettings.interiorPriceKz),
+        String(currentState.paymentSettings.interiorPriceKz),
+      );
+      const methBox = document.createElement('div');
+      const methLbl = document.createElement('label');
+      methLbl.htmlFor = 'adm-int-method';
+      methLbl.className = 'block text-xs font-semibold text-[#2E3740]';
+      methLbl.textContent = 'Método de Pagamento';
+      const methSel = document.createElement('select');
+      methSel.id = 'adm-int-method';
+      methSel.className =
+        'mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-sm text-[#1D232A]';
+      methSel.innerHTML = `
+        <option value="multicaixa_express" ${defaultMethod === 'multicaixa_express' ? 'selected' : ''}>Multicaixa Express</option>
+        <option value="transferencia_iban" ${defaultMethod === 'transferencia_iban' ? 'selected' : ''}>Transferência (IBAN)</option>
+        <option value="referencia" ${defaultMethod === 'referencia' ? 'selected' : ''}>Pagamento por Referência</option>
+      `;
+      methBox.append(methLbl, methSel);
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'flex items-center justify-end gap-2 pt-2';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className =
+        'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] normal-case';
+      cancelBtn.textContent = 'Cancelar';
+      cancelBtn.addEventListener('click', closeModal);
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className =
+        'min-h-[44px] rounded-lg bg-[#14533C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F3F2D] normal-case';
+      submitBtn.textContent = 'Confirmar e Desbloquear';
+      btnRow.append(cancelBtn, submitBtn);
+
+      form.append(amtF.box, methBox, btnRow);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'A liberar...';
+        await callbacks.onToggleInteriorApproval(u, 'aprovado', {
+          amountKz: Number(amtF.inp.value) || currentState.paymentSettings.interiorPriceKz,
+          paymentMethod: methSel.value as PaymentMethod,
+        });
+        submitBtn.disabled = false;
+        closeModal();
+      });
+
+      card.append(h, p, form);
     } else if (modalMode === 'delete_archived' && targetUser) {
       const u = targetUser;
       const h = document.createElement('h3');
@@ -649,7 +741,13 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         const mLabel = isValidPaymentMethod(e.paymentMethod)
           ? PAYMENT_METHOD_LABELS[e.paymentMethod]
           : e.paymentMethod;
-        meta.textContent = `${mLabel} · ${formatTimestamp(e.paidAt)}`;
+        const sourceTag =
+          e.source === 'desbloqueio_interiores'
+            ? 'Design de Interiores'
+            : e.source === 'cadastro_manual'
+              ? 'Cadastro manual'
+              : 'Plano Principal';
+        meta.textContent = `${sourceTag} · ${mLabel} · ${formatTimestamp(e.paidAt)}`;
         info.append(title, meta);
 
         const amt = document.createElement('div');
@@ -903,6 +1001,33 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
             });
             btns.append(pwdBtn);
           }
+
+          const intStatus = u.interiorAccessStatus ?? 'bloqueado';
+          if (intStatus === 'aprovado') {
+            const revIntBtn = document.createElement('button');
+            revIntBtn.type = 'button';
+            revIntBtn.className =
+              'min-h-[44px] rounded-lg border border-[#C6DEC9] bg-[#EEF7F1] px-3.5 py-2 text-xs font-semibold text-[#14533C] hover:bg-[#E1F0E6] normal-case whitespace-nowrap';
+            revIntBtn.textContent = 'Interiores: Ativo (Revogar)';
+            revIntBtn.addEventListener('click', () => {
+              void callbacks.onToggleInteriorApproval(u, 'bloqueado');
+            });
+            btns.append(revIntBtn);
+          } else {
+            const unlockIntBtn = document.createElement('button');
+            unlockIntBtn.type = 'button';
+            unlockIntBtn.className =
+              'min-h-[44px] rounded-lg border border-[#E6D5B8] bg-[#FBF6EC] px-3.5 py-2 text-xs font-semibold text-[#9A5A16] hover:bg-[#F5EBD7] normal-case whitespace-nowrap';
+            unlockIntBtn.textContent =
+              intStatus === 'pendente' ? 'Aprovar Interiores' : 'Liberar Interiores';
+            unlockIntBtn.addEventListener('click', () => {
+              targetUser = u;
+              modalMode = 'approve_interior';
+              render();
+            });
+            btns.append(unlockIntBtn);
+          }
+
           const revertBtn = document.createElement('button');
           revertBtn.type = 'button';
           revertBtn.className =
@@ -921,6 +1046,184 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
     card.append(ul);
     container.append(card);
+  };
+
+  const renderInterioresTab = (container: HTMLElement, clientUsers: AdminUserRow[]) => {
+    const pendingInt = clientUsers.filter((u) => u.interiorAccessStatus === 'pendente');
+    const approvedInt = clientUsers.filter((u) => u.interiorAccessStatus === 'aprovado');
+    const archivedInt = clientUsers.filter((u) => u.interiorAccessStatus === 'arquivado');
+
+    const headerBanner = document.createElement('div');
+    headerBanner.className =
+      'rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 flex flex-wrap items-center justify-between gap-3';
+    headerBanner.innerHTML = `
+      <div>
+        <h2 class="font-display text-base font-bold text-[#1D232A]">Desbloqueios do Módulo Design de Interiores</h2>
+        <p class="text-xs text-[#606B76]">Aprove ou recuse pedidos de acesso à área de Design de Interiores. O valor atual configurado é <strong class="text-[#165B68]">${formatKwanza(currentState.paymentSettings.interiorPriceKz)}</strong> (editável em Configurações).</p>
+      </div>
+      <div class="font-mono-tech text-xs font-bold text-[#14533C] tabular-nums">
+        ${pendingInt.length} pendente(s) · ${approvedInt.length} ativo(s)
+      </div>
+    `;
+    container.append(headerBanner);
+
+    const makeSection = (
+      title: string,
+      subtitle: string,
+      list: AdminUserRow[],
+      emptyText: string,
+      kind: 'pendente' | 'aprovado' | 'arquivado',
+    ) => {
+      const card = document.createElement('div');
+      card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-4';
+
+      const head = document.createElement('div');
+      const h = document.createElement('h3');
+      h.className = 'font-display text-base font-bold text-[#1D232A]';
+      h.textContent = `${title} (${list.length})`;
+      const sub = document.createElement('p');
+      sub.className = 'text-xs text-[#606B76]';
+      sub.textContent = subtitle;
+      head.append(h, sub);
+      card.append(head);
+
+      const ul = document.createElement('ul');
+      ul.className = 'divide-y divide-[#EAE5DA] border-t border-[#EAE5DA]';
+
+      if (list.length === 0) {
+        const empty = document.createElement('li');
+        empty.className = 'py-8 text-center text-xs text-[#606B76]';
+        empty.textContent = emptyText;
+        ul.append(empty);
+      } else {
+        for (const u of list) {
+          const li = document.createElement('li');
+          li.className = 'py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3';
+
+          const info = document.createElement('div');
+          info.className = 'space-y-1 min-w-0';
+
+          const nm = document.createElement('div');
+          nm.className = 'font-display text-sm font-bold text-[#1D232A]';
+          nm.textContent = u.displayName || u.email;
+
+          const contact = document.createElement('div');
+          contact.className = 'flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[#55606B]';
+          const em = document.createElement('span');
+          em.textContent = u.email;
+          contact.append(em);
+          if (u.phone) {
+            const wa = buildWhatsAppDirectChatUrl(
+              u.phone,
+              `Olá ${u.displayName || ''}, sobre o desbloqueio do módulo Design de Interiores no Habita Studio.`,
+            );
+            if (wa) {
+              const a = document.createElement('a');
+              a.href = wa;
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
+              a.className = 'font-medium text-[#1D6B4F] hover:underline tabular-nums';
+              a.textContent = `WhatsApp: ${u.phone}`;
+              contact.append(a);
+            }
+          }
+
+          const pay = document.createElement('div');
+          pay.className = 'font-mono-tech text-[11px] text-[#165B68]';
+          const mLabel =
+            u.interiorPaymentMethod && isValidPaymentMethod(u.interiorPaymentMethod)
+              ? PAYMENT_METHOD_LABELS[u.interiorPaymentMethod]
+              : 'Método não informado';
+          pay.textContent = `${mLabel} · ${formatTimestamp(u.interiorPaymentConfirmedAt ?? null)}`;
+
+          info.append(nm, contact, pay);
+
+          const btns = document.createElement('div');
+          btns.className = 'flex flex-wrap items-center gap-2 shrink-0';
+
+          if (kind === 'pendente') {
+            const appBtn = document.createElement('button');
+            appBtn.type = 'button';
+            appBtn.className =
+              'min-h-[42px] rounded-lg bg-[#14533C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F3F2D] normal-case whitespace-nowrap';
+            appBtn.textContent = 'Aprovar Interiores';
+            appBtn.addEventListener('click', () => {
+              targetUser = u;
+              modalMode = 'approve_interior';
+              render();
+            });
+
+            const rejBtn = document.createElement('button');
+            rejBtn.type = 'button';
+            rejBtn.className =
+              'min-h-[42px] rounded-lg border border-[#E6C5C2] bg-white px-4 py-2 text-xs font-semibold text-[#B93B32] hover:bg-[#FDF2F2] normal-case whitespace-nowrap';
+            rejBtn.textContent = 'Recusar';
+            rejBtn.addEventListener('click', () => {
+              void callbacks.onToggleInteriorApproval(u, 'arquivado');
+            });
+
+            btns.append(appBtn, rejBtn);
+          } else if (kind === 'aprovado') {
+            const revBtn = document.createElement('button');
+            revBtn.type = 'button';
+            revBtn.className =
+              'min-h-[42px] rounded-lg border border-[#D4CFC4] bg-white px-3.5 py-2 text-xs font-semibold text-[#47535E] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
+            revBtn.textContent = 'Revogar Acesso';
+            revBtn.addEventListener('click', () => {
+              void callbacks.onToggleInteriorApproval(u, 'bloqueado');
+            });
+            btns.append(revBtn);
+          } else {
+            const appBtn = document.createElement('button');
+            appBtn.type = 'button';
+            appBtn.className =
+              'min-h-[42px] rounded-lg bg-[#14533C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F3F2D] normal-case whitespace-nowrap';
+            appBtn.textContent = 'Confirmar Pagamento';
+            appBtn.addEventListener('click', () => {
+              targetUser = u;
+              modalMode = 'approve_interior';
+              render();
+            });
+            btns.append(appBtn);
+          }
+
+          li.append(info, btns);
+          ul.append(li);
+        }
+      }
+
+      card.append(ul);
+      return card;
+    };
+
+    container.append(
+      makeSection(
+        'Pedidos Pendentes de Design de Interiores',
+        'Confira o comprovativo enviado no WhatsApp antes de liberar o módulo.',
+        pendingInt,
+        'Nenhum pedido pendente para o módulo Design de Interiores no momento.',
+        'pendente',
+      ),
+      makeSection(
+        'Clientes com Design de Interiores Ativo',
+        'Utilizadores já autorizados a criar e editar interiores com IA.',
+        approvedInt,
+        'Ainda não há clientes com o módulo Design de Interiores ativo.',
+        'aprovado',
+      ),
+    );
+
+    if (archivedInt.length > 0) {
+      container.append(
+        makeSection(
+          'Pedidos Recusados (Interiores)',
+          'Pedidos recusados que podem ser confirmados caso o cliente envie o comprovativo.',
+          archivedInt,
+          '',
+          'arquivado',
+        ),
+      );
+    }
   };
 
   const renderSettingsTab = (container: HTMLElement) => {
@@ -977,6 +1280,41 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       value: String(s.planPriceKz),
       placeholder: '4900',
     });
+    const interiorPriceField = makeField({
+      id: 'cfg-interior-price',
+      label: 'Valor do Módulo Design de Interiores (Kz)',
+      type: 'number',
+      value: String(s.interiorPriceKz),
+      placeholder: '1600',
+    });
+    const interiorUploadKbField = makeField({
+      id: 'cfg-interior-upload-kb',
+      label: 'Upload máx. foto (KB) — 1024 = 1 MB',
+      type: 'number',
+      value: String(s.interiorMaxUploadKb),
+      placeholder: '1024',
+    });
+    const interiorQuotaMbField = makeField({
+      id: 'cfg-interior-quota-mb',
+      label: 'Cota por utilizador no banco (MB)',
+      type: 'number',
+      value: String(s.interiorStorageQuotaMb),
+      placeholder: '3',
+    });
+    const interiorRetentionField = makeField({
+      id: 'cfg-interior-retention-days',
+      label: 'Apagar imagens automaticamente após (dias)',
+      type: 'number',
+      value: String(s.interiorRetentionDays),
+      placeholder: '30',
+    });
+    const interiorMonthlyGenField = makeField({
+      id: 'cfg-interior-monthly-gen',
+      label: 'Limite de gerações de interiores / mês',
+      type: 'number',
+      value: String(s.interiorMonthlyGenLimit),
+      placeholder: '20',
+    });
     const whatsappField = makeField({
       id: 'cfg-whatsapp',
       label: 'WhatsApp / Suporte (recebe comprovativos)',
@@ -1028,7 +1366,25 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
     const row1 = document.createElement('div');
     row1.className = 'grid gap-3 sm:grid-cols-2';
-    row1.append(priceField.box, whatsappField.box);
+    row1.append(priceField.box, interiorPriceField.box);
+
+    const interiorLimitsBox = document.createElement('div');
+    interiorLimitsBox.className =
+      'rounded-xl border border-[#E5DFD3] bg-[#FAF8F3] p-4 space-y-3';
+    interiorLimitsBox.setAttribute('data-admin-interior-limits', 'true');
+    const limitsTitle = document.createElement('div');
+    limitsTitle.className = 'space-y-0.5';
+    limitsTitle.innerHTML = `
+      <div class="font-mono-tech text-[10px] uppercase tracking-[0.12em] text-[#9A5A16] font-bold">Proteção do Banco (1 GB) · Design de Interiores</div>
+      <p class="text-[11px] text-[#55606B]">Controle o espaço por utilizador, validade automática e gerações mensais de IA.</p>
+    `;
+    const limitsRow1 = document.createElement('div');
+    limitsRow1.className = 'grid gap-3 sm:grid-cols-2';
+    limitsRow1.append(interiorUploadKbField.box, interiorQuotaMbField.box);
+    const limitsRow2 = document.createElement('div');
+    limitsRow2.className = 'grid gap-3 sm:grid-cols-2';
+    limitsRow2.append(interiorRetentionField.box, interiorMonthlyGenField.box);
+    interiorLimitsBox.append(limitsTitle, limitsRow1, limitsRow2);
 
     const row2 = document.createElement('div');
     row2.className = 'grid gap-3 sm:grid-cols-2';
@@ -1047,7 +1403,18 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       'min-h-[44px] rounded-xl bg-[#165B68] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap';
     saveBtn.textContent = 'Salvar Configurações';
 
-    form.append(row1, ibanField.box, row2, mcxField.box, row3, entityNameField.box, errMsg, saveBtn);
+    form.append(
+      row1,
+      interiorLimitsBox,
+      whatsappField.box,
+      ibanField.box,
+      row2,
+      mcxField.box,
+      row3,
+      entityNameField.box,
+      errMsg,
+      saveBtn,
+    );
     formCard.append(head, form);
 
     const previewCard = document.createElement('aside');
@@ -1055,12 +1422,42 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       'lg:col-span-5 rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 space-y-3 text-xs';
     previewCard.innerHTML = `
       <div class="font-mono-tech text-[11px] uppercase text-[#165B68]">Dados Ativos no App</div>
+      <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1.5">
+        <div class="font-semibold text-[#1D232A]">Preços Configurados</div>
+        <div class="flex items-center justify-between text-xs">
+          <span class="text-[#55606B]">Plano Acesso Vitalício</span>
+          <span class="font-mono-tech font-bold text-[#165B68] tabular-nums">${formatKwanza(s.planPriceKz)}</span>
+        </div>
+        <div class="flex items-center justify-between text-xs border-t border-[#F0ECE3] pt-1.5">
+          <span class="text-[#55606B]">Módulo Design de Interiores</span>
+          <span class="font-mono-tech font-bold text-[#9A5A16] tabular-nums">${formatKwanza(s.interiorPriceKz)}</span>
+        </div>
+      </div>
+      <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1.5" data-admin-limits-summary="true">
+        <div class="font-semibold text-[#1D232A]">Limites Design de Interiores</div>
+        <div class="flex items-center justify-between text-xs">
+          <span class="text-[#55606B]">Upload máximo / foto</span>
+          <span class="font-mono-tech font-bold text-[#1D232A] tabular-nums">${s.interiorMaxUploadKb >= 1024 ? `${(s.interiorMaxUploadKb / 1024).toFixed(1).replace('.0', '')} MB` : `${s.interiorMaxUploadKb} KB`}</span>
+        </div>
+        <div class="flex items-center justify-between text-xs border-t border-[#F0ECE3] pt-1.5">
+          <span class="text-[#55606B]">Cota por utilizador</span>
+          <span class="font-mono-tech font-bold text-[#165B68] tabular-nums">${s.interiorStorageQuotaMb} MB</span>
+        </div>
+        <div class="flex items-center justify-between text-xs border-t border-[#F0ECE3] pt-1.5">
+          <span class="text-[#55606B]">Limpeza automática</span>
+          <span class="font-mono-tech font-bold text-[#9A5A16] tabular-nums">${s.interiorRetentionDays} dias</span>
+        </div>
+        <div class="flex items-center justify-between text-xs border-t border-[#F0ECE3] pt-1.5">
+          <span class="text-[#55606B]">Gerações de IA / mês</span>
+          <span class="font-mono-tech font-bold text-[#1D232A] tabular-nums">${s.interiorMonthlyGenLimit} / mês</span>
+        </div>
+      </div>
       <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1">
         <div class="font-semibold text-[#1D232A]">WhatsApp de Suporte</div>
         <div class="font-mono-tech text-sm font-bold text-[#1D6B4F] tabular-nums">${escapeHtml(s.whatsappSupportNumber)}</div>
       </div>
       <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1">
-        <div class="font-semibold text-[#1D232A]">Transferência (IBAN) · ${formatKwanza(s.planPriceKz)}</div>
+        <div class="font-semibold text-[#1D232A]">Transferência (IBAN)</div>
         <div class="font-mono-tech text-xs text-[#165B68] break-all">${escapeHtml(s.iban)}</div>
         <div class="text-xs font-medium text-[#1D232A]">${escapeHtml(s.ibanHolder)}</div>
         <div class="text-[11px] text-[#64707C]">${escapeHtml(s.bankName)}</div>
@@ -1080,6 +1477,11 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       e.preventDefault();
       const check = sanitizePaymentSettingsInput({
         planPriceKz: priceField.input.value,
+        interiorPriceKz: interiorPriceField.input.value,
+        interiorMaxUploadKb: interiorUploadKbField.input.value,
+        interiorStorageQuotaMb: interiorQuotaMbField.input.value,
+        interiorRetentionDays: interiorRetentionField.input.value,
+        interiorMonthlyGenLimit: interiorMonthlyGenField.input.value,
         whatsappSupportNumber: whatsappField.input.value,
         iban: ibanField.input.value,
         ibanHolder: holderField.input.value,
@@ -1110,6 +1512,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   const render = () => {
     const clientUsers = currentState.users.filter((u) => u.role !== 'admin');
     const pendingUsers = clientUsers.filter((u) => u.approvalStatus === 'pendente');
+    const interiorPendingUsers = clientUsers.filter((u) => u.interiorAccessStatus === 'pendente');
     const archivedUsers = clientUsers.filter((u) => u.approvalStatus === 'arquivado');
     const activeUsers = clientUsers.filter((u) => u.approvalStatus === 'aprovado');
 
@@ -1182,6 +1585,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       : currentState.pwaInstalledCount;
     const tabs: { id: AdminTab; label: string }[] = [
       { id: 'pending', label: `Aprovações Pendentes (${pendingUsers.length})` },
+      { id: 'interiores', label: `Interiores (${interiorPendingUsers.length})` },
       { id: 'active', label: `Clientes Ativos (${activeUsers.length})` },
       { id: 'archived', label: `Arquivados (${archivedUsers.length})` },
       { id: 'billing', label: 'Faturamento' },
@@ -1491,6 +1895,12 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         renderTabLoading(container, 'Carregando aprovações pendentes...');
       } else {
         renderUserRows(container, pendingUsers, 'pending');
+      }
+    } else if (activeTab === 'interiores') {
+      if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
+        renderTabLoading(container, 'Carregando pedidos de Design de Interiores...');
+      } else {
+        renderInterioresTab(container, clientUsers);
       }
     } else if (activeTab === 'archived') {
       if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
