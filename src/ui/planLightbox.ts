@@ -18,6 +18,8 @@ const SVG_SANITIZE_CONFIG = {
     'data-habita-svg',
     'data-opening-id',
     'data-furniture-id',
+    'data-electrical-id',
+    'data-electrical-mode',
     'data-element-kind',
     'pointer-events',
     'transform',
@@ -48,7 +50,8 @@ export function openPlanPreviewLightbox(options: PlanLightboxOptions): void {
   overlay.setAttribute('aria-modal', 'true');
   overlay.setAttribute('aria-label', `Pré-visualizar ${options.title}`);
   overlay.className =
-    'fixed inset-0 z-[120] flex flex-col bg-[#12161B]/95 text-white select-none';
+    'fixed inset-0 flex flex-col bg-[#12161B]/95 text-white select-none pointer-auto';
+  overlay.style.zIndex = '2147483647';
 
   let showFurniture = Boolean(options.showFurniture);
   const canToggleFurniture = typeof options.onToggleFurniture === 'function';
@@ -279,6 +282,7 @@ export function openPlanPreviewLightbox(options: PlanLightboxOptions): void {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (typeof e.key !== 'string') return;
     if (e.key === 'Escape') {
       cleanup();
     } else if (e.key === '+' || e.key === '=') {

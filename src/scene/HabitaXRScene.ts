@@ -283,6 +283,7 @@ export class HabitaXRScene extends xb.Script {
       );
     };
     this.boundKeyDown = (e: KeyboardEvent) => {
+      if (typeof e.key !== 'string') return;
       const activeTag = document.activeElement?.tagName;
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
       const k = e.key.toLowerCase();
@@ -307,6 +308,7 @@ export class HabitaXRScene extends xb.Script {
       }
     };
     this.boundKeyUp = (e: KeyboardEvent) => {
+      if (typeof e.key !== 'string') return;
       const k = e.key.toLowerCase();
       const mapped = k === 'arrowup' ? 'w' : k === 'arrowdown' ? 's' : k === 'arrowleft' ? 'a' : k === 'arrowright' ? 'd' : k;
       this.pressedKeys.delete(mapped);

@@ -3628,7 +3628,7 @@ export class HabitaUI {
                   type="button"
                   data-preview-2d-lightbox
                   aria-label="Abrir planta em tela cheia com zoom"
-                  class="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-lg bg-[#1D232A]/85 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow hover:bg-[#165B68] transition-colors normal-case"
+                  class="absolute bottom-2.5 right-2.5 z-10 cursor-pointer inline-flex items-center gap-1 rounded-lg bg-[#1D232A]/90 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow hover:bg-[#165B68] transition-colors normal-case"
                 >
                   <svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
                   Ampliar
