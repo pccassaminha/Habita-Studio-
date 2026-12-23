@@ -295,7 +295,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
               </h1>
 
               <p class="text-[13px] sm:text-[15px] leading-relaxed text-[#E4EBF2]">
-                <strong class="font-semibold text-white">Esqueça pacotes de PDFs fixos que não servem no seu terreno.</strong> Escolha entre <strong class="font-semibold text-white">${DEFAULT_PROJECT_TEMPLATES.length} projetos prontos (T0 a T4, 15×15m, 20×20m, anexos, lojas e mais)</strong> ou personalize tudo: <strong class="font-semibold text-white">medidas exatas do lote, sala aberta ou corredor, varanda, garagem, até 10 pisos</strong>, estilos <strong class="font-semibold text-white">África do Sul, Brasil, Dubai, Americano e Europeu</strong> e <strong class="font-semibold text-white">PDF A3 oficial com o seu nome</strong>.
+                <strong class="font-semibold text-white">Esqueça pacotes de PDFs fixos que não servem no seu terreno.</strong> Escolha entre <strong class="font-semibold text-white">${DEFAULT_PROJECT_TEMPLATES.length} projetos prontos (T0 a T4, anexos, lojas e mais)</strong> ou personalize tudo: <strong class="font-semibold text-white">medidas exatas do lote, sala aberta ou corredor, varanda, garagem, até 10 pisos</strong>, estilos <strong class="font-semibold text-white">África do Sul, Brasil, Dubai, Americano e Europeu</strong> e <strong class="font-semibold text-white">PDF A3 oficial com o seu nome</strong>.
               </p>
 
               ${
@@ -474,20 +474,20 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
             <div class="space-y-2 max-w-xl">
               <div class="text-xs font-semibold text-[#165B68]">Acesso Vitalício · Pagamento Único</div>
               <h2 class="font-display text-2xl font-bold text-[#1D232A]">
-                +${DEFAULT_PROJECT_TEMPLATES.length} plantas prontas + personalização total por ${lowTicket}
+                +${DEFAULT_PROJECT_TEMPLATES.length} plantas prontas + personalização total
               </h2>
               <p class="text-sm text-[#55606B]">
                 Pagamento único em Kwanzas, sem mensalidades. Muito além de PDFs parados: adapte o projeto ao seu terreno real, escolha sala aberta ou corredor, portas, janelas, móveis, fachada em 3D e gere o PDF A3 limpo com o seu nome.
               </p>
             </div>
-          <div class="flex flex-col sm:flex-row md:flex-col items-stretch sm:items-center md:items-end gap-3 shrink-0">
-            <div class="font-display text-3xl font-bold text-[#1D232A] tabular-nums">
-              ${lowTicket} <span class="text-sm font-normal text-[#606B76]">pagamento único</span>
+          <div class="flex flex-col items-center gap-2.5 shrink-0 w-full md:w-auto">
+            <div class="font-display text-3xl font-bold text-[#1D232A] tabular-nums text-center">
+              ${lowTicket}
             </div>
             <button
               type="button"
               data-home-offer-cta
-              class="min-h-[44px] rounded-xl bg-[#165B68] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap text-center"
+              class="w-full md:w-auto min-w-[220px] min-h-[44px] rounded-xl bg-[#165B68] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap text-center"
             >
               ${
                 canEnterStudio()
@@ -499,6 +499,9 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
                       : 'Criar Conta e Começar'
               }
             </button>
+            <div class="text-sm font-normal text-[#606B76] text-center">
+              pagamento único
+            </div>
           </div>
         </div>
 
