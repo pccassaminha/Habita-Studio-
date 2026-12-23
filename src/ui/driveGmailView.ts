@@ -11,6 +11,7 @@ import {
   type GmailMessageSummary,
 } from '../lib/workspaceApi.ts';
 import { showConfirmDialog } from './confirmModal.ts';
+import { withProcessing } from '../lib/loadingOverlay.ts';
 
 export interface WorkspaceViewCallbacks {
   onRequestGoogleSignIn: () => Promise<void>;
@@ -165,7 +166,7 @@ export function createDriveGmailView(callbacks: WorkspaceViewCallbacks): {
     const driveList = driveCard.querySelector('[data-drive-list]')!;
     if (isBusy) {
       driveList.innerHTML =
-        '<div class="rounded-lg border border-dashed border-[#D8D1C4] p-4 text-xs text-[#64707C]">Sincronizando com o Google Drive...</div>';
+        '<div class="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-[#D8D1C4] p-6 text-xs text-[#64707C]"><div class="habita-spinner-ring habita-spinner-sm" aria-hidden="true"></div><span>A sincronizar com o Google Drive...</span></div>';
     } else if (driveFiles.length === 0) {
       driveList.innerHTML =
         '<div class="rounded-lg border border-dashed border-[#D8D1C4] p-5 text-sm text-[#64707C]">Nenhum projeto salvo na pasta <strong>Habita Studio - Projetos</strong> ainda. Clique em <strong>Salvar Projeto Atual no Drive</strong> para enviar sua planta SVG e especificações 3D.</div>';
@@ -214,12 +215,15 @@ export function createDriveGmailView(callbacks: WorkspaceViewCallbacks): {
             danger: true,
           });
           if (!ok || !currentToken) return;
+          const token = currentToken;
           try {
             statusNotice = 'Excluindo arquivo do Google Drive...';
             render();
-            await deleteDriveFile(currentToken, file.id);
-            statusNotice = `Arquivo "${file.name}" excluído do Google Drive.`;
-            await loadWorkspaceData();
+            await withProcessing('A excluir do Google Drive...', async () => {
+              await deleteDriveFile(token, file.id);
+              statusNotice = `Arquivo "${file.name}" excluído do Google Drive.`;
+              await loadWorkspaceData();
+            });
           } catch (err) {
             statusNotice = err instanceof Error ? err.message : 'Erro ao excluir arquivo.';
             render();
@@ -251,42 +255,45 @@ export function createDriveGmailView(callbacks: WorkspaceViewCallbacks): {
         if (!confirmOverwrite) return;
       }
 
+      const token = currentToken;
       try {
         statusNotice = 'Salvando planta SVG e registro do projeto no seu Google Drive...';
         render();
-        const folder = driveFolderId
-          ? { id: driveFolderId }
-          : await ensureHabitaDriveFolder(currentToken);
-        driveFolderId = folder.id;
+        await withProcessing('A salvar no Google Drive...', async () => {
+          const folder = driveFolderId
+            ? { id: driveFolderId }
+            : await ensureHabitaDriveFolder(token);
+          driveFolderId = folder.id;
 
-        const uploaded = await uploadProjectToDrive({
-          accessToken: currentToken,
-          folderId: driveFolderId,
-          fileName: safeName,
-          mimeType: 'image/svg+xml',
-          content: payload.svgContent,
-          existingFileId: existing?.id,
-        });
+          const uploaded = await uploadProjectToDrive({
+            accessToken: token,
+            folderId: driveFolderId,
+            fileName: safeName,
+            mimeType: 'image/svg+xml',
+            content: payload.svgContent,
+            existingFileId: existing?.id,
+          });
 
-        // Also persist Drive folder & project reference to Cloud SQL PostgreSQL
-        await authFetch('/api/me/drive-folder', {
-          method: 'POST',
-          body: JSON.stringify({ driveFolderId }),
-        });
-        await authFetch('/api/projects', {
-          method: 'POST',
-          body: JSON.stringify({
-            title: payload.title,
-            projectType: payload.projectType,
-            driveFileId: uploaded.id,
-            driveWebViewLink: uploaded.webViewLink ?? '',
-            summary: payload.summary,
-            payloadJson: payload.jsonContent,
-          }),
-        });
+          // Also persist Drive folder & project reference to Cloud SQL PostgreSQL
+          await authFetch('/api/me/drive-folder', {
+            method: 'POST',
+            body: JSON.stringify({ driveFolderId }),
+          });
+          await authFetch('/api/projects', {
+            method: 'POST',
+            body: JSON.stringify({
+              title: payload.title,
+              projectType: payload.projectType,
+              driveFileId: uploaded.id,
+              driveWebViewLink: uploaded.webViewLink ?? '',
+              summary: payload.summary,
+              payloadJson: payload.jsonContent,
+            }),
+          });
 
-        statusNotice = `Projeto "${uploaded.name}" salvo diretamente no seu Google Drive e indexado no seu histórico!`;
-        await loadWorkspaceData();
+          statusNotice = `Projeto "${uploaded.name}" salvo diretamente no seu Google Drive e indexado no seu histórico!`;
+          await loadWorkspaceData();
+        });
       } catch (err) {
         statusNotice = err instanceof Error ? err.message : 'Erro ao salvar no Google Drive.';
         render();
@@ -337,16 +344,19 @@ export function createDriveGmailView(callbacks: WorkspaceViewCallbacks): {
       try {
         statusNotice = 'Redigindo proposta com Gemini...';
         render();
-        const res = await authFetch('/api/ai/email-draft', {
-          method: 'POST',
-          body: JSON.stringify({
-            projectTitle: payload.title,
-            summary: payload.summary,
-            driveLink: latestLink,
-          }),
+        const data = await withProcessing('A redigir proposta com IA...', async () => {
+          const res = await authFetch('/api/ai/email-draft', {
+            method: 'POST',
+            body: JSON.stringify({
+              projectTitle: payload.title,
+              summary: payload.summary,
+              driveLink: latestLink,
+            }),
+          });
+          const parsed = (await res.json()) as { subject?: string; body?: string; error?: string };
+          if (!res.ok) throw new Error(parsed.error || 'Erro ao gerar rascunho.');
+          return parsed;
         });
-        const data = (await res.json()) as { subject?: string; body?: string; error?: string };
-        if (!res.ok) throw new Error(data.error || 'Erro ao gerar rascunho.');
         if (data.subject) subjectInput.value = data.subject;
         if (data.body) bodyInput.value = data.body;
         statusNotice = 'Rascunho gerado com Gemini. Revise e confirme antes de enviar pelo Gmail.';
@@ -373,12 +383,15 @@ export function createDriveGmailView(callbacks: WorkspaceViewCallbacks): {
       });
       if (!confirmed) return;
 
+      const token = currentToken;
       try {
         statusNotice = 'Enviando e-mail pelo Gmail...';
         render();
-        await sendEmailViaGmail({ accessToken: currentToken, to, subject, body });
-        statusNotice = `E-mail enviado com sucesso para ${to} via Gmail!`;
-        await loadWorkspaceData();
+        await withProcessing('A enviar e-mail pelo Gmail...', async () => {
+          await sendEmailViaGmail({ accessToken: token, to, subject, body });
+          statusNotice = `E-mail enviado com sucesso para ${to} via Gmail!`;
+          await loadWorkspaceData();
+        });
       } catch (err) {
         statusNotice = err instanceof Error ? err.message : 'Falha ao enviar e-mail.';
         render();

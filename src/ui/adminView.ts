@@ -1470,8 +1470,13 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     const renderTabLoading = (host: HTMLElement, label: string) => {
       const box = document.createElement('div');
       box.className =
-        'rounded-2xl border border-[#DED9CF] bg-white p-8 text-center text-xs font-medium text-[#5A6570]';
-      box.textContent = label;
+        'flex flex-col items-center justify-center gap-3 rounded-2xl border border-[#DED9CF] bg-white p-10 text-center text-xs font-medium text-[#5A6570]';
+      const spinner = document.createElement('div');
+      spinner.className = 'habita-spinner-ring';
+      spinner.setAttribute('aria-hidden', 'true');
+      const text = document.createElement('span');
+      text.textContent = label;
+      box.append(spinner, text);
       host.append(box);
     };
 

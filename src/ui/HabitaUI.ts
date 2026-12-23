@@ -76,6 +76,7 @@ import {
   type EmailAccountProfile,
 } from '../lib/firebase.ts';
 import type { AuthSignInResult } from './authModal.ts';
+import { withProcessing } from '../lib/loadingOverlay.ts';
 import type {
   BackgroundPreset,
   HabitaXRScene,
@@ -650,7 +651,9 @@ export class HabitaUI {
   private async ensureCompleteProfileView(): Promise<ReturnType<typeof createCompleteProfileView>> {
     if (this.completeProfileView) return this.completeProfileView;
     if (!this.completeProfilePromise) {
-      this.completeProfilePromise = import('./completeProfileView.ts').then(({ createCompleteProfileView }) => {
+      this.completeProfilePromise = withProcessing('A carregar perfil...', () =>
+        import('./completeProfileView.ts'),
+      ).then(({ createCompleteProfileView }) => {
         const view = createCompleteProfileView({
           onSubmit: (displayName, phone) => this.submitCompleteProfile(displayName, phone),
           onSignOut: () => this.handleSignOut(),
@@ -669,7 +672,9 @@ export class HabitaUI {
   private async ensurePaymentsView(): Promise<ReturnType<typeof createPaymentsView>> {
     if (this.paymentsView) return this.paymentsView;
     if (!this.paymentsPromise) {
-      this.paymentsPromise = import('./paymentsView.ts').then(({ createPaymentsView }) => {
+      this.paymentsPromise = withProcessing('A carregar pagamento...', () =>
+        import('./paymentsView.ts'),
+      ).then(({ createPaymentsView }) => {
         const view = createPaymentsView({
           onConfirmPayment: (method) => this.submitPaymentConfirmation(method),
           onOpenStudio: () => this.setPortal('user', 'maquette'),
@@ -691,7 +696,9 @@ export class HabitaUI {
   private async ensureDriveView(): Promise<ReturnType<typeof createDriveGmailView>> {
     if (this.driveView) return this.driveView;
     if (!this.drivePromise) {
-      this.drivePromise = import('./driveGmailView.ts').then(({ createDriveGmailView }) => {
+      this.drivePromise = withProcessing('A carregar Google Drive...', () =>
+        import('./driveGmailView.ts'),
+      ).then(({ createDriveGmailView }) => {
         const view = createDriveGmailView({
           onRequestGoogleSignIn: async () => {
             await this.handleConnectGoogleWorkspace();
@@ -721,14 +728,23 @@ export class HabitaUI {
     if (this.getAccessGate() !== 'admin') return null;
     if (this.adminView) return this.adminView;
     if (!this.adminPromise) {
-      this.adminPromise = import('./adminView.ts').then(({ createAdminView }) => {
+      this.adminPromise = withProcessing('A carregar painel administrativo...', () =>
+        import('./adminView.ts'),
+      ).then(({ createAdminView }) => {
         if (this.getAccessGate() !== 'admin') return null;
         const view = createAdminView({
           onToggleUserApproval: async (user, nextStatus, billing) => {
             if (this.getAccessGate() !== 'admin') return;
             await runLockedAction(`admin:approval:${user.id}`, async () => {
-              try {
-                const res = await authFetch(`/api/admin/users/${user.id}/approval`, {
+              const label =
+                nextStatus === 'aprovado'
+                  ? 'A aprovar acesso...'
+                  : nextStatus === 'arquivado'
+                    ? 'A arquivar pedido...'
+                    : 'A atualizar status...';
+              await withProcessing(label, async () => {
+                try {
+                  const res = await authFetch(`/api/admin/users/${user.id}/approval`, {
                   method: 'PATCH',
                   body: JSON.stringify({
                     approvalStatus: nextStatus,
@@ -752,31 +768,34 @@ export class HabitaUI {
                       ? `${user.displayName || user.email} recusado e movido para Arquivados.`
                       : `Status de ${user.displayName || user.email} atualizado para Pendente.`,
                 );
-              } catch {
-                this.showToast('Erro de ligação ao atualizar o status do usuário.');
-              }
+                } catch {
+                  this.showToast('Erro de ligação ao atualizar o status do usuário.');
+                }
+              });
             });
           },
           onDeleteArchivedUser: async (user) => {
             if (this.getAccessGate() !== 'admin') return;
             await runLockedAction(`admin:delete:${user.id}`, async () => {
-              try {
-                const res = await authFetch(`/api/admin/users/${user.id}`, {
-                  method: 'DELETE',
-                });
-                if (!res.ok) {
-                  const data = (await res.json().catch(() => ({}))) as { error?: string };
-                  this.showToast(data.error ?? 'Não foi possível eliminar a transação arquivada.');
-                  return;
+              await withProcessing('A eliminar registo...', async () => {
+                try {
+                  const res = await authFetch(`/api/admin/users/${user.id}`, {
+                    method: 'DELETE',
+                  });
+                  if (!res.ok) {
+                    const data = (await res.json().catch(() => ({}))) as { error?: string };
+                    this.showToast(data.error ?? 'Não foi possível eliminar a transação arquivada.');
+                    return;
+                  }
+                  this.adminBillingLoaded = false;
+                  this.adminPwaLoaded = false;
+                  await this.loadAdminBootstrap(true);
+                  await this.ensureAdminTabData(view.getActiveTab());
+                  this.showToast(`Transação de ${user.displayName || user.email} eliminada.`);
+                } catch {
+                  this.showToast('Erro de ligação ao eliminar a transação.');
                 }
-                this.adminBillingLoaded = false;
-                this.adminPwaLoaded = false;
-                await this.loadAdminBootstrap(true);
-                await this.ensureAdminTabData(view.getActiveTab());
-                this.showToast(`Transação de ${user.displayName || user.email} eliminada.`);
-              } catch {
-                this.showToast('Erro de ligação ao eliminar a transação.');
-              }
+              });
             });
           },
           onCreateManualUser: async (payload) => {
@@ -784,24 +803,26 @@ export class HabitaUI {
               return { ok: false, error: 'Apenas administradores podem cadastrar usuários.' };
             }
             const resLocked = await runLockedAction('admin:create-user', async () => {
-              try {
-                const res = await authFetch('/api/admin/users', {
-                  method: 'POST',
-                  body: JSON.stringify(payload),
-                });
-                const data = (await res.json().catch(() => ({}))) as { error?: string };
-                if (!res.ok) {
-                  return { ok: false, error: data.error ?? 'Não foi possível cadastrar o usuário.' };
+              return withProcessing('A cadastrar usuário...', async () => {
+                try {
+                  const res = await authFetch('/api/admin/users', {
+                    method: 'POST',
+                    body: JSON.stringify(payload),
+                  });
+                  const data = (await res.json().catch(() => ({}))) as { error?: string };
+                  if (!res.ok) {
+                    return { ok: false, error: data.error ?? 'Não foi possível cadastrar o usuário.' };
+                  }
+                  this.adminBillingLoaded = false;
+                  this.adminPwaLoaded = false;
+                  await this.loadAdminBootstrap(true);
+                  await this.ensureAdminTabData(view.getActiveTab());
+                  this.showToast(`Usuário ${payload.displayName} cadastrado com sucesso!`);
+                  return { ok: true };
+                } catch {
+                  return { ok: false, error: 'Erro de ligação ao cadastrar usuário.' };
                 }
-                this.adminBillingLoaded = false;
-                this.adminPwaLoaded = false;
-                await this.loadAdminBootstrap(true);
-                await this.ensureAdminTabData(view.getActiveTab());
-                this.showToast(`Usuário ${payload.displayName} cadastrado com sucesso!`);
-                return { ok: true };
-              } catch {
-                return { ok: false, error: 'Erro de ligação ao cadastrar usuário.' };
-              }
+              });
             });
             return resLocked ?? { ok: false, error: 'Aguarde a conclusão do cadastro anterior.' };
           },
@@ -810,48 +831,52 @@ export class HabitaUI {
               return { ok: false, error: 'Apenas administradores podem alterar senhas.' };
             }
             const resLocked = await runLockedAction(`admin:reset-pw:${userId}`, async () => {
-              try {
-                const res = await authFetch(`/api/admin/users/${userId}/password`, {
-                  method: 'PATCH',
-                  body: JSON.stringify({ newPassword }),
-                });
-                const data = (await res.json().catch(() => ({}))) as { error?: string };
-                if (!res.ok) {
-                  return { ok: false, error: data.error ?? 'Erro ao atualizar a senha.' };
+              return withProcessing('A atualizar senha...', async () => {
+                try {
+                  const res = await authFetch(`/api/admin/users/${userId}/password`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ newPassword }),
+                  });
+                  const data = (await res.json().catch(() => ({}))) as { error?: string };
+                  if (!res.ok) {
+                    return { ok: false, error: data.error ?? 'Erro ao atualizar a senha.' };
+                  }
+                  this.showToast('Senha atualizada com segurança!');
+                  return { ok: true };
+                } catch {
+                  return { ok: false, error: 'Erro de ligação ao alterar senha.' };
                 }
-                this.showToast('Senha atualizada com segurança!');
-                return { ok: true };
-              } catch {
-                return { ok: false, error: 'Erro de ligação ao alterar senha.' };
-              }
+              });
             });
             return resLocked ?? { ok: false, error: 'Aguarde a operação anterior.' };
           },
           onSavePaymentSettings: async (nextSettings) => {
             if (this.getAccessGate() !== 'admin') return false;
             const resLocked = await runLockedAction('admin:save-settings', async () => {
-              try {
-                const res = await authFetch('/api/admin/payment-settings', {
-                  method: 'PUT',
-                  body: JSON.stringify(nextSettings),
-                });
-                if (!res.ok) {
-                  const data = (await res.json().catch(() => ({}))) as { error?: string };
-                  this.showToast(data.error ?? 'Erro ao salvar configurações no servidor.');
+              return withProcessing('A guardar configurações...', async () => {
+                try {
+                  const res = await authFetch('/api/admin/payment-settings', {
+                    method: 'PUT',
+                    body: JSON.stringify(nextSettings),
+                  });
+                  if (!res.ok) {
+                    const data = (await res.json().catch(() => ({}))) as { error?: string };
+                    this.showToast(data.error ?? 'Erro ao salvar configurações no servidor.');
+                    return false;
+                  }
+                  const data = (await res.json()) as { settings?: PaymentSettings };
+                  this.paymentSettings = data.settings ?? { ...nextSettings };
+                  this.paymentSettingsLoaded = true;
+                  this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
+                  this.refreshPaymentsView();
+                  this.refreshAdminView();
+                  this.showToast('Configurações de pagamento e WhatsApp salvas!');
+                  return true;
+                } catch {
+                  this.showToast('Erro de ligação ao salvar configurações.');
                   return false;
                 }
-                const data = (await res.json()) as { settings?: PaymentSettings };
-                this.paymentSettings = data.settings ?? { ...nextSettings };
-                this.paymentSettingsLoaded = true;
-                this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
-                this.refreshPaymentsView();
-                this.refreshAdminView();
-                this.showToast('Configurações de pagamento e WhatsApp salvas!');
-                return true;
-              } catch {
-                this.showToast('Erro de ligação ao salvar configurações.');
-                return false;
-              }
+              });
             });
             return resLocked ?? false;
           },
@@ -859,9 +884,11 @@ export class HabitaUI {
             void this.ensureAdminTabData(tab);
           },
           onRefreshData: async (activeTab: AdminTab) => {
-            await this.loadAdminBootstrap(true);
-            await this.ensureAdminTabData(activeTab, true);
-            this.showToast('Dados da aba atualizados.');
+            await withProcessing('A atualizar dados...', async () => {
+              await this.loadAdminBootstrap(true);
+              await this.ensureAdminTabData(activeTab, true);
+              this.showToast('Dados da aba atualizados.');
+            });
           },
           onOpenUserArea: () => {
             this.setPortal('user', 'floorplan');
@@ -911,7 +938,8 @@ export class HabitaUI {
     }
 
     this.maquetteLoadingBannerEl.innerHTML = `
-      <div class="rounded-2xl border border-[#D8D3C8] bg-white px-5 py-4 text-center shadow-lg space-y-1">
+      <div class="rounded-2xl border border-[#D8D3C8] bg-white px-6 py-5 text-center shadow-lg space-y-2.5">
+        <div class="habita-spinner-ring mx-auto" aria-hidden="true"></div>
         <div class="font-display text-sm font-bold text-[#165B68]">A carregar Maquete 3D XR...</div>
         <div class="text-xs text-[#55606B]">A preparar texturas, iluminação e vista interativa do seu projeto.</div>
       </div>
@@ -971,9 +999,11 @@ export class HabitaUI {
   }
 
   private openPlanLightboxAsync(options: PlanLightboxOptions) {
-    void import('./planLightbox.ts').then(({ openPlanPreviewLightbox }) => {
-      openPlanPreviewLightbox(options);
-    });
+    void withProcessing('A abrir planta em tela cheia...', () => import('./planLightbox.ts')).then(
+      ({ openPlanPreviewLightbox }) => {
+        openPlanPreviewLightbox(options);
+      },
+    );
   }
 
   private launchAuthModal(initialMode: 'login' | 'register') {
@@ -981,7 +1011,9 @@ export class HabitaUI {
     this.renderMobileDrawer();
 
     void runLockedAction('modal:auth', async () => {
-      const { openAuthModal } = await import('./authModal.ts');
+      const { openAuthModal } = await withProcessing('A abrir acesso...', () =>
+        import('./authModal.ts'),
+      );
       openAuthModal(initialMode, {
         onGoogleSignIn: () => this.handleGoogleSignIn(),
         onEmailAuthenticated: (profile, isNewAccount) => {
@@ -1252,17 +1284,19 @@ export class HabitaUI {
 
   private async handleConnectGoogleWorkspace(): Promise<void> {
     await runLockedAction('auth:google-workspace', async () => {
-      try {
-        const result = await signInWithGoogleWorkspace();
-        this.googleUser = result.user;
-        this.emailUser = null;
-        this.workspaceToken = result.accessToken;
-        this.driveView?.setAuthState(result.user, result.accessToken);
-        await this.syncProfileFromServer();
-        this.showToast(`Google Drive e Gmail conectados para ${result.user.email ?? 'sua conta'}.`);
-      } catch (err) {
-        this.showToast(formatGoogleAuthError(err));
-      }
+      await withProcessing('A conectar Google Drive e Gmail...', async () => {
+        try {
+          const result = await signInWithGoogleWorkspace();
+          this.googleUser = result.user;
+          this.emailUser = null;
+          this.workspaceToken = result.accessToken;
+          this.driveView?.setAuthState(result.user, result.accessToken);
+          await this.syncProfileFromServer();
+          this.showToast(`Google Drive e Gmail conectados para ${result.user.email ?? 'sua conta'}.`);
+        } catch (err) {
+          this.showToast(formatGoogleAuthError(err));
+        }
+      });
     });
   }
 
@@ -1270,73 +1304,77 @@ export class HabitaUI {
     displayName: string,
     phone: string,
   ): Promise<{ ok: boolean; error?: string }> {
-    try {
-      const res = await authFetch('/api/me/complete-profile', {
-        method: 'POST',
-        body: JSON.stringify({ displayName, phone }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        user?: {
-          displayName: string;
-          phone: string;
-          approvalStatus: 'pendente' | 'aprovado';
-          role: string;
+    return withProcessing('A guardar seus dados...', async () => {
+      try {
+        const res = await authFetch('/api/me/complete-profile', {
+          method: 'POST',
+          body: JSON.stringify({ displayName, phone }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          user?: {
+            displayName: string;
+            phone: string;
+            approvalStatus: 'pendente' | 'aprovado';
+            role: string;
+          };
         };
-      };
-      if (!res.ok || !data.user) {
-        return { ok: false, error: data.error ?? 'Não foi possível salvar os dados.' };
-      }
+        if (!res.ok || !data.user) {
+          return { ok: false, error: data.error ?? 'Não foi possível salvar os dados.' };
+        }
 
-      this.serverDisplayName = data.user.displayName;
-      this.serverPhone = data.user.phone;
-      this.serverApprovalStatus = data.user.approvalStatus;
-      this.serverRole = data.user.role;
-      if (this.emailUser) {
-        this.emailUser.displayName = data.user.displayName;
-        this.emailUser.phone = data.user.phone;
-      }
+        this.serverDisplayName = data.user.displayName;
+        this.serverPhone = data.user.phone;
+        this.serverApprovalStatus = data.user.approvalStatus;
+        this.serverRole = data.user.role;
+        if (this.emailUser) {
+          this.emailUser.displayName = data.user.displayName;
+          this.emailUser.phone = data.user.phone;
+        }
 
-      this.routeByGate('floorplan');
-      this.showToast('Dados guardados! Escolha agora o seu método de pagamento.');
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Erro de ligação. Tente novamente.' };
-    }
+        this.routeByGate('floorplan');
+        this.showToast('Dados guardados! Escolha agora o seu método de pagamento.');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Erro de ligação. Tente novamente.' };
+      }
+    });
   }
 
   private async submitPaymentConfirmation(
     method: PaymentMethod,
   ): Promise<ConfirmPaymentResult> {
-    try {
-      const res = await authFetch('/api/me/confirm-payment', {
-        method: 'POST',
-        body: JSON.stringify({ method }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        whatsappUrl?: string;
-        whatsappMessage?: string;
-        user?: {
-          selectedPaymentMethod?: PaymentMethod | null;
-          paymentConfirmedAt?: string | null;
+    return withProcessing('A confirmar pagamento...', async () => {
+      try {
+        const res = await authFetch('/api/me/confirm-payment', {
+          method: 'POST',
+          body: JSON.stringify({ method }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          whatsappUrl?: string;
+          whatsappMessage?: string;
+          user?: {
+            selectedPaymentMethod?: PaymentMethod | null;
+            paymentConfirmedAt?: string | null;
+          };
         };
-      };
-      if (!res.ok) {
-        return { ok: false, error: data.error ?? 'Não foi possível confirmar o pagamento.' };
-      }
+        if (!res.ok) {
+          return { ok: false, error: data.error ?? 'Não foi possível confirmar o pagamento.' };
+        }
 
-      this.serverSelectedPaymentMethod = data.user?.selectedPaymentMethod ?? method;
-      this.serverPaymentConfirmedAt = data.user?.paymentConfirmedAt ?? new Date().toISOString();
-      this.showToast('Pagamento confirmado! Envie o talão no WhatsApp do suporte.');
-      return {
-        ok: true,
-        whatsappUrl: data.whatsappUrl,
-        whatsappMessage: data.whatsappMessage,
-      };
-    } catch {
-      return { ok: false, error: 'Erro de ligação ao confirmar o pagamento.' };
-    }
+        this.serverSelectedPaymentMethod = data.user?.selectedPaymentMethod ?? method;
+        this.serverPaymentConfirmedAt = data.user?.paymentConfirmedAt ?? new Date().toISOString();
+        this.showToast('Pagamento confirmado! Envie o talão no WhatsApp do suporte.');
+        return {
+          ok: true,
+          whatsappUrl: data.whatsappUrl,
+          whatsappMessage: data.whatsappMessage,
+        };
+      } catch {
+        return { ok: false, error: 'Erro de ligação ao confirmar o pagamento.' };
+      }
+    });
   }
 
   public setPortal(portal: PortalArea, subTab?: UserSubTab) {
@@ -1677,7 +1715,7 @@ export class HabitaUI {
   }
 
   private async handleSignOut() {
-    await signOutGoogle();
+    await withProcessing('A encerrar sessão...', () => signOutGoogle());
     this.googleUser = null;
     this.emailUser = null;
     this.workspaceToken = null;
@@ -2286,29 +2324,31 @@ export class HabitaUI {
     }
 
     try {
-      const spec = instantiateProjectTemplate(tpl);
-      const specWithSource = { ...spec, sourceTemplateId: tpl.id };
-      const res = await authFetch('/api/projects', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: spec.title,
-          projectType: spec.buildingType,
-          summary: spec.memorial,
-          payloadJson: JSON.stringify({ floorplan: specWithSource }),
-        }),
+      return await withProcessing('A salvar em Meus Projetos...', async () => {
+        const spec = instantiateProjectTemplate(tpl);
+        const specWithSource = { ...spec, sourceTemplateId: tpl.id };
+        const res = await authFetch('/api/projects', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: spec.title,
+            projectType: spec.buildingType,
+            summary: spec.memorial,
+            payloadJson: JSON.stringify({ floorplan: specWithSource }),
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          project?: SavedProjectRow;
+          error?: string;
+        };
+        if (!res.ok || !data.project) {
+          this.showToast(data.error ?? 'Não foi possível salvar este projeto agora.');
+          return false;
+        }
+        this.savedProjects = [data.project, ...this.savedProjects.filter((p) => p.id !== data.project!.id)];
+        this.syncHomeSavedTemplateIds();
+        this.showToast(`"${tpl.title}" salvo em Meus Projetos!`);
+        return true;
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        project?: SavedProjectRow;
-        error?: string;
-      };
-      if (!res.ok || !data.project) {
-        this.showToast(data.error ?? 'Não foi possível salvar este projeto agora.');
-        return false;
-      }
-      this.savedProjects = [data.project, ...this.savedProjects.filter((p) => p.id !== data.project!.id)];
-      this.syncHomeSavedTemplateIds();
-      this.showToast(`"${tpl.title}" salvo em Meus Projetos!`);
-      return true;
     } catch {
       this.showToast('Erro de ligação ao salvar o projeto.');
       return false;
@@ -2333,32 +2373,34 @@ export class HabitaUI {
         summary: this.currentFloorPlan.memorial,
         payloadJson: JSON.stringify({ floorplan: this.currentFloorPlan }),
       };
-      try {
-        const existingId = this.currentFloorPlan.savedProjectId;
-        const res = existingId
-          ? await authFetch(`/api/projects/${existingId}`, {
-              method: 'PATCH',
-              body: JSON.stringify(payload),
-            })
-          : await authFetch('/api/projects', {
-              method: 'POST',
-              body: JSON.stringify(payload),
-            });
-        const data = (await res.json().catch(() => ({}))) as {
-          project?: SavedProjectRow;
-          error?: string;
-        };
-        if (!res.ok || !data.project) {
-          this.showToast(data.error ?? 'Não foi possível guardar o projeto agora.');
-          return;
+      await withProcessing('A guardar projeto...', async () => {
+        try {
+          const existingId = this.currentFloorPlan.savedProjectId;
+          const res = existingId
+            ? await authFetch(`/api/projects/${existingId}`, {
+                method: 'PATCH',
+                body: JSON.stringify(payload),
+              })
+            : await authFetch('/api/projects', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+              });
+          const data = (await res.json().catch(() => ({}))) as {
+            project?: SavedProjectRow;
+            error?: string;
+          };
+          if (!res.ok || !data.project) {
+            this.showToast(data.error ?? 'Não foi possível guardar o projeto agora.');
+            return;
+          }
+          this.currentFloorPlan.savedProjectId = data.project.id;
+          await this.loadSavedProjects();
+          this.showToast(`Projeto "${cleanTitle}" guardado em Meus Projetos!`);
+          this.renderFloorplanEditor();
+        } catch {
+          this.showToast('Erro de ligação ao guardar o projeto.');
         }
-        this.currentFloorPlan.savedProjectId = data.project.id;
-        await this.loadSavedProjects();
-        this.showToast(`Projeto "${cleanTitle}" guardado em Meus Projetos!`);
-        this.renderFloorplanEditor();
-      } catch {
-        this.showToast('Erro de ligação ao guardar o projeto.');
-      }
+      });
     });
   }
 
@@ -2403,26 +2445,28 @@ export class HabitaUI {
         const nextTitle = inp?.value.trim() ?? '';
         if (!nextTitle) return;
         await runLockedAction(`projects:rename:${id}`, async () => {
-          try {
-            const res = await authFetch(`/api/projects/${id}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ title: nextTitle }),
-            });
-            if (!res.ok) {
-              this.showToast('Não foi possível renomear este projeto.');
-              return;
+          await withProcessing('A atualizar nome do projeto...', async () => {
+            try {
+              const res = await authFetch(`/api/projects/${id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ title: nextTitle }),
+              });
+              if (!res.ok) {
+                this.showToast('Não foi possível renomear este projeto.');
+                return;
+              }
+              if (this.currentFloorPlan.savedProjectId === id) {
+                this.currentFloorPlan.title = nextTitle;
+              }
+              this.renamingProjectId = null;
+              await this.loadSavedProjects();
+              this.renderMaquetteDock();
+              this.renderFloorplanEditor();
+              this.showToast('Nome do projeto atualizado!');
+            } catch {
+              this.showToast('Erro de ligação ao renomear projeto.');
             }
-            if (this.currentFloorPlan.savedProjectId === id) {
-              this.currentFloorPlan.title = nextTitle;
-            }
-            this.renamingProjectId = null;
-            await this.loadSavedProjects();
-            this.renderMaquetteDock();
-            this.renderFloorplanEditor();
-            this.showToast('Nome do projeto atualizado!');
-          } catch {
-            this.showToast('Erro de ligação ao renomear projeto.');
-          }
+          });
         });
       });
     });
@@ -2433,21 +2477,23 @@ export class HabitaUI {
         await runLockedAction(
           `projects:delete:${id}`,
           async () => {
-            try {
-              const res = await authFetch(`/api/projects/${id}`, { method: 'DELETE' });
-              if (!res.ok) {
-                this.showToast('Não foi possível apagar este projeto.');
-                return;
+            await withProcessing('A apagar projeto...', async () => {
+              try {
+                const res = await authFetch(`/api/projects/${id}`, { method: 'DELETE' });
+                if (!res.ok) {
+                  this.showToast('Não foi possível apagar este projeto.');
+                  return;
+                }
+                if (this.currentFloorPlan.savedProjectId === id) {
+                  this.currentFloorPlan.savedProjectId = undefined;
+                }
+                await this.loadSavedProjects();
+                this.renderFloorplanEditor();
+                this.showToast('Projeto removido da sua lista.');
+              } catch {
+                this.showToast('Erro de ligação ao apagar projeto.');
               }
-              if (this.currentFloorPlan.savedProjectId === id) {
-                this.currentFloorPlan.savedProjectId = undefined;
-              }
-              await this.loadSavedProjects();
-              this.renderFloorplanEditor();
-              this.showToast('Projeto removido da sua lista.');
-            } catch {
-              this.showToast('Erro de ligação ao apagar projeto.');
-            }
+            });
           },
           btn,
         );
@@ -2483,41 +2529,48 @@ export class HabitaUI {
     if (otherBtnEl) otherBtnEl.disabled = true;
 
     try {
-      const res = await authFetch('/api/ai/floorplan', {
-        method: 'POST',
-        body: JSON.stringify({
-          prompt: promptText,
-          projectName: this.currentFloorPlan.title.trim() || undefined,
-          archetype: this.selectedArchetype,
-          architecturalStyle: this.selectedStyle,
-          buildingType: ARCHETYPE_TO_BUILDING_TYPE[this.selectedArchetype],
-          modules: Array.from(this.selectedModules),
-          customExtras: [
-            this.customExtrasText.trim(),
-            this.selectedBathrooms ? `${this.selectedBathrooms} ${this.selectedBathrooms === 1 ? 'casa de banho' : 'casas de banho'}` : '',
-            this.selectedCorridorMode === 'com' ? 'com corredor de circulação' : this.selectedCorridorMode === 'sem' ? 'sem corredor (conceito aberto)' : '',
-          ]
-            .filter(Boolean)
-            .join(', ') || undefined,
-          plotWidth,
-          plotDepth,
-          stories,
-          variationIndex: nextIndex,
-          previousSummary: prevSummary || undefined,
-          seed,
-        }),
-      });
-      const data = (await res.json()) as {
-        floorplan?: FloorPlanSpec;
-        strategy?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.floorplan) {
-        throw new Error(data.error ?? 'Erro ao gerar planta.');
-      }
+      const data = await withProcessing(
+        isAnotherIdea ? 'A criar nova ideia de planta...' : 'A desenhar projeto sob medida...',
+        async () => {
+          const res = await authFetch('/api/ai/floorplan', {
+            method: 'POST',
+            body: JSON.stringify({
+              prompt: promptText,
+              projectName: this.currentFloorPlan.title.trim() || undefined,
+              archetype: this.selectedArchetype,
+              architecturalStyle: this.selectedStyle,
+              buildingType: ARCHETYPE_TO_BUILDING_TYPE[this.selectedArchetype],
+              modules: Array.from(this.selectedModules),
+              customExtras: [
+                this.customExtrasText.trim(),
+                this.selectedBathrooms ? `${this.selectedBathrooms} ${this.selectedBathrooms === 1 ? 'casa de banho' : 'casas de banho'}` : '',
+                this.selectedCorridorMode === 'com' ? 'com corredor de circulação' : this.selectedCorridorMode === 'sem' ? 'sem corredor (conceito aberto)' : '',
+              ]
+                .filter(Boolean)
+                .join(', ') || undefined,
+              plotWidth,
+              plotDepth,
+              stories,
+              variationIndex: nextIndex,
+              previousSummary: prevSummary || undefined,
+              seed,
+            }),
+          });
+          const parsed = (await res.json()) as {
+            floorplan?: FloorPlanSpec;
+            strategy?: string;
+            error?: string;
+          };
+          if (!res.ok || !parsed.floorplan) {
+            throw new Error(parsed.error ?? 'Erro ao gerar planta.');
+          }
+          return parsed;
+        },
+        'A calcular divisões e medidas',
+      );
       this.variationCounter = nextIndex;
       // Preserve savedProjectId only if user explicitly updates; new variations start fresh until saved
-      this.applyNewFloorPlan(data.floorplan, { pushHistory: true });
+      this.applyNewFloorPlan(data.floorplan!, { pushHistory: true });
       const stratNote = data.strategy ? ` (${data.strategy})` : '';
       this.showToast(
         isAnotherIdea
@@ -2547,23 +2600,30 @@ export class HabitaUI {
     this.renderFloorplanEditor();
 
     try {
-      const res = await authFetch('/api/ai/chat-floorplan', {
-        method: 'POST',
-        body: JSON.stringify({
-          message: text,
-          currentFloorPlan: this.currentFloorPlan,
-          history: this.chatMessages.slice(-6),
-        }),
-      });
-      const data = (await res.json()) as {
-        reply?: string;
-        shouldUpdatePlan?: boolean;
-        floorplan?: FloorPlanSpec;
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error ?? 'Não consegui responder agora.');
-      }
+      const data = await withProcessing(
+        'A processar pedido na planta...',
+        async () => {
+          const res = await authFetch('/api/ai/chat-floorplan', {
+            method: 'POST',
+            body: JSON.stringify({
+              message: text,
+              currentFloorPlan: this.currentFloorPlan,
+              history: this.chatMessages.slice(-6),
+            }),
+          });
+          const parsed = (await res.json()) as {
+            reply?: string;
+            shouldUpdatePlan?: boolean;
+            floorplan?: FloorPlanSpec;
+            error?: string;
+          };
+          if (!res.ok) {
+            throw new Error(parsed.error ?? 'Não consegui responder agora.');
+          }
+          return parsed;
+        },
+        'A ajustar o desenho 2D e 3D',
+      );
 
       const replyText = data.reply?.trim() || 'Pronto, atualizei o seu projeto!';
       this.chatMessages.push({ role: 'assistant', text: replyText });
@@ -2798,15 +2858,21 @@ export class HabitaUI {
       dlBtn.disabled = true;
       dlBtn.textContent = 'Gerando PDF A3...';
       try {
-        const { exportTechnicalA3Pdf } = await import('../logic/pdfExporter.ts');
-        const result = await exportTechnicalA3Pdf(spec, {
-          floorIndex: this.activeFloorIndex,
-          includeArchitectural: includeArch,
-          includeElectricalLocacao: includeElecLoc,
-          includeElectricalCircuitos: includeElecCirc,
-          clientName: nameInp.value.trim() || 'Cliente Habita Studio',
-          clientPhone: phoneInp.value.trim() || '—',
-        });
+        const result = await withProcessing(
+          'A gerar PDF A3 oficial...',
+          async () => {
+            const { exportTechnicalA3Pdf } = await import('../logic/pdfExporter.ts');
+            return exportTechnicalA3Pdf(spec, {
+              floorIndex: this.activeFloorIndex,
+              includeArchitectural: includeArch,
+              includeElectricalLocacao: includeElecLoc,
+              includeElectricalCircuitos: includeElecCirc,
+              clientName: nameInp.value.trim() || 'Cliente Habita Studio',
+              clientPhone: phoneInp.value.trim() || '—',
+            });
+          },
+          'A montar pranchas e carimbo',
+        );
         const pagesNote = result.pageCount > 1 ? ` (${result.pageCount} pranchas A3)` : '';
         this.showToast(`PDF A3 baixado${pagesNote}: ${result.filename}`);
         this.pdfModalHostEl.innerHTML = '';
@@ -2829,13 +2895,19 @@ export class HabitaUI {
     this.downloadingTemplateIds.add(tpl.id);
     if (this.studioViewMode === 'vitrine') this.renderFloorplanEditor();
     try {
-      const spec = instantiateProjectTemplate(tpl);
-      const { exportTechnicalA3Pdf } = await import('../logic/pdfExporter.ts');
-      const result = await exportTechnicalA3Pdf(spec, {
-        floorIndex: 0,
-        clientName: this.getSignedInDisplayName() || 'Cliente Habita Studio',
-        clientPhone: this.serverPhone || this.emailUser?.phone || '—',
-      });
+      const result = await withProcessing(
+        'A gerar PDF A3 oficial...',
+        async () => {
+          const spec = instantiateProjectTemplate(tpl);
+          const { exportTechnicalA3Pdf } = await import('../logic/pdfExporter.ts');
+          return exportTechnicalA3Pdf(spec, {
+            floorIndex: 0,
+            clientName: this.getSignedInDisplayName() || 'Cliente Habita Studio',
+            clientPhone: this.serverPhone || this.emailUser?.phone || '—',
+          });
+        },
+        'A montar pranchas e carimbo',
+      );
       const pagesNote = result.pageCount > 1 ? ` (${result.pageCount} pisos completos)` : '';
       this.showToast(`PDF A3 baixado${pagesNote}: ${result.filename}`);
     } catch {
@@ -5328,17 +5400,19 @@ export class HabitaUI {
         btn.textContent = 'Salvando...';
       }
       try {
-        const res = await authFetch('/api/me/change-password', {
-          method: 'POST',
-          body: JSON.stringify({ currentPassword, newPassword }),
+        await withProcessing('A atualizar senha...', async () => {
+          const res = await authFetch('/api/me/change-password', {
+            method: 'POST',
+            body: JSON.stringify({ currentPassword, newPassword }),
+          });
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          if (!res.ok) {
+            this.showToast(data.error ?? 'Não foi possível alterar a senha.');
+            return;
+          }
+          changeForm.reset();
+          this.showToast('Senha alterada com sucesso!');
         });
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        if (!res.ok) {
-          this.showToast(data.error ?? 'Não foi possível alterar a senha.');
-          return;
-        }
-        changeForm.reset();
-        this.showToast('Senha alterada com sucesso!');
       } catch {
         this.showToast('Erro de ligação ao alterar senha.');
       } finally {

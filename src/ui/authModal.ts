@@ -10,6 +10,7 @@ import {
   validateRegisterInput,
 } from '../logic/validation.ts';
 import { createOfficialGoogleButton } from './driveGmailView.ts';
+import { withProcessing } from '../lib/loadingOverlay.ts';
 
 export interface AuthSignInResult {
   ok: boolean;
@@ -127,7 +128,11 @@ export function openAuthModal(
       errorMessage = '';
       render();
       try {
-        const result = await callbacks.onGoogleSignIn();
+        const result = await withProcessing(
+          'A conectar com o Google...',
+          () => callbacks.onGoogleSignIn(),
+          'Verificando autenticação',
+        );
         if (result.redirected) {
           return;
         }
@@ -364,12 +369,17 @@ export function openAuthModal(
         errorMessage = '';
         render();
         try {
-          const profile = await registerWithEmailPassword({
-            displayName,
-            phone,
-            email,
-            password,
-          });
+          const profile = await withProcessing(
+            'A criar sua conta...',
+            () =>
+              registerWithEmailPassword({
+                displayName,
+                phone,
+                email,
+                password,
+              }),
+            'A preparar seu cadastro',
+          );
           callbacks.onEmailAuthenticated(profile, true);
           close();
         } catch (err) {
@@ -388,7 +398,11 @@ export function openAuthModal(
         errorMessage = '';
         render();
         try {
-          const profile = await loginWithEmailPassword({ email, password });
+          const profile = await withProcessing(
+            'A entrar na conta...',
+            () => loginWithEmailPassword({ email, password }),
+            'A validar seus dados',
+          );
           callbacks.onEmailAuthenticated(profile, false);
           close();
         } catch (err) {
