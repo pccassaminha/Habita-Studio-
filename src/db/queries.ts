@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, ensureDatabaseSchema } from './index.ts';
 import { appInstallEvents, billingEntries, paymentSettings, projects, users } from './schema.ts';
 import {
   DEFAULT_PAYMENT_SETTINGS,
@@ -65,6 +65,7 @@ export interface BillingSummary {
 
 export async function getOrCreateUser(uid: string, email: string, displayName = '') {
   try {
+    await ensureDatabaseSchema();
     const normalizedEmail = email.trim().toLowerCase();
     const isDefaultAdmin = ADMIN_EMAILS.has(normalizedEmail);
     const result = await db
@@ -99,18 +100,24 @@ export async function registerEmailUser(params: {
   phone: string;
   passwordHash: string;
 }) {
+  await ensureDatabaseSchema();
   const normalizedEmail = params.email.trim().toLowerCase();
   const cleanName = params.displayName.trim().slice(0, 120);
   const cleanPhone = params.phone.trim().slice(0, 32);
 
   const existing = await db
-    .select({ id: users.id })
+    .select({ id: users.id, authProvider: users.authProvider })
     .from(users)
     .where(eq(users.email, normalizedEmail))
     .limit(1);
 
   if (existing.length > 0) {
-    const dupError = new Error('Já existe uma conta cadastrada com este e-mail.');
+    const isGoogle = existing[0]?.authProvider === 'google';
+    const dupError = new Error(
+      isGoogle
+        ? 'Este e-mail já está vinculado a uma conta Google. Clique em "Continuar com Google" para entrar.'
+        : 'Já existe uma conta cadastrada com este e-mail.',
+    );
     (dupError as { statusCode?: number }).statusCode = 409;
     throw dupError;
   }
@@ -254,6 +261,7 @@ export async function updateUserPasswordHash(userId: number, passwordHash: strin
 export async function findEmailUserForLogin(email: string) {
   const normalizedEmail = email.trim().toLowerCase();
   try {
+    await ensureDatabaseSchema();
     const rows = await db
       .select({
         ...SAFE_USER_COLUMNS,
@@ -266,6 +274,21 @@ export async function findEmailUserForLogin(email: string) {
   } catch (error) {
     console.error('Database findEmailUserForLogin failed:', error);
     throw new Error('Não foi possível verificar as credenciais.', { cause: error });
+  }
+}
+
+export async function findAccountProviderByEmail(email: string): Promise<string | null> {
+  const normalizedEmail = email.trim().toLowerCase();
+  try {
+    await ensureDatabaseSchema();
+    const rows = await db
+      .select({ authProvider: users.authProvider })
+      .from(users)
+      .where(eq(users.email, normalizedEmail))
+      .limit(1);
+    return rows[0]?.authProvider ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -758,6 +781,7 @@ const PAYMENT_SETTINGS_COLUMNS = {
 
 export async function getPaymentSettings(): Promise<PaymentSettings> {
   try {
+    await ensureDatabaseSchema();
     const rows = await db
       .select(PAYMENT_SETTINGS_COLUMNS)
       .from(paymentSettings)

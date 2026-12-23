@@ -1,9 +1,15 @@
 import 'dotenv/config';
-import express from 'express';
+import express, { type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
-import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  extractAuthToken,
+  requireAuth,
+  SESSION_COOKIE_NAME,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
+import { isDatabaseConfigured } from './src/db/index.ts';
 import {
   completeUserProfile,
   countAllProjects,
@@ -11,6 +17,7 @@ import {
   createProjectForUser,
   deleteArchivedUserTransaction,
   deleteProjectForUid,
+  findAccountProviderByEmail,
   findEmailUserForLogin,
   getAdminBootstrap,
   getAdminPwaMetrics,
@@ -57,7 +64,14 @@ import {
   type BuildingType,
   type ProjectModule,
 } from './src/logic/floorplan.ts';
-import { hashPassword, signSessionToken, verifyPassword } from './src/lib/sessionAuth.ts';
+import {
+  hashPassword,
+  isLocalSessionToken,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken,
+} from './src/lib/sessionAuth.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -95,6 +109,7 @@ if (allowedOrigins.size > 0) {
     const origin = String(req.headers.origin ?? '');
     if (origin && allowedOrigins.has(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
@@ -107,8 +122,44 @@ if (allowedOrigins.size > 0) {
   });
 }
 
+function isHttpsRequest(req: Request): boolean {
+  return req.secure || req.headers['x-forwarded-proto'] === 'https' || isProduction || isVercel;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${60 * 60 * 12}`,
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'habita-studio' });
+  res.json({
+    ok: true,
+    service: 'habita-studio',
+    dbConfigured: isDatabaseConfigured(),
+  });
 });
 
 function registerRoutes() {
@@ -125,9 +176,47 @@ function registerRoutes() {
   });
 
   // =========================================================================
-  // Email/Password Registration & Login (Cloud SQL PostgreSQL + scrypt)
+  // Email/Password Registration & Login (PostgreSQL + scrypt + HttpOnly Cookie)
   // =========================================================================
+  app.get('/api/auth/session', async (req, res) => {
+    const token = extractAuthToken(req);
+    if (!token) {
+      res.json({ user: null });
+      return;
+    }
+    try {
+      if (isLocalSessionToken(token)) {
+        const payload = verifySessionToken(token);
+        if (!payload) {
+          clearSessionCookie(req, res);
+          res.json({ user: null });
+          return;
+        }
+        const profile = await getOrCreateUser(payload.uid, payload.email, payload.name);
+        res.json({ user: profile, token });
+        return;
+      }
+      const decoded = await adminAuth.verifyIdToken(token);
+      const profile = await getOrCreateUser(decoded.uid, decoded.email ?? '', decoded.name ?? '');
+      res.json({ user: profile });
+    } catch {
+      res.json({ user: null });
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
   app.post('/api/auth/register', async (req, res) => {
+    if (!isDatabaseConfigured()) {
+      res.status(503).json({
+        error:
+          'Banco de dados não configurado no servidor. Configure DATABASE_URL (PostgreSQL) nas variáveis de ambiente.',
+      });
+      return;
+    }
     try {
       const displayName = normalizeOneLineName(String(req.body?.displayName ?? ''));
       const phone = normalizePhone(String(req.body?.phone ?? ''));
@@ -147,6 +236,7 @@ function registerRoutes() {
         email: user.email,
         name: user.displayName,
       });
+      setSessionCookie(req, res, token);
       res.status(201).json({ token, user });
     } catch (error: unknown) {
       const statusCode = (error as { statusCode?: number })?.statusCode ?? 500;
@@ -159,6 +249,13 @@ function registerRoutes() {
   });
 
   app.post('/api/auth/login', async (req, res) => {
+    if (!isDatabaseConfigured()) {
+      res.status(503).json({
+        error:
+          'Banco de dados não configurado no servidor. Configure DATABASE_URL (PostgreSQL) nas variáveis de ambiente.',
+      });
+      return;
+    }
     try {
       const email = String(req.body?.email ?? '').trim().toLowerCase();
       const password = String(req.body?.password ?? '');
@@ -169,7 +266,18 @@ function registerRoutes() {
       }
 
       const account = await findEmailUserForLogin(email);
-      if (!account || !verifyPassword(password, account.passwordHash)) {
+      if (!account) {
+        const existingProvider = await findAccountProviderByEmail(email);
+        if (existingProvider === 'google') {
+          res.status(401).json({
+            error: 'Esta conta foi criada com Google. Clique em "Continuar com Google" para entrar.',
+          });
+          return;
+        }
+        res.status(401).json({ error: 'E-mail ou senha inválidos.' });
+        return;
+      }
+      if (!verifyPassword(password, account.passwordHash)) {
         res.status(401).json({ error: 'E-mail ou senha inválidos.' });
         return;
       }
@@ -180,10 +288,13 @@ function registerRoutes() {
         email: safeUser.email,
         name: safeUser.displayName,
       });
+      setSessionCookie(req, res, token);
       res.json({ token, user: safeUser });
     } catch (error: unknown) {
       console.error('POST /api/auth/login failed:', error);
-      res.status(500).json({ error: 'Não foi possível entrar agora. Tente novamente.' });
+      res.status(503).json({
+        error: 'Banco de dados temporariamente indisponível no servidor. Verifique DATABASE_URL e tente novamente.',
+      });
     }
   });
 
@@ -1250,6 +1361,20 @@ function registerRoutes() {
 }
 
 registerRoutes();
+
+app.use('/api', (err: unknown, _req: Request, res: Response, _next: express.NextFunction) => {
+  console.error('Unhandled /api error:', err);
+  if (res.headersSent) return;
+  const status =
+    err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+      ? (err as { status: number }).status
+      : 500;
+  const message =
+    err instanceof Error && err.message
+      ? err.message
+      : 'Erro interno no servidor da API.';
+  res.status(status).json({ error: message });
+});
 
 async function startServer() {
   if (isProduction) {

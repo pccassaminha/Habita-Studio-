@@ -11,8 +11,14 @@ import {
 } from '../logic/validation.ts';
 import { createOfficialGoogleButton } from './driveGmailView.ts';
 
+export interface AuthSignInResult {
+  ok: boolean;
+  error?: string;
+  redirected?: boolean;
+}
+
 export interface AuthModalCallbacks {
-  onGoogleSignIn: () => Promise<boolean>;
+  onGoogleSignIn: () => Promise<AuthSignInResult>;
   onEmailAuthenticated: (profile: EmailAccountProfile, isNewAccount: boolean) => void;
 }
 
@@ -121,12 +127,20 @@ export function openAuthModal(
       errorMessage = '';
       render();
       try {
-        const ok = await callbacks.onGoogleSignIn();
-        if (ok) {
+        const result = await callbacks.onGoogleSignIn();
+        if (result.redirected) {
+          return;
+        }
+        if (result.ok) {
           close();
           return;
         }
-        errorMessage = 'Login com Google cancelado ou pop-up bloqueado.';
+        errorMessage = result.error || 'Login com Google cancelado ou pop-up bloqueado.';
+      } catch (err) {
+        errorMessage =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Login com Google cancelado ou pop-up bloqueado.';
       } finally {
         busy = false;
         if (document.body.contains(backdrop)) render();

@@ -7,6 +7,17 @@ function getSigningKey(): Buffer {
   if (envSecret && envSecret.length >= 16) {
     return crypto.createHash('sha256').update(envSecret).digest();
   }
+  const serverAnchor =
+    process.env['DATABASE_URL'] ||
+    process.env['POSTGRES_URL'] ||
+    process.env['SQL_PASSWORD'] ||
+    process.env['GEMINI_API_KEY'];
+  if (serverAnchor) {
+    return crypto
+      .createHash('sha256')
+      .update(`habita-studio-session-v1:${serverAnchor}`)
+      .digest();
+  }
   return EPHEMERAL_FALLBACK_KEY;
 }
 

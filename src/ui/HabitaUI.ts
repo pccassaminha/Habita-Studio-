@@ -64,13 +64,18 @@ import {
 } from '../logic/validation.ts';
 import {
   authFetch,
+  consumeGoogleRedirectResult,
+  formatGoogleAuthError,
   getWorkspaceAccessToken,
   resolveApiUrl,
+  restoreEmailSession,
+  signInWithGoogleAccount,
   signInWithGoogleWorkspace,
   signOutGoogle,
   subscribeAuth,
   type EmailAccountProfile,
 } from '../lib/firebase.ts';
+import type { AuthSignInResult } from './authModal.ts';
 import type {
   BackgroundPreset,
   HabitaXRScene,
@@ -689,7 +694,7 @@ export class HabitaUI {
       this.drivePromise = import('./driveGmailView.ts').then(({ createDriveGmailView }) => {
         const view = createDriveGmailView({
           onRequestGoogleSignIn: async () => {
-            await this.handleGoogleSignIn();
+            await this.handleConnectGoogleWorkspace();
           },
           getCurrentProjectPayload: () => ({
             title: this.currentFloorPlan.title,
@@ -1002,18 +1007,50 @@ export class HabitaUI {
     });
   }
 
+  private applyEmailProfileSession(profile: EmailAccountProfile) {
+    this.emailUser = profile;
+    this.googleUser = null;
+    this.workspaceToken = null;
+    this.serverRole = profile.role;
+    this.serverDisplayName = profile.displayName || '';
+    this.serverPhone = profile.phone || '';
+    this.serverApprovalStatus = profile.approvalStatus;
+    this.serverSelectedPaymentMethod = (profile.selectedPaymentMethod as PaymentMethod | null) ?? null;
+    this.serverPaymentConfirmedAt = profile.paymentConfirmedAt ?? null;
+    this.driveView?.setAuthState(null, null);
+  }
+
   private initAuthSubscription() {
+    void consumeGoogleRedirectResult()
+      .then((res) => {
+        if (res?.accessToken) {
+          this.workspaceToken = res.accessToken;
+        }
+      })
+      .catch((err) => {
+        this.showToast(formatGoogleAuthError(err));
+      });
+
     subscribeAuth(
       async (user, token) => {
         this.googleUser = user;
         this.emailUser = null;
         this.workspaceToken = token ?? getWorkspaceAccessToken();
         this.driveView?.setAuthState(user, this.workspaceToken);
-        await this.syncProfileFromServer();
+        const syncRes = await this.syncProfileFromServer();
+        if (!syncRes.ok && syncRes.error) {
+          this.showToast(syncRes.error);
+        }
         this.routeByGate('floorplan');
       },
-      () => {
+      async () => {
         if (!this.emailUser) {
+          const restored = await restoreEmailSession();
+          if (restored) {
+            this.applyEmailProfileSession(restored);
+            this.routeByGate('floorplan');
+            return;
+          }
           this.googleUser = null;
           this.workspaceToken = null;
           this.resetServerProfileState();
@@ -1024,10 +1061,16 @@ export class HabitaUI {
     );
   }
 
-  private async syncProfileFromServer() {
+  private async syncProfileFromServer(): Promise<{ ok: boolean; error?: string }> {
     try {
       const res = await authFetch('/api/me');
-      if (!res.ok) return;
+      if (!res.ok) {
+        const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+        return {
+          ok: false,
+          error: errPayload.error ?? `Erro ao sincronizar conta com o servidor (${res.status}).`,
+        };
+      }
       const data = (await res.json()) as {
         user?: {
           role: string;
@@ -1063,8 +1106,12 @@ export class HabitaUI {
           });
         }
       }
-    } catch {
-      // Non-fatal before sign-in
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Erro ao conectar com o servidor de contas.',
+      };
     }
   }
 
@@ -1167,15 +1214,23 @@ export class HabitaUI {
     }
   }
 
-  public async handleGoogleSignIn(): Promise<boolean> {
-    const locked = await runLockedAction('auth:google', async () => {
+  public async handleGoogleSignIn(): Promise<AuthSignInResult> {
+    const locked = await runLockedAction<AuthSignInResult>('auth:google', async () => {
       try {
-        const result = await signInWithGoogleWorkspace();
+        const result = await signInWithGoogleAccount();
+        if (result.redirected || !result.user) {
+          return { ok: false, redirected: true };
+        }
         this.googleUser = result.user;
         this.emailUser = null;
         this.workspaceToken = result.accessToken;
         this.driveView?.setAuthState(result.user, result.accessToken);
-        await this.syncProfileFromServer();
+        const syncRes = await this.syncProfileFromServer();
+        if (!syncRes.ok) {
+          const msg = syncRes.error ?? 'Não foi possível validar sua conta no servidor.';
+          this.showToast(msg);
+          return { ok: false, error: msg };
+        }
         this.routeByGate('floorplan');
         const gate = this.getAccessGate();
         if (gate === 'needs_profile') {
@@ -1185,13 +1240,30 @@ export class HabitaUI {
         } else {
           this.showToast(`Conectado com Google como ${result.user.email ?? 'Usuário Google'}.`);
         }
-        return true;
-      } catch {
-        this.showToast('Login com Google cancelado ou bloqueado. Permita pop-ups e tente novamente.');
-        return false;
+        return { ok: true };
+      } catch (err) {
+        const message = formatGoogleAuthError(err);
+        this.showToast(message);
+        return { ok: false, error: message };
       }
     });
-    return locked ?? false;
+    return locked ?? { ok: false, error: 'Aguarde o login em andamento.' };
+  }
+
+  private async handleConnectGoogleWorkspace(): Promise<void> {
+    await runLockedAction('auth:google-workspace', async () => {
+      try {
+        const result = await signInWithGoogleWorkspace();
+        this.googleUser = result.user;
+        this.emailUser = null;
+        this.workspaceToken = result.accessToken;
+        this.driveView?.setAuthState(result.user, result.accessToken);
+        await this.syncProfileFromServer();
+        this.showToast(`Google Drive e Gmail conectados para ${result.user.email ?? 'sua conta'}.`);
+      } catch (err) {
+        this.showToast(formatGoogleAuthError(err));
+      }
+    });
   }
 
   private async submitCompleteProfile(
