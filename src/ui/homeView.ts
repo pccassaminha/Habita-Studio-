@@ -22,7 +22,6 @@ import {
 import { createAutoHideScrollTopButton } from './scrollTopButton.ts';
 import { renderBookmarkIconSvg } from './saveIcon.ts';
 import heroArchBackdrop from '../assets/images/hero_arch_backdrop_1797993845722.jpg';
-import interiorDesignShowcase from '../assets/images/interior_design_showcase_1798018798304.jpg';
 
 export type HomeDemoPresetKey =
   | 'casa_terrea'
@@ -33,7 +32,7 @@ export type HomeDemoPresetKey =
 
 export interface HomeViewCallbacks {
   onOpenUserArea: (
-    subTab?: 'maquette' | 'floorplan' | 'interiores' | 'drive' | 'account',
+    subTab?: 'maquette' | 'floorplan' | 'drive' | 'account',
     presetKey?: HomeDemoPresetKey,
     template?: CatalogProjectTemplate,
   ) => void;
@@ -60,6 +59,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
   let activeStyle: ArchitecturalStyle = 'livre';
   let stageMode: '3d' | '2d' = '3d';
   let activeFloorIndex = 0;
+  let show3dDimensions = false;
   let showFurnitureLayer = false;
   let isoPreview: IsoPreviewCanvas | null = null;
   let savedTemplateIds = new Set<string>();
@@ -92,7 +92,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
   const canEnterStudio = () => accessGate === 'approved' || accessGate === 'admin';
 
   const handleRestrictedAction = (
-    subTab: 'maquette' | 'floorplan' | 'interiores' = 'maquette',
+    subTab: 'maquette' | 'floorplan' = 'maquette',
     template?: CatalogProjectTemplate,
     useDemoPreset = false,
   ) => {
@@ -147,6 +147,10 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
       controls3d.classList.toggle('hidden', stageMode !== '3d');
       controls2d.classList.toggle('hidden', stageMode !== '2d');
     }
+    const floor3dHostTop = wrapper.querySelector('[data-home-3d-floor-tabs]') as HTMLElement | null;
+    if (floor3dHostTop && stageMode !== '3d') {
+      floor3dHostTop.classList.add('hidden');
+    }
 
     if (stageMode === '3d' && stage3d) {
       if (!isoPreview) {
@@ -166,6 +170,39 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
           ? 'min-h-[34px] rounded-lg bg-[#165B68] px-2.5 py-1 text-[11px] font-semibold text-white normal-case whitespace-nowrap'
           : 'min-h-[34px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-[11px] font-medium text-[#2E3740] hover:bg-[#ECE8DF] normal-case whitespace-nowrap';
       });
+      const dimsBtn = wrapper.querySelector('[data-home-3d-dims]') as HTMLButtonElement | null;
+      if (dimsBtn) {
+        const activeDims = isoPreview.isShowingRoomDimensions();
+        dimsBtn.setAttribute('aria-pressed', String(activeDims));
+        dimsBtn.className = activeDims
+          ? 'min-h-[34px] shrink-0 rounded-lg bg-[#9A5A16] px-2.5 text-[11px] font-semibold text-white normal-case whitespace-nowrap'
+          : 'min-h-[34px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2.5 text-[11px] font-medium text-[#2E3740] hover:bg-[#ECE8DF] normal-case whitespace-nowrap';
+        dimsBtn.textContent = activeDims ? 'Dimensões: ON' : 'Dimensões';
+      }
+      const floor3dHost = wrapper.querySelector('[data-home-3d-floor-tabs]') as HTMLElement | null;
+      if (floor3dHost) {
+        if (spec.stories > 1) {
+          floor3dHost.classList.remove('hidden');
+          const curFloor = isoPreview.getActiveFloor();
+          const isExt = modeNow === 'exterior';
+          const btns = Array.from({ length: spec.stories }, (_, fi) => {
+            const sel = !isExt && fi === curFloor;
+            return `<button type="button" data-home-3d-floor-idx="${fi}" class="min-h-[30px] shrink-0 rounded-md px-2.5 py-0.5 text-[11px] font-semibold normal-case whitespace-nowrap ${sel ? 'bg-[#165B68] text-white' : 'border border-[#D4CFC4] bg-[#FAF8F3] text-[#4E5A65] hover:bg-[#ECE8DF]'}">${getFloorName(fi)}</button>`;
+          }).join('');
+          floor3dHost.innerHTML = `<span class="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-[#6A7580] mr-0.5">Piso:</span>${btns}`;
+          floor3dHost.querySelectorAll<HTMLButtonElement>('[data-home-3d-floor-idx]').forEach((fbtn) => {
+            fbtn.addEventListener('click', () => {
+              const idx = Number.parseInt(fbtn.dataset.home3dFloorIdx ?? '0', 10) || 0;
+              activeFloorIndex = idx;
+              isoPreview?.setActiveFloor(idx);
+              updateShowcase();
+            });
+          });
+        } else {
+          floor3dHost.classList.add('hidden');
+          floor3dHost.innerHTML = '';
+        }
+      }
     }
 
     if (stageMode === '2d' && stage2d) {
@@ -379,61 +416,72 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
                   ></div>
                 </div>
 
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 pt-0.5 min-w-0">
-                  <div class="space-y-1.5 min-w-0">
-                    <div data-home-demo-meta class="font-mono-tech text-[10px] sm:text-[11px] text-[#4E5A65] tabular-nums truncate"></div>
-                    <div data-home-3d-controls class="flex flex-wrap items-center gap-1.5">
-                      <button type="button" data-home-view-mode="exterior">Por fora</button>
-                      <button type="button" data-home-view-mode="interior">Por dentro</button>
-                      <button type="button" data-home-view-mode="top">De cima</button>
-                      <button
-                        type="button"
-                        data-home-iso-zoom-out
-                        aria-label="Afastar maquete 3D"
-                        class="min-h-[34px] min-w-[34px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2 text-sm font-bold text-[#2E3740] hover:bg-[#ECE8DF]"
-                      >
-                        −
-                      </button>
-                      <button
-                        type="button"
-                        data-home-iso-zoom-in
-                        aria-label="Aproximar maquete 3D"
-                        class="min-h-[34px] min-w-[34px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2 text-sm font-bold text-[#2E3740] hover:bg-[#ECE8DF]"
-                      >
-                        +
-                      </button>
-                      <button
-                        type="button"
-                        data-home-iso-rotate
-                        class="min-h-[34px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2.5 text-[11px] font-medium text-[#2E3740] hover:bg-[#ECE8DF] normal-case whitespace-nowrap"
-                      >
-                        Girar
-                      </button>
-                    </div>
-                    <div data-home-2d-controls class="hidden flex flex-wrap items-center gap-2.5">
-                      <div data-home-floor-tabs class="hidden flex items-center gap-1 overflow-x-auto no-scrollbar"></div>
-                      <button
-                        type="button"
-                        data-home-toggle-furn
-                        class="text-xs font-medium text-[#165B68] hover:underline normal-case whitespace-nowrap"
-                      >
-                        Mostrar mobiliário
-                      </button>
-                    </div>
+                <div class="space-y-2.5 pt-0.5 min-w-0">
+                  <div class="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                    <div data-home-demo-meta class="font-mono-tech text-[10px] sm:text-[11px] text-[#4E5A65] tabular-nums"></div>
+                    <div data-home-3d-floor-tabs class="hidden flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0" role="group" aria-label="Escolher piso na maquete 3D"></div>
                   </div>
 
-                  <div class="grid grid-cols-1 sm:flex items-center gap-2 shrink-0 w-full sm:w-auto">
+                  <div data-home-3d-controls class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" data-home-view-mode="exterior">Por fora</button>
+                    <button type="button" data-home-view-mode="interior">Por dentro</button>
+                    <button type="button" data-home-view-mode="top">De cima</button>
+                    <button
+                      type="button"
+                      data-home-3d-dims
+                      aria-pressed="false"
+                      class="min-h-[34px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2.5 text-[11px] font-medium text-[#2E3740] hover:bg-[#ECE8DF] normal-case whitespace-nowrap"
+                    >
+                      Dimensões
+                    </button>
+                    <button
+                      type="button"
+                      data-home-iso-zoom-out
+                      aria-label="Afastar maquete 3D"
+                      class="min-h-[34px] min-w-[34px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2 text-sm font-bold text-[#2E3740] hover:bg-[#ECE8DF]"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      data-home-iso-zoom-in
+                      aria-label="Aproximar maquete 3D"
+                      class="min-h-[34px] min-w-[34px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2 text-sm font-bold text-[#2E3740] hover:bg-[#ECE8DF]"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      data-home-iso-rotate
+                      class="min-h-[34px] shrink-0 rounded-lg border border-[#D4CFC4] bg-white px-2.5 text-[11px] font-medium text-[#2E3740] hover:bg-[#ECE8DF] normal-case whitespace-nowrap"
+                    >
+                      Girar
+                    </button>
+                  </div>
+
+                  <div data-home-2d-controls class="hidden flex flex-wrap items-center justify-between gap-2.5">
+                    <div data-home-floor-tabs class="hidden flex items-center gap-1 overflow-x-auto no-scrollbar"></div>
+                    <button
+                      type="button"
+                      data-home-toggle-furn
+                      class="text-xs font-medium text-[#165B68] hover:underline normal-case whitespace-nowrap"
+                    >
+                      Mostrar mobiliário
+                    </button>
+                  </div>
+
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
                     <button
                       type="button"
                       data-home-edit-demo
-                      class="min-h-[42px] w-full sm:w-auto rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case text-center"
+                      class="min-h-[40px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case text-center whitespace-nowrap"
                     >
                       ${editLabel}
                     </button>
                     <button
                       type="button"
                       data-home-3d-demo
-                      class="min-h-[42px] w-full sm:w-auto rounded-lg bg-[#1D232A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#2F3944] normal-case text-center"
+                      class="min-h-[40px] w-full rounded-lg bg-[#1D232A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#2F3944] normal-case text-center whitespace-nowrap"
                     >
                       ${xrLabel}
                     </button>
@@ -470,107 +518,6 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
 
             <div data-home-catalog-grid class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
           </div>
-
-          <!-- Promotional Showcase: Interior Design Studio (What's Included, no separate price shown) -->
-          <section
-            aria-label="Destaque do Módulo Design de Interiores"
-            data-home-interior-promo="true"
-            class="overflow-hidden rounded-2xl border border-[#DED9CF] bg-white shadow-[0_12px_36px_-22px_rgba(29,35,42,0.35)]"
-          >
-            <div class="grid gap-0 lg:grid-cols-12 items-stretch">
-              <div class="lg:col-span-6 flex flex-col bg-[#1D232A]">
-                <div class="relative flex-1 min-h-[220px] sm:min-h-[290px] overflow-hidden">
-                  <img
-                    src="${interiorDesignShowcase}"
-                    alt="Exemplo de sala de estar e jantar decorada no estilo Moderno Quente gerada com base na planta"
-                    loading="lazy"
-                    decoding="async"
-                    referrerpolicy="no-referrer"
-                    class="h-full w-full object-cover object-center"
-                  />
-                </div>
-                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#171C22] px-4 py-3 text-[11px] text-[#D7DFE6]">
-                  <span class="font-medium text-white">Exemplo: Sala de Estar &amp; Jantar · Moderno Quente</span>
-                  <span class="flex items-center gap-1.5" aria-label="Paleta Areia e Terracota">
-                    <span class="inline-block h-3 w-3 rounded-full border border-white/30" style="background:#F2ECE1"></span>
-                    <span class="inline-block h-3 w-3 rounded-full border border-white/30" style="background:#C47A53"></span>
-                    <span class="inline-block h-3 w-3 rounded-full border border-white/30" style="background:#2F3A3F"></span>
-                    <span class="font-mono-tech text-[10px] text-[#AEB9C4]">Areia &amp; Terracota</span>
-                  </span>
-                </div>
-              </div>
-
-              <div class="lg:col-span-6 p-5 sm:p-7 md:p-8 flex flex-col justify-between gap-5">
-                <div class="space-y-3">
-                  <p class="font-mono-tech text-[11px] font-semibold uppercase tracking-[0.14em] text-[#9A5A16]">
-                    Novidade · Módulo Adicional no Estúdio
-                  </p>
-                  <h2
-                    class="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#1D232A] leading-snug"
-                    style="text-wrap: balance;"
-                  >
-                    Design de Interiores fotorrealista a partir da sua planta
-                  </h2>
-                  <p class="text-sm leading-relaxed text-[#55606B]">
-                    Antes de comprar tintas, pisos ou mobiliário, visualize como cada divisão da sua casa vai ficar por dentro — com as cores, materiais e iluminação que escolher.
-                  </p>
-
-                  <div class="pt-1">
-                    <div class="text-xs font-bold uppercase tracking-wide text-[#165B68]">
-                      O que está incluído neste módulo
-                    </div>
-                    <ul class="mt-2.5 grid gap-2.5 sm:grid-cols-2 text-xs text-[#2E3740]">
-                      <li class="rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-3 space-y-0.5">
-                        <div class="font-semibold text-[#1D232A]">Baseado na planta real</div>
-                        <p class="text-[11px] leading-relaxed text-[#55606B]">
-                          Lê automaticamente os cómodos, medidas em m², janelas e mobiliário do seu projeto.
-                        </p>
-                      </li>
-                      <li class="rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-3 space-y-0.5">
-                        <div class="font-semibold text-[#1D232A]">6 estilos e cores livres</div>
-                        <p class="text-[11px] leading-relaxed text-[#55606B]">
-                          Moderno Quente, Luxo, Tropical, Industrial, paletas prontas e cores exatas para paredes.
-                        </p>
-                      </li>
-                      <li class="rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-3 space-y-0.5">
-                        <div class="font-semibold text-[#1D232A]">Pisos, luz e ângulos</div>
-                        <p class="text-[11px] leading-relaxed text-[#55606B]">
-                          Porcelanato, madeira ou mármore; luz da manhã, entardecer dourado ou LED noturno.
-                        </p>
-                      </li>
-                      <li class="rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-3 space-y-0.5">
-                        <div class="font-semibold text-[#1D232A]">Ajustes ao vivo e PNG</div>
-                        <p class="text-[11px] leading-relaxed text-[#55606B]">
-                          Peça alterações mantendo a perspetiva (paredes, sofá, cortinas) e baixe em alta definição.
-                        </p>
-                      </li>
-                    </ul>
-                  </div>
-                </div>
-
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-[#EAE5DA] pt-4">
-                  <span class="text-[11px] text-[#606B76]">
-                    Funcionalidade opcional · Disponível para desbloqueio dentro do Meu Estúdio
-                  </span>
-                  <button
-                    type="button"
-                    data-home-open-interiores
-                    class="min-h-[42px] w-full sm:w-auto rounded-xl bg-[#9A5A16] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#7D4912] transition-colors normal-case whitespace-nowrap text-center shrink-0"
-                  >
-                    ${
-                      canEnterStudio()
-                        ? 'Explorar Design de Interiores'
-                        : accessGate === 'pending_payment'
-                          ? 'Continuar para Pagamento'
-                          : accessGate === 'needs_profile'
-                            ? 'Completar Cadastro'
-                            : 'Criar Conta e Descobrir'
-                    }
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
 
           <!-- 3 Calm Steps -->
           <div class="border-t border-[#DED9CF] pt-10">
@@ -800,6 +747,12 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
       isoPreview?.rotateStep(0.6);
     });
 
+    wrapper.querySelector('[data-home-3d-dims]')?.addEventListener('click', () => {
+      show3dDimensions = !show3dDimensions;
+      isoPreview?.setShowRoomDimensions(show3dDimensions);
+      updateShowcase();
+    });
+
     wrapper.querySelector('[data-home-iso-cutaway]')?.addEventListener('click', () => {
       isoPreview?.toggleCutaway();
       updateShowcase();
@@ -828,10 +781,6 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
 
     wrapper.querySelector('[data-home-offer-cta]')?.addEventListener('click', () => {
       handleRestrictedAction('maquette');
-    });
-
-    wrapper.querySelector('[data-home-open-interiores]')?.addEventListener('click', () => {
-      handleRestrictedAction('interiores');
     });
 
     wrapper.querySelector('[data-footer-login]')?.addEventListener('click', () => {

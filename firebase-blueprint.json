@@ -1,0 +1,435 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile containing PII, access approval status, payment confirmation, Google Drive folder reference, and PWA status.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "User email address (PII)."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Full display name (first and last name)."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Phone or WhatsApp number (PII)."
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google", "email"],
+          "description": "Authentication provider identifier."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"],
+          "description": "RBAC role controlled exclusively by admins or bootstrapped admin email."
+        },
+        "approvalStatus": {
+          "type": "string",
+          "enum": ["pendente", "aprovado", "arquivado"],
+          "description": "Paid access gate controlled exclusively by admins."
+        },
+        "selectedPaymentMethod": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Selected Angola payment method (multicaixa_express, iban, referencia)."
+        },
+        "paymentConfirmedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp when the user clicked confirm payment."
+        },
+        "paymentReference": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional payment receipt reference code."
+        },
+        "driveFolderId": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Google Drive folder ID created for storing user projects."
+        },
+        "pwaInstalled": {
+          "type": "boolean",
+          "description": "Whether the user has installed the PWA."
+        },
+        "pwaPlatform": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Detected device platform for PWA."
+        },
+        "pwaInstalledAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp when PWA installation was recorded."
+        },
+        "pwaLastSeenAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp when PWA was last opened."
+        },
+        "pwaNotificationsEnabled": {
+          "type": "boolean",
+          "description": "Whether notifications are enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "phone",
+        "authProvider",
+        "role",
+        "approvalStatus",
+        "selectedPaymentMethod",
+        "paymentReference",
+        "driveFolderId",
+        "pwaInstalled",
+        "pwaPlatform",
+        "pwaNotificationsEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin grant marker keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "User architectural floor plan and 3D maquette project stored under its owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "projectType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "driveFileId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "driveWebViewLink": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "payloadJson": {
+          "type": "string",
+          "maxLength": 450000,
+          "description": "Serialized architectural FloorPlanSpec bounded safely below Firestore 1MB limit."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "projectType",
+        "driveFileId",
+        "driveWebViewLink",
+        "summary",
+        "payloadJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicPlanConfig": {
+      "title": "PublicPlanConfig",
+      "description": "Non-sensitive public pricing displayed on the landing page.",
+      "type": "object",
+      "properties": {
+        "planPriceKz": {
+          "type": "integer",
+          "description": "Single-payment launch price in Angolan Kwanza."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["planPriceKz", "updatedAt"]
+    },
+    "PaymentSettings": {
+      "title": "PaymentSettings",
+      "description": "Angola bank, Multicaixa Express, Reference, and WhatsApp payment details readable by authenticated users and editable by admins only.",
+      "type": "object",
+      "properties": {
+        "planPriceKz": {
+          "type": "integer"
+        },
+        "iban": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "ibanHolder": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "bankName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "multicaixaExpressNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "referenceEntityCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "referenceEntityName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "referenceNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "whatsappSupportNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "planPriceKz",
+        "iban",
+        "ibanHolder",
+        "bankName",
+        "multicaixaExpressNumber",
+        "referenceEntityCode",
+        "referenceEntityName",
+        "referenceNumber",
+        "whatsappSupportNumber",
+        "updatedAt"
+      ]
+    },
+    "BillingEntry": {
+      "title": "BillingEntry",
+      "description": "Admin-managed revenue entry created when approving a user payment.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "amountKz": {
+          "type": "integer"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "paidAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "amountKz",
+        "paymentMethod",
+        "source",
+        "notes",
+        "paidAt",
+        "createdAt"
+      ]
+    },
+    "AppInstallEvent": {
+      "title": "AppInstallEvent",
+      "description": "PWA install or opened event linked to an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["installed", "opened", "notifications_enabled", "notifications_disabled"]
+        },
+        "platform": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "eventType", "platform", "createdAt"]
+    },
+    "DownloadEvent": {
+      "title": "DownloadEvent",
+      "description": "Append-only audit record created whenever a user downloads or exports a project.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "userEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "projectTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "projectType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "format": {
+          "type": "string",
+          "enum": ["pdf_a3", "png_3d", "svg_2d", "drive_pdf"]
+        },
+        "plotSummary": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "userEmail",
+        "projectTitle",
+        "projectType",
+        "format",
+        "plotSummary",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles keyed by Firebase Auth UID (PII isolated to owner and admin)."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Architectural projects owned by the parent user."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin allowlist records."
+    },
+    "/settings/public_plan": {
+      "schema": { "$ref": "#/entities/PublicPlanConfig" },
+      "description": "Publicly readable launch price (planPriceKz)."
+    },
+    "/settings/payment": {
+      "schema": { "$ref": "#/entities/PaymentSettings" },
+      "description": "Payment instructions readable by authenticated users and writable by admins only."
+    },
+    "/billing_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/BillingEntry" },
+      "description": "Admin-only billing/approval ledger."
+    },
+    "/app_install_events/{eventId}": {
+      "schema": { "$ref": "#/entities/AppInstallEvent" },
+      "description": "PWA install telemetry events writable by owning user and readable by admins."
+    },
+    "/download_events/{eventId}": {
+      "schema": { "$ref": "#/entities/DownloadEvent" },
+      "description": "Append-only project download/extraction history writable by owning user and readable by admins."
+    }
+  }
+}

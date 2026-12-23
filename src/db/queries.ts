@@ -1,11 +1,9 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, gte, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { db, ensureDatabaseSchema } from './index.ts';
 import {
   appInstallEvents,
   billingEntries,
-  interiorGenerationLogs,
-  interiorRenders,
   paymentSettings,
   projects,
   users,
@@ -15,11 +13,6 @@ import {
   type PaymentMethod,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
-import {
-  computeExpiresAt,
-  evaluateGenerationQuota,
-  evaluateStorageQuota,
-} from '../logic/interiorQuota.ts';
 
 const ADMIN_EMAILS = new Set(['grupocassaminha@gmail.com']);
 
@@ -35,9 +28,6 @@ const SAFE_USER_COLUMNS = {
   selectedPaymentMethod: users.selectedPaymentMethod,
   paymentConfirmedAt: users.paymentConfirmedAt,
   paymentReference: users.paymentReference,
-  interiorAccessStatus: users.interiorAccessStatus,
-  interiorPaymentMethod: users.interiorPaymentMethod,
-  interiorPaymentConfirmedAt: users.interiorPaymentConfirmedAt,
   driveFolderId: users.driveFolderId,
   pwaInstalled: users.pwaInstalled,
   pwaPlatform: users.pwaPlatform,
@@ -93,7 +83,6 @@ export async function getOrCreateUser(uid: string, email: string, displayName = 
         authProvider: uid.startsWith('email:') ? 'email' : 'google',
         role: isDefaultAdmin ? 'admin' : 'user',
         approvalStatus: isDefaultAdmin ? 'aprovado' : 'pendente',
-        interiorAccessStatus: isDefaultAdmin ? 'aprovado' : 'bloqueado',
       })
       .onConflictDoUpdate({
         target: users.uid,
@@ -154,7 +143,6 @@ export async function registerEmailUser(params: {
         passwordHash: params.passwordHash,
         role: isDefaultAdmin ? 'admin' : 'user',
         approvalStatus: isDefaultAdmin ? 'aprovado' : 'pendente',
-        interiorAccessStatus: isDefaultAdmin ? 'aprovado' : 'bloqueado',
       })
       .returning(SAFE_USER_COLUMNS);
     return result[0];
@@ -354,31 +342,6 @@ export async function recordUserPaymentConfirmation(
   }
 }
 
-export async function recordUserInteriorPaymentConfirmation(
-  uid: string,
-  method: PaymentMethod,
-) {
-  try {
-    const now = new Date();
-    const result = await db
-      .update(users)
-      .set({
-        interiorAccessStatus: 'pendente',
-        interiorPaymentMethod: method,
-        interiorPaymentConfirmedAt: now,
-        updatedAt: now,
-      })
-      .where(eq(users.uid, uid))
-      .returning(SAFE_USER_COLUMNS);
-    return result[0] ?? null;
-  } catch (error) {
-    console.error('Database recordUserInteriorPaymentConfirmation failed:', error);
-    throw new Error('Não foi possível registrar o pedido de desbloqueio de Interiores.', {
-      cause: error,
-    });
-  }
-}
-
 export async function updateUserDriveFolder(uid: string, driveFolderId: string) {
   try {
     const result = await db
@@ -422,9 +385,6 @@ export async function listUsersLight() {
         approvalStatus: users.approvalStatus,
         selectedPaymentMethod: users.selectedPaymentMethod,
         paymentConfirmedAt: users.paymentConfirmedAt,
-        interiorAccessStatus: users.interiorAccessStatus,
-        interiorPaymentMethod: users.interiorPaymentMethod,
-        interiorPaymentConfirmedAt: users.interiorPaymentConfirmedAt,
         pwaInstalled: users.pwaInstalled,
       })
       .from(users)
@@ -518,79 +478,6 @@ export async function setUserApprovalStatus(
   } catch (error) {
     console.error('Database approval status update failed:', error);
     throw new Error('Não foi possível atualizar o status de aprovação.', { cause: error });
-  }
-}
-
-export async function setUserInteriorApprovalStatus(
-  userId: number,
-  interiorAccessStatus: 'bloqueado' | 'pendente' | 'aprovado' | 'arquivado',
-  billing?: {
-    amountKz?: number;
-    paymentMethod?: PaymentMethod;
-    notes?: string;
-  },
-) {
-  try {
-    return await db.transaction(async (tx) => {
-      const existingRows = await tx
-        .select(SAFE_USER_COLUMNS)
-        .from(users)
-        .where(eq(users.id, userId))
-        .limit(1);
-      const existing = existingRows[0];
-      if (!existing) return null;
-
-      const updatedRows = await tx
-        .update(users)
-        .set({
-          interiorAccessStatus,
-          updatedAt: new Date(),
-        })
-        .where(eq(users.id, userId))
-        .returning(SAFE_USER_COLUMNS);
-
-      const updated = updatedRows[0] ?? null;
-
-      const safeAmount =
-        typeof billing?.amountKz === 'number' &&
-        Number.isFinite(billing.amountKz) &&
-        billing.amountKz > 0
-          ? Math.round(billing.amountKz)
-          : 0;
-
-      if (
-        updated &&
-        interiorAccessStatus === 'aprovado' &&
-        existing.interiorAccessStatus !== 'aprovado' &&
-        safeAmount > 0
-      ) {
-        const method: PaymentMethod =
-          billing?.paymentMethod ??
-          (existing.interiorPaymentMethod === 'transferencia_iban' ||
-          existing.interiorPaymentMethod === 'referencia' ||
-          existing.interiorPaymentMethod === 'multicaixa_express'
-            ? existing.interiorPaymentMethod
-            : 'multicaixa_express');
-
-        await tx.insert(billingEntries).values({
-          userId: updated.id,
-          amountKz: safeAmount,
-          paymentMethod: method,
-          source: 'desbloqueio_interiores',
-          notes: (
-            billing?.notes ?? 'Desbloqueio Módulo Design de Interiores aprovado pelo administrador'
-          ).slice(0, 240),
-          paidAt: new Date(),
-        });
-      }
-
-      return updated;
-    });
-  } catch (error) {
-    console.error('Database interior approval status update failed:', error);
-    throw new Error('Não foi possível atualizar o acesso ao módulo Design de Interiores.', {
-      cause: error,
-    });
   }
 }
 
@@ -888,11 +775,6 @@ export async function deleteProjectForUid(uid: string, projectId: number) {
 
 const PAYMENT_SETTINGS_COLUMNS = {
   planPriceKz: paymentSettings.planPriceKz,
-  interiorPriceKz: paymentSettings.interiorPriceKz,
-  interiorMaxUploadKb: paymentSettings.interiorMaxUploadKb,
-  interiorStorageQuotaMb: paymentSettings.interiorStorageQuotaMb,
-  interiorRetentionDays: paymentSettings.interiorRetentionDays,
-  interiorMonthlyGenLimit: paymentSettings.interiorMonthlyGenLimit,
   iban: paymentSettings.iban,
   ibanHolder: paymentSettings.ibanHolder,
   bankName: paymentSettings.bankName,
@@ -941,11 +823,6 @@ export async function savePaymentSettings(next: PaymentSettings): Promise<Paymen
         .update(paymentSettings)
         .set({
           planPriceKz: next.planPriceKz,
-          interiorPriceKz: next.interiorPriceKz,
-          interiorMaxUploadKb: next.interiorMaxUploadKb,
-          interiorStorageQuotaMb: next.interiorStorageQuotaMb,
-          interiorRetentionDays: next.interiorRetentionDays,
-          interiorMonthlyGenLimit: next.interiorMonthlyGenLimit,
           iban: next.iban,
           ibanHolder: next.ibanHolder,
           bankName: next.bankName,
@@ -1168,231 +1045,4 @@ export async function getAdminPwaMetrics(): Promise<AdminPwaMetrics> {
       recentEvents: [],
     };
   }
-}
-
-// =========================================================================
-// Interior Design Gallery Storage, Auto-Expiration (30d) & Usage Quotas
-// =========================================================================
-
-export interface InteriorQuotaStatus {
-  usedBytes: number;
-  quotaBytes: number;
-  remainingBytes: number;
-  percentUsed: number;
-  savedCount: number;
-  usedThisMonth: number;
-  monthlyLimit: number;
-  remainingGenerations: number;
-  isUnlimited: boolean;
-  maxUploadKb: number;
-  storageQuotaMb: number;
-  retentionDays: number;
-}
-
-export interface SavedInteriorRenderRow {
-  id: number;
-  roomName: string;
-  dimensionsLabel: string;
-  styleLabel: string;
-  paletteLabel: string;
-  aspectRatio: string;
-  editNote: string;
-  mimeType: string;
-  imageDataUrl: string;
-  sizeBytes: number;
-  createdAt: Date | string;
-  expiresAt: Date | string;
-}
-
-export async function purgeExpiredInteriorRenders(): Promise<number> {
-  try {
-    await ensureDatabaseSchema();
-    const now = new Date();
-    const deleted = await db
-      .delete(interiorRenders)
-      .where(lte(interiorRenders.expiresAt, now))
-      .returning({ id: interiorRenders.id });
-    return deleted.length;
-  } catch (error) {
-    console.error('Database purgeExpiredInteriorRenders failed:', error);
-    return 0;
-  }
-}
-
-export async function getInteriorQuotaStatusForUser(
-  userId: number,
-  role: string,
-  settings: PaymentSettings,
-): Promise<InteriorQuotaStatus> {
-  await ensureDatabaseSchema();
-  const now = new Date();
-  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0));
-
-  const [[storageRow], [genRow]] = await Promise.all([
-    db
-      .select({
-        usedBytes: sql<number>`COALESCE(SUM(${interiorRenders.sizeBytes}), 0)::int`,
-        savedCount: sql<number>`COUNT(*)::int`,
-      })
-      .from(interiorRenders)
-      .where(and(eq(interiorRenders.userId, userId), gte(interiorRenders.expiresAt, now))),
-    db
-      .select({
-        usedThisMonth: sql<number>`COUNT(*)::int`,
-      })
-      .from(interiorGenerationLogs)
-      .where(
-        and(
-          eq(interiorGenerationLogs.userId, userId),
-          gte(interiorGenerationLogs.createdAt, monthStart),
-        ),
-      ),
-  ]);
-
-  const storageEval = evaluateStorageQuota(
-    storageRow?.usedBytes ?? 0,
-    settings.interiorStorageQuotaMb,
-  );
-  const genEval = evaluateGenerationQuota({
-    role,
-    usedThisMonth: genRow?.usedThisMonth ?? 0,
-    monthlyLimit: settings.interiorMonthlyGenLimit,
-  });
-
-  return {
-    usedBytes: storageEval.usedBytes,
-    quotaBytes: storageEval.quotaBytes,
-    remainingBytes: storageEval.remainingBytes,
-    percentUsed: storageEval.percentUsed,
-    savedCount: storageRow?.savedCount ?? 0,
-    usedThisMonth: genEval.usedThisMonth,
-    monthlyLimit: genEval.monthlyLimit,
-    remainingGenerations: genEval.remaining,
-    isUnlimited: genEval.isUnlimited,
-    maxUploadKb: settings.interiorMaxUploadKb,
-    storageQuotaMb: settings.interiorStorageQuotaMb,
-    retentionDays: settings.interiorRetentionDays,
-  };
-}
-
-export async function listInteriorRendersForUser(userId: number): Promise<{
-  renders: SavedInteriorRenderRow[];
-  purgedCount: number;
-}> {
-  const purgedCount = await purgeExpiredInteriorRenders();
-  const now = new Date();
-  const rows = await db
-    .select({
-      id: interiorRenders.id,
-      roomName: interiorRenders.roomName,
-      dimensionsLabel: interiorRenders.dimensionsLabel,
-      styleLabel: interiorRenders.styleLabel,
-      paletteLabel: interiorRenders.paletteLabel,
-      aspectRatio: interiorRenders.aspectRatio,
-      editNote: interiorRenders.editNote,
-      mimeType: interiorRenders.mimeType,
-      imageDataUrl: interiorRenders.imageDataUrl,
-      sizeBytes: interiorRenders.sizeBytes,
-      createdAt: interiorRenders.createdAt,
-      expiresAt: interiorRenders.expiresAt,
-    })
-    .from(interiorRenders)
-    .where(and(eq(interiorRenders.userId, userId), gte(interiorRenders.expiresAt, now)))
-    .orderBy(desc(interiorRenders.createdAt))
-    .limit(30);
-
-  return { renders: rows, purgedCount };
-}
-
-export async function saveInteriorRenderForUser(params: {
-  userId: number;
-  roomName: string;
-  dimensionsLabel: string;
-  styleLabel: string;
-  paletteLabel: string;
-  aspectRatio: string;
-  editNote: string;
-  mimeType: string;
-  imageDataUrl: string;
-  storageQuotaMb: number;
-  retentionDays: number;
-}): Promise<SavedInteriorRenderRow> {
-  await purgeExpiredInteriorRenders();
-  const now = new Date();
-  const sizeBytes = Buffer.byteLength(params.imageDataUrl, 'utf8');
-
-  const [usage] = await db
-    .select({
-      usedBytes: sql<number>`COALESCE(SUM(${interiorRenders.sizeBytes}), 0)::int`,
-    })
-    .from(interiorRenders)
-    .where(and(eq(interiorRenders.userId, params.userId), gte(interiorRenders.expiresAt, now)));
-
-  const quotaEval = evaluateStorageQuota(usage?.usedBytes ?? 0, params.storageQuotaMb, sizeBytes);
-  if (!quotaEval.canStore) {
-    const err = new Error(
-      `Limite de armazenamento atingido (${params.storageQuotaMb} MB). Elimine alguma imagem antiga da sua galeria para guardar novas.`,
-    );
-    (err as { statusCode?: number; code?: string }).statusCode = 413;
-    (err as { statusCode?: number; code?: string }).code = 'STORAGE_QUOTA_EXCEEDED';
-    throw err;
-  }
-
-  const expiresAt = computeExpiresAt(now, params.retentionDays);
-  const inserted = await db
-    .insert(interiorRenders)
-    .values({
-      userId: params.userId,
-      roomName: params.roomName.slice(0, 100) || 'Ambiente',
-      dimensionsLabel: params.dimensionsLabel.slice(0, 120),
-      styleLabel: params.styleLabel.slice(0, 80),
-      paletteLabel: params.paletteLabel.slice(0, 80),
-      aspectRatio: params.aspectRatio.slice(0, 16),
-      editNote: params.editNote.slice(0, 260),
-      mimeType: params.mimeType.slice(0, 32),
-      imageDataUrl: params.imageDataUrl,
-      sizeBytes,
-      createdAt: now,
-      expiresAt,
-    })
-    .returning({
-      id: interiorRenders.id,
-      roomName: interiorRenders.roomName,
-      dimensionsLabel: interiorRenders.dimensionsLabel,
-      styleLabel: interiorRenders.styleLabel,
-      paletteLabel: interiorRenders.paletteLabel,
-      aspectRatio: interiorRenders.aspectRatio,
-      editNote: interiorRenders.editNote,
-      mimeType: interiorRenders.mimeType,
-      imageDataUrl: interiorRenders.imageDataUrl,
-      sizeBytes: interiorRenders.sizeBytes,
-      createdAt: interiorRenders.createdAt,
-      expiresAt: interiorRenders.expiresAt,
-    });
-
-  return inserted[0];
-}
-
-export async function deleteInteriorRenderForUser(
-  userId: number,
-  renderId: number,
-): Promise<boolean> {
-  await ensureDatabaseSchema();
-  const deleted = await db
-    .delete(interiorRenders)
-    .where(and(eq(interiorRenders.id, renderId), eq(interiorRenders.userId, userId)))
-    .returning({ id: interiorRenders.id });
-  return deleted.length > 0;
-}
-
-export async function recordInteriorGenerationForUser(
-  userId: number,
-  roomName: string,
-): Promise<void> {
-  await ensureDatabaseSchema();
-  await db.insert(interiorGenerationLogs).values({
-    userId,
-    roomName: roomName.slice(0, 100) || 'Ambiente',
-    createdAt: new Date(),
-  });
 }

@@ -47,6 +47,7 @@ export class HabitaXRScene extends xb.Script {
   private roofCutaway = false;
   private viewMode: MaquetteViewMode = 'exterior';
   private activeFloorIndex = 0;
+  private showRoomDimensions = false;
 
   // Orbital view state (exterior / interior / top)
   private targetYaw = -0.58;
@@ -74,6 +75,7 @@ export class HabitaXRScene extends xb.Script {
   private joystickY = 0;
   private pressedKeys = new Set<string>();
   private onWalkRoomChanged?: (roomId: string | null) => void;
+  private lastPoseEmitTime = 0;
 
   private elapsed = 0;
   private isSoftwareGl = false;
@@ -197,18 +199,22 @@ export class HabitaXRScene extends xb.Script {
         this.spatialStatusText,
         new xb.UIButton({
           label: 'Ver por dentro',
+          style: { backgroundColor: '#2B3540', color: '#FFFFFF', borderRadius: 10 },
           onClick: () => this.toggleRoofCutaway(),
         }),
         new xb.UIButton({
           label: 'Ver de cima',
+          style: { backgroundColor: '#2B3540', color: '#FFFFFF', borderRadius: 10 },
           onClick: () => this.setCameraView('top'),
         }),
         new xb.UIButton({
           label: 'Girar / Pausar',
+          style: { backgroundColor: '#2B3540', color: '#FFFFFF', borderRadius: 10 },
           onClick: () => this.toggleAutoRotate(),
         }),
         new xb.UIButton({
           label: 'Trocar Luz',
+          style: { backgroundColor: '#165B68', color: '#FFFFFF', borderRadius: 10 },
           onClick: () => {
             const order: LightingPreset[] = ['manha', 'por_do_sol', 'noite'];
             const next = order[(order.indexOf(this.lightingPreset) + 1) % order.length];
@@ -345,10 +351,7 @@ export class HabitaXRScene extends xb.Script {
   public setActiveFloor(floorIndex: number) {
     const maxIdx = Math.max(0, (this.currentFloorPlan.stories || 1) - 1);
     this.activeFloorIndex = THREE.MathUtils.clamp(Math.round(floorIndex), 0, maxIdx);
-    if (this.viewMode === 'exterior') {
-      // Switching floor from exterior opens interior cutaway cleanly on that floor
-      this.setCameraView('interior');
-    } else if (this.viewMode === 'walk') {
+    if (this.viewMode === 'walk') {
       const floorRooms = getFloorRooms(this.currentFloorPlan, this.activeFloorIndex);
       const targetRoom =
         floorRooms.find((r) => r.kind === 'bedroom' || r.kind === 'living') ?? floorRooms[0];
@@ -356,6 +359,15 @@ export class HabitaXRScene extends xb.Script {
         this.focusRoom(targetRoom.id);
       }
     }
+    this.updateSpatialLabel();
+  }
+
+  public isShowingRoomDimensions(): boolean {
+    return this.showRoomDimensions;
+  }
+
+  public setShowRoomDimensions(show: boolean) {
+    this.showRoomDimensions = show;
     this.updateSpatialLabel();
   }
 
@@ -443,6 +455,7 @@ export class HabitaXRScene extends xb.Script {
         this.activeFloorIndex = 0;
       }
     }
+    this.applyLighting();
     this.updateSpatialLabel();
   }
 
@@ -476,10 +489,30 @@ export class HabitaXRScene extends xb.Script {
     }
     this.targetWalkPitch = 0.06;
     this.onWalkRoomChanged?.(room.id);
+    this.applyLighting();
   }
 
   public getActiveWalkRoomId(): string | null {
     return this.walkRoomId;
+  }
+
+  public getWalkPose(): {
+    xMeters: number;
+    zMeters: number;
+    yaw: number;
+    floorIndex: number;
+    roomId: string | null;
+  } {
+    const scale =
+      this.maquetteHandles?.scale ??
+      1.12 / Math.max(this.currentFloorPlan.plotWidth, this.currentFloorPlan.plotDepth);
+    return {
+      xMeters: this.targetWalkX / scale + this.currentFloorPlan.plotWidth / 2,
+      zMeters: this.targetWalkZ / scale + this.currentFloorPlan.plotDepth / 2,
+      yaw: this.targetWalkYaw,
+      floorIndex: this.activeFloorIndex,
+      roomId: this.walkRoomId,
+    };
   }
 
   private getViewBounds(): {
@@ -515,10 +548,11 @@ export class HabitaXRScene extends xb.Script {
     this.targetWalkX = THREE.MathUtils.clamp(this.targetWalkX + dx, -halfW, halfW);
     this.targetWalkZ = THREE.MathUtils.clamp(this.targetWalkZ + dz, -halfD, halfD);
 
-    // Detect which room the viewer is currently standing inside
+    // Detect which room on the ACTIVE floor the viewer is currently standing inside
     const worldM_X = this.targetWalkX / scale + this.currentFloorPlan.plotWidth / 2;
     const worldM_Z = this.targetWalkZ / scale + this.currentFloorPlan.plotDepth / 2;
-    const found = this.currentFloorPlan.rooms.find(
+    const activeRooms = getFloorRooms(this.currentFloorPlan, this.activeFloorIndex);
+    const found = activeRooms.find(
       (r) =>
         worldM_X >= r.x &&
         worldM_X <= r.x + r.width &&
@@ -636,6 +670,12 @@ export class HabitaXRScene extends xb.Script {
       this.rimLight.intensity = 0.68;
     }
 
+    // Gently lift hemisphere bounce light when walking inside rooms so corridors, bedrooms, and baths stay bright & legible
+    if (this.viewMode === 'walk') {
+      this.hemiLight.intensity = Math.max(this.hemiLight.intensity, this.lightingPreset === 'noite' ? 0.92 : 1.18);
+      this.rimLight.intensity = Math.max(this.rimLight.intensity, 0.85);
+    }
+
     if (this.backgroundPreset === 'branco') {
       scene.background = new THREE.Color(0xf7f5f0);
       scene.fog = null;
@@ -738,6 +778,12 @@ export class HabitaXRScene extends xb.Script {
         -(floorY + eyeY),
         -this.currentWalkZ,
       );
+
+      // Gently notify HUD/minimap at ~8Hz while rotating or walking
+      if (this.elapsed - this.lastPoseEmitTime > 0.12) {
+        this.lastPoseEmitTime = this.elapsed;
+        this.onWalkRoomChanged?.(this.walkRoomId);
+      }
     } else {
       if (this.autoRotate) {
         this.targetYaw += dt * 0.14;
@@ -773,6 +819,12 @@ export class HabitaXRScene extends xb.Script {
       const fGroups = this.maquetteHandles.floorGroups;
       for (let i = 0; i < fGroups.length; i++) {
         fGroups[i].visible = isExterior || i <= this.activeFloorIndex;
+      }
+
+      // 2b. Floating room dimension badges visible only on active cutaway floor when toggled ON
+      const dGroups = this.maquetteHandles.dimensionLabelGroups;
+      for (let i = 0; i < dGroups.length; i++) {
+        dGroups[i].visible = this.showRoomDimensions && isCutaway && i === this.activeFloorIndex;
       }
 
       // 3. Automatic directional wall cutaway in interior/top modes

@@ -246,6 +246,12 @@ export function disposeObject3D(root: THREE.Object3D): void {
       } else {
         obj.material.dispose();
       }
+    } else if (obj instanceof THREE.Sprite) {
+      const mat = obj.material;
+      if (mat.map) {
+        mat.map.dispose();
+      }
+      mat.dispose();
     }
   });
 }

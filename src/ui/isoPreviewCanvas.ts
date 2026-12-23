@@ -1,5 +1,6 @@
 import {
   ARCHITECTURAL_STYLE_PALETTES,
+  getFloorRooms,
   type ArchitecturalStyle,
   type FloorPlanSpec,
   type FurnitureSpec,
@@ -120,8 +121,21 @@ function fillPoly(
 
 export type IsoViewMode = 'exterior' | 'interior' | 'top';
 
+export interface ExteriorShotOptions {
+  logicalWidth?: number;
+  logicalHeight?: number;
+  pixelRatio?: number;
+  yaw?: number;
+  pitch?: number;
+  zoomLevel?: number;
+  atmosphere?: 'studio' | 'presentation';
+  hideCaption?: boolean;
+  mimeType?: 'image/png' | 'image/jpeg';
+  quality?: number;
+}
+
 export class IsoPreviewCanvas {
-  private container: HTMLElement;
+  private container: HTMLElement | null;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private spec: FloorPlanSpec;
@@ -130,6 +144,11 @@ export class IsoPreviewCanvas {
   private zoomLevel = 1.0;
   private viewMode: IsoViewMode = 'exterior';
   private roofCutaway = false;
+  private activeFloorIndex = 0;
+  private showRoomDimensions = false;
+  private atmosphere: 'studio' | 'presentation' = 'studio';
+  private hideCaption = false;
+  private logicalPixelRatio: number | null = null;
   private dragging = false;
   private lastX = 0;
   private lastY = 0;
@@ -137,7 +156,7 @@ export class IsoPreviewCanvas {
   private lastPinchDist: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
 
-  constructor(container: HTMLElement, initialSpec: FloorPlanSpec) {
+  constructor(container: HTMLElement | null, initialSpec: FloorPlanSpec, offscreenOpts?: ExteriorShotOptions) {
     this.container = container;
     this.spec = initialSpec;
     this.canvas = document.createElement('canvas');
@@ -151,11 +170,34 @@ export class IsoPreviewCanvas {
     }
     this.ctx = ctx;
 
-    this.container.innerHTML = '';
-    this.container.append(this.canvas);
-    this.bindEvents();
-    this.resize();
+    if (offscreenOpts) {
+      this.atmosphere = offscreenOpts.atmosphere ?? 'presentation';
+      this.hideCaption = offscreenOpts.hideCaption ?? true;
+      this.yaw = offscreenOpts.yaw ?? 0.56;
+      this.pitch = offscreenOpts.pitch ?? 0.34;
+      this.zoomLevel = offscreenOpts.zoomLevel ?? 1.04;
+      const lw = Math.max(320, Math.round(offscreenOpts.logicalWidth ?? 880));
+      const lh = Math.max(200, Math.round(offscreenOpts.logicalHeight ?? 528));
+      const pr = Math.max(1, Math.min(3, offscreenOpts.pixelRatio ?? 2.5));
+      this.logicalPixelRatio = pr;
+      this.canvas.width = Math.round(lw * pr);
+      this.canvas.height = Math.round(lh * pr);
+      this.ctx.setTransform(pr, 0, 0, pr, 0, 0);
+      this.draw();
+      return;
+    }
+
+    if (this.container) {
+      this.container.innerHTML = '';
+      this.container.append(this.canvas);
+      this.bindEvents();
+      this.resize();
+    }
     this.draw();
+  }
+
+  public toDataUrl(mimeType: 'image/png' | 'image/jpeg' = 'image/jpeg', quality = 0.92): string {
+    return this.canvas.toDataURL(mimeType, quality);
   }
 
   private bindEvents() {
@@ -228,7 +270,7 @@ export class IsoPreviewCanvas {
       { passive: false },
     );
 
-    if (typeof ResizeObserver !== 'undefined') {
+    if (typeof ResizeObserver !== 'undefined' && this.container) {
       this.resizeObserver = new ResizeObserver(() => {
         this.resize();
         this.draw();
@@ -239,8 +281,46 @@ export class IsoPreviewCanvas {
 
   public setSpec(spec: FloorPlanSpec) {
     this.spec = spec;
+    const maxFloor = Math.max(0, (spec.stories || 1) - 1);
+    if (this.activeFloorIndex > maxFloor) {
+      this.activeFloorIndex = 0;
+    }
     this.canvas.setAttribute('aria-label', `Prévia 3D interativa de ${spec.title}`);
     this.draw();
+  }
+
+  public getFloorCount(): number {
+    return Math.max(1, Math.min(10, this.spec.stories || 1));
+  }
+
+  public getActiveFloor(): number {
+    return this.activeFloorIndex;
+  }
+
+  public setActiveFloor(floorIndex: number) {
+    const maxFloor = this.getFloorCount() - 1;
+    this.activeFloorIndex = Math.max(0, Math.min(maxFloor, Math.round(floorIndex)));
+    if (!this.roofCutaway) {
+      this.roofCutaway = true;
+      this.viewMode = 'interior';
+      this.pitch = 0.68;
+      this.zoomLevel = 1.08;
+    }
+    this.draw();
+  }
+
+  public setShowRoomDimensions(show: boolean) {
+    this.showRoomDimensions = show;
+    if (show && !this.roofCutaway) {
+      this.roofCutaway = true;
+      this.viewMode = 'interior';
+      this.pitch = Math.max(0.68, this.pitch);
+    }
+    this.draw();
+  }
+
+  public isShowingRoomDimensions(): boolean {
+    return this.showRoomDimensions;
   }
 
   public rotateStep(deltaRad = 0.62) {
@@ -293,6 +373,7 @@ export class IsoPreviewCanvas {
   }
 
   public resize() {
+    if (!this.container) return;
     const rect = this.container.getBoundingClientRect();
     const w = Math.max(280, Math.round(rect.width || 560));
     const h = Math.max(240, Math.round(rect.height || 310));
@@ -1117,33 +1198,127 @@ export class IsoPreviewCanvas {
   }
 
   public draw() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = this.logicalPixelRatio ?? Math.min(window.devicePixelRatio || 1, 2);
     const width = this.canvas.width / dpr;
     const height = this.canvas.height / dpr;
     const ctx = this.ctx;
+    const isPresentation = this.atmosphere === 'presentation';
 
-    // 1. Crisp warm daylight architectural backdrop
-    const sky = ctx.createLinearGradient(0, 0, 0, height);
-    sky.addColorStop(0, '#DCE8EF');
-    sky.addColorStop(0.46, '#EEF3F5');
-    sky.addColorStop(1, '#F6F1E6');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, width, height);
+    // 1. Crisp warm daylight architectural backdrop (with rich sky, clouds & distant horizon in presentation mode)
+    if (isPresentation) {
+      const horizonY = height * 0.61;
+      const sky = ctx.createLinearGradient(0, 0, 0, horizonY);
+      sky.addColorStop(0, '#5A93C2');
+      sky.addColorStop(0.36, '#8EC0E2');
+      sky.addColorStop(0.74, '#CFE4F0');
+      sky.addColorStop(1, '#F6EFE1');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, width, horizonY + 4);
 
-    // Subtle sunlit halo behind the hero architecture
-    const halo = ctx.createRadialGradient(
-      width * 0.46,
-      height * 0.36,
-      10,
-      width * 0.46,
-      height * 0.42,
-      Math.max(width, height) * 0.55,
-    );
-    halo.addColorStop(0, 'rgba(255,250,236,0.75)');
-    halo.addColorStop(0.55, 'rgba(255,248,232,0.18)');
-    halo.addColorStop(1, 'rgba(255,248,232,0)');
-    ctx.fillStyle = halo;
-    ctx.fillRect(0, 0, width, height);
+      // Warm daylight sun bloom aligned with SUN_DIR (upper left)
+      const sunX = width * 0.22;
+      const sunY = height * 0.2;
+      const sunBloom = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, Math.max(width, height) * 0.52);
+      sunBloom.addColorStop(0, 'rgba(255,252,238,0.88)');
+      sunBloom.addColorStop(0.18, 'rgba(255,246,220,0.42)');
+      sunBloom.addColorStop(0.55, 'rgba(255,242,212,0.1)');
+      sunBloom.addColorStop(1, 'rgba(255,242,212,0)');
+      ctx.fillStyle = sunBloom;
+      ctx.fillRect(0, 0, width, height);
+
+      // Soft painterly cumulus clouds (single unified path with soft gradient fill — zero overlapping ellipse seams)
+      const paintCloud = (cx: number, cy: number, rx: number, ry: number, alpha: number) => {
+        ctx.save();
+        const cg = ctx.createLinearGradient(cx, cy - ry * 1.1, cx, cy + ry * 0.9);
+        cg.addColorStop(0, `rgba(255,255,255,${alpha})`);
+        cg.addColorStop(1, `rgba(244,248,252,${alpha * 0.35})`);
+        ctx.fillStyle = cg;
+        ctx.beginPath();
+        ctx.moveTo(cx - rx * 1.05, cy + ry * 0.45);
+        ctx.bezierCurveTo(cx - rx * 1.15, cy - ry * 0.15, cx - rx * 0.72, cy - ry * 0.55, cx - rx * 0.38, cy - ry * 0.35);
+        ctx.bezierCurveTo(cx - rx * 0.25, cy - ry * 1.05, cx + rx * 0.28, cy - ry * 1.08, cx + rx * 0.42, cy - ry * 0.42);
+        ctx.bezierCurveTo(cx + rx * 0.78, cy - ry * 0.62, cx + rx * 1.18, cy - ry * 0.08, cx + rx * 1.04, cy + ry * 0.45);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      };
+      paintCloud(width * 0.17, height * 0.2, width * 0.085, height * 0.036, 0.72);
+      paintCloud(width * 0.52, height * 0.13, width * 0.115, height * 0.034, 0.66);
+      paintCloud(width * 0.82, height * 0.21, width * 0.095, height * 0.038, 0.7);
+      paintCloud(width * 0.69, height * 0.32, width * 0.072, height * 0.024, 0.44);
+
+      // Distant atmospheric hills (far cool ridge + closer warm sage ridge)
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(0, horizonY);
+      ctx.bezierCurveTo(width * 0.18, horizonY - height * 0.06, width * 0.32, horizonY - height * 0.02, width * 0.52, horizonY - height * 0.055);
+      ctx.bezierCurveTo(width * 0.72, horizonY - height * 0.09, width * 0.88, horizonY - height * 0.035, width, horizonY - height * 0.06);
+      ctx.lineTo(width, height);
+      ctx.lineTo(0, height);
+      ctx.closePath();
+      ctx.fillStyle = '#B7C9C3';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(0, horizonY + height * 0.015);
+      ctx.bezierCurveTo(width * 0.14, horizonY - height * 0.025, width * 0.36, horizonY + height * 0.01, width * 0.58, horizonY - height * 0.018);
+      ctx.bezierCurveTo(width * 0.78, horizonY - height * 0.038, width * 0.92, horizonY + height * 0.004, width, horizonY - height * 0.012);
+      ctx.lineTo(width, height);
+      ctx.lineTo(0, height);
+      ctx.closePath();
+      ctx.fillStyle = '#9BB196';
+      ctx.fill();
+      ctx.restore();
+
+      // Sunlit ground meadow / presentation apron fading softly forward
+      const ground = ctx.createLinearGradient(0, horizonY, 0, height);
+      ground.addColorStop(0, '#AEBE9E');
+      ground.addColorStop(0.28, '#D7DAC7');
+      ground.addColorStop(0.68, '#ECE7DA');
+      ground.addColorStop(1, '#E2DCCE');
+      ctx.fillStyle = ground;
+      ctx.fillRect(0, horizonY + height * 0.008, width, height - horizonY);
+
+      // Soft organic treeline silhouettes along horizon behind the house
+      ctx.save();
+      ctx.fillStyle = 'rgba(112, 136, 102, 0.28)';
+      ctx.beginPath();
+      ctx.moveTo(0, horizonY + height * 0.012);
+      for (let i = 0; i <= 40; i++) {
+        const tx = (i / 40) * width;
+        const hVar =
+          6 +
+          Math.abs(Math.sin(i * 0.85)) * 11 +
+          Math.abs(Math.cos(i * 1.9)) * 7;
+        ctx.lineTo(tx, horizonY + height * 0.01 - hVar);
+      }
+      ctx.lineTo(width, horizonY + height * 0.018);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else {
+      const sky = ctx.createLinearGradient(0, 0, 0, height);
+      sky.addColorStop(0, '#DCE8EF');
+      sky.addColorStop(0.46, '#EEF3F5');
+      sky.addColorStop(1, '#F6F1E6');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, width, height);
+
+      // Subtle sunlit halo behind the hero architecture
+      const halo = ctx.createRadialGradient(
+        width * 0.46,
+        height * 0.36,
+        10,
+        width * 0.46,
+        height * 0.42,
+        Math.max(width, height) * 0.55,
+      );
+      halo.addColorStop(0, 'rgba(255,250,236,0.75)');
+      halo.addColorStop(0.55, 'rgba(255,248,232,0.18)');
+      halo.addColorStop(1, 'rgba(255,248,232,0)');
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, width, height);
+    }
 
     const spec = this.spec;
     const pw = spec.plotWidth;
@@ -1152,26 +1327,25 @@ export class IsoPreviewCanvas {
     const storyH = spec.buildingType === 'igreja' ? 3.5 : spec.buildingType === 'escritorio' ? 3.1 : 2.95;
     const totalH = stories * storyH + (spec.buildingType === 'igreja' ? 3.6 : 1.15);
     const maxSpan = Math.max(pw * 1.1, pd * 1.1, totalH * 1.48);
-    const scale = (Math.min(width * 0.78, height * 0.86) / maxSpan) * 0.9 * this.zoomLevel;
+    const scale = (Math.min(width * 0.78, height * 0.86) / maxSpan) * (isPresentation ? 0.86 : 0.9) * this.zoomLevel;
     const originX = width * 0.5;
-    const originY = height * (this.pitch > 0.95 ? 0.53 : 0.66) + Math.min(stories - 1, 5) * (this.pitch > 0.95 ? 3 : 8);
+    const originY = height * (this.pitch > 0.95 ? 0.53 : isPresentation ? 0.65 : 0.66) + Math.min(stories - 1, 5) * (this.pitch > 0.95 ? 3 : 8);
 
-    // Soft floating ground contact shadow directly below plinth
+    // Soft floating ground contact shadow directly below plinth (seamless feathering, zero hard edge)
     ctx.save();
-    const shGrad = ctx.createRadialGradient(
-      originX,
-      originY + 20,
-      scale * Math.min(pw, pd) * 0.1,
-      originX,
-      originY + 24,
-      scale * Math.max(pw, pd) * 0.82,
-    );
-    shGrad.addColorStop(0, 'rgba(28,36,42,0.22)');
-    shGrad.addColorStop(0.55, 'rgba(28,36,42,0.09)');
+    const shOffsetX = isPresentation ? 18 : 0;
+    const shOffsetY = isPresentation ? 24 : 24;
+    const shRadiusX = scale * Math.max(pw, pd) * (isPresentation ? 0.84 : 0.74);
+    const shGrad = ctx.createRadialGradient(0, 0, shRadiusX * 0.08, 0, 0, shRadiusX);
+    shGrad.addColorStop(0, isPresentation ? 'rgba(22,30,36,0.24)' : 'rgba(28,36,42,0.22)');
+    shGrad.addColorStop(0.45, isPresentation ? 'rgba(22,30,36,0.1)' : 'rgba(28,36,42,0.09)');
+    shGrad.addColorStop(0.78, 'rgba(22,30,36,0.025)');
     shGrad.addColorStop(1, 'rgba(28,36,42,0)');
+    ctx.translate(originX + shOffsetX * 0.5, originY + shOffsetY);
+    ctx.scale(1, isPresentation ? 0.42 : 0.48);
     ctx.fillStyle = shGrad;
     ctx.beginPath();
-    ctx.ellipse(originX, originY + 24, scale * pw * 0.74, scale * pd * 0.36, 0, 0, Math.PI * 2);
+    ctx.arc(0, 0, shRadiusX, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
@@ -1443,14 +1617,18 @@ export class IsoPreviewCanvas {
           ? '#FAF9F6'
           : stylePalette.trimColor;
 
-    for (let floor = 0; floor < stories; floor++) {
+    const safeActiveFloor = Math.max(0, Math.min(stories - 1, this.activeFloorIndex));
+    const maxVisibleFloor = this.roofCutaway ? safeActiveFloor : stories - 1;
+    const roomLabelAnchors: { x: number; y: number; name: string; dims: string; area: string; areaVal: number }[] = [];
+
+    for (let floor = 0; floor <= maxVisibleFloor; floor++) {
       const yBase = 0.14 + floor * storyH;
-      const isTopFloor = floor === stories - 1;
+      const isCutawayFloor = this.roofCutaway && floor === safeActiveFloor;
       const setback = floor === 0 ? 1 : floor === 1 ? 0.94 : floor === 2 ? 0.88 : 0.82;
       const fw = footW * setback;
       const fd = footD * setback;
 
-      if (this.roofCutaway && isTopFloor) {
+      if (isCutawayFloor) {
         // Architectural section cutaway: crisp floor pads, charcoal-capped thin walls & furniture
         this.addArchBox(
           items,
@@ -1467,11 +1645,29 @@ export class IsoPreviewCanvas {
         );
 
         const wallH = 1.42;
-        for (const room of spec.rooms) {
+        const activeRooms = getFloorRooms(spec, floor);
+        for (const room of activeRooms) {
           const rx = (room.x + room.width / 2 - pw / 2) * setback;
           const rz = (room.z + room.depth / 2 - pd / 2) * setback;
           const rw = Math.max(0.8, room.width * setback);
           const rd = Math.max(0.8, room.depth * setback);
+          if (this.showRoomDimensions && floor === safeActiveFloor) {
+            const pCenter = this.projectPoint(
+              { x: rx, y: yBase + 0.65, z: rz },
+              originX,
+              originY,
+              scale,
+            );
+            const areaVal = Math.round(room.width * room.depth * 10) / 10;
+            roomLabelAnchors.push({
+              x: pCenter.pt.x,
+              y: pCenter.pt.y,
+              name: room.name.length > 14 ? `${room.name.slice(0, 13)}…` : room.name,
+              dims: `${room.width.toFixed(1)}×${room.depth.toFixed(1)}m`,
+              area: `${areaVal} m²`,
+              areaVal,
+            });
+          }
 
           // Room tile/wood floor with rich visual contrast per room type
           const roomFloorHex =
@@ -1552,10 +1748,12 @@ export class IsoPreviewCanvas {
           );
         }
 
-        // Miniature 3D furniture inside rooms
-        const furn = spec.furniture ?? [];
-        for (const item of furn) {
-          this.addFurnitureItem(items, item, yBase + 0.23, pw, pd, setback, originX, originY, scale);
+        // Miniature 3D furniture inside rooms (ground floor uses spec.furniture directly)
+        if (floor === 0) {
+          const furn = spec.furniture ?? [];
+          for (const item of furn) {
+            this.addFurnitureItem(items, item, yBase + 0.23, pw, pd, setback, originX, originY, scale);
+          }
         }
         continue;
       }
@@ -2266,45 +2464,125 @@ export class IsoPreviewCanvas {
       item.draw(ctx);
     }
 
-    // 8. Minimal architectural corner caption & subtle north arrow
-    ctx.save();
-    ctx.fillStyle = 'rgba(255,255,255,0.78)';
-    ctx.beginPath();
-    ctx.roundRect(12, height - 34, 210, 22, 6);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(29,35,42,0.1)';
-    ctx.lineWidth = 0.75;
-    ctx.stroke();
+    // 7b. Crisp floating room dimension badges (active floor only, collision-culled largest-first)
+    if (this.roofCutaway && this.showRoomDimensions && roomLabelAnchors.length > 0) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const sortedLabels = [...roomLabelAnchors].sort((a, b) => b.areaVal - a.areaVal);
+      const placedBoxes: { x0: number; y0: number; x1: number; y1: number }[] = [];
+      const pad = 3;
 
-    ctx.fillStyle = '#33404A';
-    ctx.font = '600 10px "JetBrains Mono", monospace';
-    ctx.fillText(
-      `TERRENO ${spec.plotWidth}m × ${spec.plotDepth}m · ${stories} ${stories === 1 ? 'PISO' : 'PISOS'}`,
-      20,
-      height - 19,
-    );
+      for (const lbl of sortedLabels) {
+        const line1 = lbl.name;
+        const line2 = `${lbl.dims} · ${lbl.area}`;
+        ctx.font = '700 8.5px "Inter", system-ui, sans-serif';
+        const w1 = ctx.measureText(line1).width;
+        ctx.font = '600 7.5px "JetBrains Mono", monospace';
+        const w2 = ctx.measureText(line2).width;
+        const bw = Math.max(w1, w2) + 10;
+        const bh = 22;
+        const bx = Math.max(6, Math.min(width - bw - 6, lbl.x - bw / 2));
+        const by = Math.max(6, Math.min(height - 44 - bh, lbl.y - bh / 2));
 
-    // Subtle North indicator bottom-right
-    const nx = width - 26;
-    const ny = height - 24;
-    ctx.strokeStyle = 'rgba(29,35,42,0.32)';
-    ctx.fillStyle = '#165B68';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(nx, ny, 12, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(nx, ny - 8);
-    ctx.lineTo(nx + 4, ny + 4);
-    ctx.lineTo(nx, ny + 1);
-    ctx.lineTo(nx - 4, ny + 4);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
+        const overlaps = placedBoxes.some(
+          (b) => !(bx + bw + pad < b.x0 || bx - pad > b.x1 || by + bh + pad < b.y0 || by - pad > b.y1),
+        );
+        if (overlaps) continue;
+        placedBoxes.push({ x0: bx, y0: by, x1: bx + bw, y1: by + bh });
+
+        ctx.fillStyle = 'rgba(20, 29, 36, 0.86)';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 4);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+        ctx.lineWidth = 0.75;
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '700 8.5px "Inter", system-ui, sans-serif';
+        ctx.fillText(line1, bx + bw / 2, by + 7);
+        ctx.fillStyle = '#B8E5EE';
+        ctx.font = '600 7.5px "JetBrains Mono", monospace';
+        ctx.fillText(line2, bx + bw / 2, by + 16);
+      }
+      ctx.restore();
+    }
+
+    // 8. Minimal architectural corner caption & subtle north arrow (optional when exporting clean presentation frames)
+    if (!this.hideCaption) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(255,255,255,0.78)';
+      ctx.beginPath();
+      ctx.roundRect(12, height - 34, 210, 22, 6);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(29,35,42,0.1)';
+      ctx.lineWidth = 0.75;
+      ctx.stroke();
+
+      ctx.fillStyle = '#33404A';
+      ctx.font = '600 10px "JetBrains Mono", monospace';
+      ctx.fillText(
+        `TERRENO ${spec.plotWidth}m × ${spec.plotDepth}m · ${stories} ${stories === 1 ? 'PISO' : 'PISOS'}`,
+        20,
+        height - 19,
+      );
+
+      // Subtle North indicator bottom-right
+      const nx = width - 26;
+      const ny = height - 24;
+      ctx.strokeStyle = 'rgba(29,35,42,0.32)';
+      ctx.fillStyle = '#165B68';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(nx, ny, 12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(nx, ny - 8);
+      ctx.lineTo(nx + 4, ny + 4);
+      ctx.lineTo(nx, ny + 1);
+      ctx.lineTo(nx - 4, ny + 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    if (isPresentation) {
+      // Very subtle architectural frame vignette for publication polish
+      ctx.save();
+      const vig = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.48,
+        Math.min(width, height) * 0.36,
+        width * 0.5,
+        height * 0.5,
+        Math.max(width, height) * 0.72,
+      );
+      vig.addColorStop(0, 'rgba(20,28,36,0)');
+      vig.addColorStop(1, 'rgba(20,28,36,0.14)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+    }
   }
 
   public dispose() {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
   }
+}
+
+/**
+ * Renders a crisp high-resolution exterior 3D presentation image of the given FloorPlanSpec
+ * without attaching any DOM node or WebGL context. Ideal for A3 PDF cover sheets and previews.
+ */
+export function renderExteriorShotDataUrl(spec: FloorPlanSpec, options?: ExteriorShotOptions): string {
+  const instance = new IsoPreviewCanvas(null, spec, {
+    atmosphere: 'presentation',
+    hideCaption: true,
+    ...options,
+  });
+  const url = instance.toDataUrl(options?.mimeType ?? 'image/jpeg', options?.quality ?? 0.93);
+  instance.dispose();
+  return url;
 }

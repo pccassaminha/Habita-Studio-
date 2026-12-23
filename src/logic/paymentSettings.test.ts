@@ -12,7 +12,7 @@ import {
 
 test('sanitizePaymentSettingsInput accepts valid Angola payment configuration with WhatsApp support', () => {
   const res = sanitizePaymentSettingsInput({
-    planPriceKz: 4900,
+    planPriceKz: 3500,
     iban: 'AO06 0040 0000 4829 1034 1015 8',
     ibanHolder: 'Habita Studio Angola, Lda',
     bankName: 'Banco BAI',
@@ -23,7 +23,7 @@ test('sanitizePaymentSettingsInput accepts valid Angola payment configuration wi
     whatsappSupportNumber: '+244 923 000 410',
   });
   assert.equal(res.valid, true);
-  assert.equal(res.data.planPriceKz, 4900);
+  assert.equal(res.data.planPriceKz, 3500);
   assert.equal(res.data.bankName, 'Banco BAI');
   assert.equal(res.data.referenceEntityName, 'HABITA STUDIO TECNOLOGIA LDA');
   assert.equal(res.data.whatsappSupportNumber, '+244 923 000 410');
@@ -56,13 +56,14 @@ test('buildWhatsAppPaymentMessage and URL include user summary and chosen method
     phone: '+244 923 111 222',
     email: 'joao@exemplo.ao',
     method: 'referencia',
-    planPriceKz: 4900,
+    planPriceKz: 3500,
     referenceEntityName: 'HABITA STUDIO TECNOLOGIA LDA',
   });
   assert.match(msg, /João Silva/);
   assert.match(msg, /\+244 923 111 222/);
   assert.match(msg, /Pagamento por Referência/);
   assert.match(msg, /HABITA STUDIO TECNOLOGIA LDA/);
+  assert.match(msg, /3\.500 Kz/);
 
   const url = buildWhatsAppPaymentUrl('923 000 410', msg);
   assert.ok(url.startsWith('https://wa.me/244923000410?text='));
@@ -75,32 +76,3 @@ test('buildWhatsAppPaymentMessage and URL include user summary and chosen method
   assert.equal(isValidPaymentMethod('referencia'), true);
   assert.equal(isValidPaymentMethod('outro'), false);
 });
-
-test('sanitizePaymentSettingsInput validates interior quota, upload KB, retention days, and monthly generation limits', () => {
-  const validRes = sanitizePaymentSettingsInput({
-    ...DEFAULT_PAYMENT_SETTINGS,
-    interiorMaxUploadKb: 1024,
-    interiorStorageQuotaMb: 3,
-    interiorRetentionDays: 30,
-    interiorMonthlyGenLimit: 20,
-  });
-  assert.equal(validRes.valid, true);
-  assert.equal(validRes.data.interiorMaxUploadKb, 1024);
-  assert.equal(validRes.data.interiorStorageQuotaMb, 3);
-  assert.equal(validRes.data.interiorRetentionDays, 30);
-  assert.equal(validRes.data.interiorMonthlyGenLimit, 20);
-
-  const badRes = sanitizePaymentSettingsInput({
-    ...DEFAULT_PAYMENT_SETTINGS,
-    interiorMaxUploadKb: 5000,
-    interiorStorageQuotaMb: 0,
-    interiorRetentionDays: 365,
-    interiorMonthlyGenLimit: 0,
-  });
-  assert.equal(badRes.valid, false);
-  assert.ok(badRes.errors.interiorMaxUploadKb);
-  assert.ok(badRes.errors.interiorStorageQuotaMb);
-  assert.ok(badRes.errors.interiorRetentionDays);
-  assert.ok(badRes.errors.interiorMonthlyGenLimit);
-});
-

@@ -25,11 +25,57 @@ export interface MaquetteHandles {
   root: THREE.Group;
   roofGroup: THREE.Group;
   floorGroups: THREE.Group[];
+  dimensionLabelGroups: THREE.Group[];
   orientedWalls: OrientedWallEntry[];
   floorBaseYs: number[];
   scale: number;
   eyeHeight: number;
   poolWaterMesh: THREE.Mesh | null;
+}
+
+function createRoomDimensionSprite(room: RoomSpec, scale: number): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 320;
+  canvas.height = 108;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'rgba(20, 32, 40, 0.9)';
+    ctx.beginPath();
+    ctx.roundRect(10, 8, 300, 92, 18);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    const safeName = room.name.length > 20 ? `${room.name.slice(0, 19)}…` : room.name;
+    const areaVal = Math.round(room.width * room.depth * 10) / 10;
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '700 28px "Inter", system-ui, sans-serif';
+    ctx.fillText(safeName, 160, 38);
+
+    ctx.fillStyle = '#B8E5EE';
+    ctx.font = '600 24px "JetBrains Mono", monospace';
+    ctx.fillText(`${room.width.toFixed(1)}×${room.depth.toFixed(1)} m · ${areaVal} m²`, 160, 72);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.renderOrder = 25;
+  const wScale = Math.max(0.14, Math.min(0.24, room.width * scale * 0.72));
+  sprite.scale.set(wScale, wScale * (108 / 320), 1);
+  return sprite;
 }
 
 function addPivotedWall(
@@ -2352,10 +2398,32 @@ export function buildArchitecturalMaquette(
     }
   }
 
+  // 6. Per-floor floating room dimension badges (toggled by user in 3D view)
+  const dimensionLabelGroups: THREE.Group[] = [];
+  const totalFloors = Math.max(1, spec.stories || 1);
+  for (let fi = 0; fi < totalFloors; fi++) {
+    const labelGroup = new THREE.Group();
+    labelGroup.name = `DimensionLabels_Floor_${fi}`;
+    labelGroup.visible = false;
+    const baseY = floorBaseYs[fi] ?? 0.034;
+    const setback = fi === 0 ? 1 : fi === 1 ? 0.94 : Math.max(0.76, 1 - fi * 0.05);
+    const rooms = getFloorRooms(spec, fi);
+    for (const room of rooms) {
+      const rx = (room.x + room.width / 2 - spec.plotWidth / 2) * scale * setback;
+      const rz = (room.z + room.depth / 2 - spec.plotDepth / 2) * scale * setback;
+      const sprite = createRoomDimensionSprite(room, scale);
+      sprite.position.set(rx, baseY + wallH * 0.72, rz);
+      labelGroup.add(sprite);
+    }
+    root.add(labelGroup);
+    dimensionLabelGroups.push(labelGroup);
+  }
+
   return {
     root,
     roofGroup,
     floorGroups,
+    dimensionLabelGroups,
     orientedWalls,
     floorBaseYs,
     scale,

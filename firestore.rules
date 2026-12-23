@@ -1,0 +1,361 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─── Reusable Hardened Primitives ─────────────────────────────────────────
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'grupocassaminha@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // ─── Validation Blueprints ────────────────────────────────────────────────
+    function isValidUserProfile(data, expectedUid) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'phone', 'authProvider',
+          'role', 'approvalStatus', 'selectedPaymentMethod', 'paymentReference',
+          'driveFolderId', 'pwaInstalled', 'pwaPlatform', 'pwaNotificationsEnabled',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'phone', 'authProvider',
+          'role', 'approvalStatus', 'selectedPaymentMethod', 'paymentConfirmedAt',
+          'paymentReference', 'driveFolderId', 'pwaInstalled', 'pwaPlatform',
+          'pwaInstalledAt', 'pwaLastSeenAt', 'pwaNotificationsEnabled',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == expectedUid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.phone is string && data.phone.size() <= 32
+        && data.authProvider is string && (data.authProvider == 'google' || data.authProvider == 'email')
+        && data.role is string && (data.role == 'user' || data.role == 'admin')
+        && data.approvalStatus is string && (data.approvalStatus == 'pendente' || data.approvalStatus == 'aprovado' || data.approvalStatus == 'arquivado')
+        && data.selectedPaymentMethod is string && data.selectedPaymentMethod.size() <= 48
+        && isOptionalString(data, 'paymentConfirmedAt', 40)
+        && data.paymentReference is string && data.paymentReference.size() <= 120
+        && data.driveFolderId is string && data.driveFolderId.size() <= 160
+        && data.pwaInstalled is bool
+        && data.pwaPlatform is string && data.pwaPlatform.size() <= 40
+        && isOptionalString(data, 'pwaInstalledAt', 40)
+        && isOptionalString(data, 'pwaLastSeenAt', 40)
+        && data.pwaNotificationsEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && data.uid is string && data.uid == expectedUid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProject(data, expectedOwnerId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'projectType', 'driveFileId', 'driveWebViewLink',
+          'summary', 'payloadJson', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'projectType', 'driveFileId', 'driveWebViewLink',
+          'summary', 'payloadJson', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == expectedOwnerId && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.projectType is string && data.projectType.size() >= 1 && data.projectType.size() <= 64
+        && data.driveFileId is string && data.driveFileId.size() <= 160
+        && data.driveWebViewLink is string && data.driveWebViewLink.size() <= 500
+        && data.summary is string && data.summary.size() <= 600
+        && data.payloadJson is string && data.payloadJson.size() <= 450000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicPlan(data) {
+      return data.keys().hasAll(['planPriceKz', 'updatedAt'])
+        && data.keys().hasOnly(['planPriceKz', 'updatedAt'])
+        && data.planPriceKz is int && data.planPriceKz >= 0 && data.planPriceKz <= 50000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentSettings(data) {
+      return data.keys().hasAll([
+          'planPriceKz', 'iban', 'ibanHolder', 'bankName',
+          'multicaixaExpressNumber', 'referenceEntityCode', 'referenceEntityName',
+          'referenceNumber', 'whatsappSupportNumber', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'planPriceKz', 'iban', 'ibanHolder', 'bankName',
+          'multicaixaExpressNumber', 'referenceEntityCode', 'referenceEntityName',
+          'referenceNumber', 'whatsappSupportNumber', 'updatedAt'
+        ])
+        && data.planPriceKz is int && data.planPriceKz >= 0 && data.planPriceKz <= 50000000
+        && data.iban is string && data.iban.size() <= 80
+        && data.ibanHolder is string && data.ibanHolder.size() <= 140
+        && data.bankName is string && data.bankName.size() <= 100
+        && data.multicaixaExpressNumber is string && data.multicaixaExpressNumber.size() <= 40
+        && data.referenceEntityCode is string && data.referenceEntityCode.size() <= 32
+        && data.referenceEntityName is string && data.referenceEntityName.size() <= 140
+        && data.referenceNumber is string && data.referenceNumber.size() <= 40
+        && data.whatsappSupportNumber is string && data.whatsappSupportNumber.size() <= 40
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBillingEntry(data) {
+      return data.keys().hasAll([
+          'userId', 'amountKz', 'paymentMethod', 'source', 'notes', 'paidAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'amountKz', 'paymentMethod', 'source', 'notes', 'paidAt', 'createdAt'
+        ])
+        && data.userId is string && isValidId(data.userId)
+        && data.amountKz is int && data.amountKz >= 0 && data.amountKz <= 50000000
+        && data.paymentMethod is string && data.paymentMethod.size() <= 48
+        && data.source is string && data.source.size() <= 64
+        && data.notes is string && data.notes.size() <= 300
+        && data.paidAt is timestamp
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAppInstallEvent(data, expectedUid) {
+      return data.keys().hasAll(['userId', 'eventType', 'platform', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'eventType', 'platform', 'createdAt'])
+        && data.userId is string && data.userId == expectedUid && isValidId(data.userId)
+        && data.eventType is string
+        && (
+          data.eventType == 'installed'
+          || data.eventType == 'opened'
+          || data.eventType == 'notifications_enabled'
+          || data.eventType == 'notifications_disabled'
+        )
+        && data.platform is string && data.platform.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDownloadEvent(data, expectedUid) {
+      return data.keys().hasAll([
+          'userId', 'userName', 'userEmail', 'projectTitle',
+          'projectType', 'format', 'plotSummary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'userName', 'userEmail', 'projectTitle',
+          'projectType', 'format', 'plotSummary', 'createdAt'
+        ])
+        && data.userId is string && data.userId == expectedUid && isValidId(data.userId)
+        && data.userName is string && data.userName.size() <= 120
+        && data.userEmail is string && data.userEmail.size() <= 160
+        && data.projectTitle is string && data.projectTitle.size() >= 1 && data.projectTitle.size() <= 160
+        && data.projectType is string && data.projectType.size() >= 1 && data.projectType.size() <= 64
+        && data.format is string
+        && (
+          data.format == 'pdf_a3'
+          || data.format == 'png_3d'
+          || data.format == 'svg_2d'
+          || data.format == 'drive_pdf'
+        )
+        && data.plotSummary is string && data.plotSummary.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    // ─── /admins/{adminUid} ───────────────────────────────────────────────────
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isBootstrappedAdmin()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming(), adminUid)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isBootstrappedAdmin() && isValidId(adminUid) && adminUid != request.auth.uid;
+    }
+
+    // ─── /users/{userId} (PII Isolated to Owner & Admin) ──────────────────────
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(userId)
+            && (
+              (isBootstrappedAdmin() && incoming().role == 'admin' && incoming().approvalStatus == 'aprovado')
+              || (!isBootstrappedAdmin() && incoming().role == 'user' && incoming().approvalStatus == 'pendente')
+            ))
+          || isAdmin()
+        );
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin may manage approvalStatus / role / profile fields
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'phone', 'role', 'approvalStatus', 'selectedPaymentMethod',
+            'paymentConfirmedAt', 'paymentReference', 'driveFolderId',
+            'pwaInstalled', 'pwaPlatform', 'pwaInstalledAt', 'pwaLastSeenAt',
+            'pwaNotificationsEnabled', 'updatedAt'
+          ]))
+          // Tier 2: Owner updates own profile details (no privilege/approval changes)
+          || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'phone', 'updatedAt'
+          ]))
+          // Tier 2: Owner confirms payment intent (cannot self-approve)
+          || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'selectedPaymentMethod', 'paymentConfirmedAt', 'paymentReference', 'updatedAt'
+          ]))
+          // Tier 2: Owner saves own Google Drive folder ID
+          || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'driveFolderId', 'updatedAt'
+          ]))
+          // Tier 2: Owner updates own PWA status metadata
+          || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'pwaInstalled', 'pwaPlatform', 'pwaInstalledAt', 'pwaLastSeenAt',
+            'pwaNotificationsEnabled', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+
+      // ─── /users/{userId}/projects/{projectId} (Master Gate Subcollection) ──
+      match /projects/{projectId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(projectId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isAdmin());
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(projectId)
+          && isValidProject(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(projectId)
+          && isValidProject(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) || isAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'projectType', 'driveFileId', 'driveWebViewLink',
+            'summary', 'payloadJson', 'updatedAt'
+          ]);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(projectId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // ─── /settings/public_plan (Non-sensitive landing price) ──────────────────
+    match /settings/public_plan {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidPublicPlan(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ─── /settings/payment (Signed-in read, Admin write) ──────────────────────
+    match /settings/payment {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidPaymentSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ─── /billing_entries/{entryId} (Admin-only ledger) ──────────────────────
+    match /billing_entries/{entryId} {
+      allow get: if isAdmin() && isValidId(entryId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(entryId)
+        && isValidBillingEntry(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().userId));
+      allow update: if isAdmin()
+        && isValidId(entryId)
+        && isValidBillingEntry(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'paymentMethod', 'amountKz']);
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    // ─── /app_install_events/{eventId} ────────────────────────────────────────
+    match /app_install_events/{eventId} {
+      allow get: if isAdmin() && isValidId(eventId);
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(eventId)
+        && isValidAppInstallEvent(incoming(), request.auth.uid)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(eventId);
+    }
+
+    // ─── /download_events/{eventId} (Append-only extraction audit log) ────────
+    match /download_events/{eventId} {
+      allow get: if isAdmin() && isValidId(eventId);
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(eventId)
+        && isValidDownloadEvent(incoming(), request.auth.uid)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(eventId);
+    }
+  }
+}

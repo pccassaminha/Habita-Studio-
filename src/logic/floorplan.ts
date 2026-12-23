@@ -525,8 +525,8 @@ export function formatKwanza(amount: number): string {
 
 export const PLAN_PRICES_KZ = {
   gratuito: 0,
-  profissional: 4900,
-  acessoCompleto: 4900,
+  profissional: 3500,
+  acessoCompleto: 3500,
 } as const;
 
 export function getFloorRooms(spec: FloorPlanSpec, floorIndex: number): RoomSpec[] {

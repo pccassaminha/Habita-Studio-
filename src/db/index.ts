@@ -158,52 +158,6 @@ export async function ensureDatabaseSchema(): Promise<void> {
         `SELECT to_regclass('public.users') AS tbl`,
       );
       if (check.rows[0]?.tbl) {
-        // Check if interior quota columns and interior_renders table exist; if missing (e.g. Neon upgrade), add safely
-        const colCheck = await client.query<{ column_name: string }>(
-          `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'payment_settings' AND column_name = 'interior_monthly_gen_limit'`,
-        );
-        const rendersCheck = await client.query<{ tbl: string | null }>(
-          `SELECT to_regclass('public.interior_renders') AS tbl`,
-        );
-        if (colCheck.rows.length === 0 || !rendersCheck.rows[0]?.tbl) {
-          try {
-            await client.query(`
-              ALTER TABLE users ADD COLUMN IF NOT EXISTS interior_access_status text NOT NULL DEFAULT 'bloqueado';
-              ALTER TABLE users ADD COLUMN IF NOT EXISTS interior_payment_method text NOT NULL DEFAULT '';
-              ALTER TABLE users ADD COLUMN IF NOT EXISTS interior_payment_confirmed_at timestamp;
-              ALTER TABLE payment_settings ADD COLUMN IF NOT EXISTS interior_price_kz integer NOT NULL DEFAULT 1600;
-              ALTER TABLE payment_settings ADD COLUMN IF NOT EXISTS interior_max_upload_kb integer NOT NULL DEFAULT 1024;
-              ALTER TABLE payment_settings ADD COLUMN IF NOT EXISTS interior_storage_quota_mb integer NOT NULL DEFAULT 3;
-              ALTER TABLE payment_settings ADD COLUMN IF NOT EXISTS interior_retention_days integer NOT NULL DEFAULT 30;
-              ALTER TABLE payment_settings ADD COLUMN IF NOT EXISTS interior_monthly_gen_limit integer NOT NULL DEFAULT 20;
-              CREATE TABLE IF NOT EXISTS interior_renders (
-                id serial PRIMARY KEY,
-                user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                room_name text NOT NULL DEFAULT 'Ambiente',
-                dimensions_label text NOT NULL DEFAULT '',
-                style_label text NOT NULL DEFAULT 'Moderno Quente',
-                palette_label text NOT NULL DEFAULT 'Areia & Terracota',
-                aspect_ratio text NOT NULL DEFAULT '16:9',
-                edit_note text NOT NULL DEFAULT '',
-                mime_type text NOT NULL DEFAULT 'image/webp',
-                image_data_url text NOT NULL,
-                size_bytes integer NOT NULL DEFAULT 0,
-                created_at timestamp DEFAULT now() NOT NULL,
-                expires_at timestamp NOT NULL
-              );
-              CREATE TABLE IF NOT EXISTS interior_generation_logs (
-                id serial PRIMARY KEY,
-                user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                room_name text NOT NULL DEFAULT 'Ambiente',
-                created_at timestamp DEFAULT now() NOT NULL
-              );
-              CREATE INDEX IF NOT EXISTS idx_interior_renders_user_expires ON interior_renders(user_id, expires_at);
-              CREATE INDEX IF NOT EXISTS idx_interior_gen_logs_user_created ON interior_generation_logs(user_id, created_at);
-            `);
-          } catch {
-            // Least-privilege runtime role on Cloud SQL relies on Drizzle schema push
-          }
-        }
         return;
       }
 
@@ -221,9 +175,6 @@ export async function ensureDatabaseSchema(): Promise<void> {
           selected_payment_method text NOT NULL DEFAULT '',
           payment_confirmed_at timestamp,
           payment_reference text NOT NULL DEFAULT '',
-          interior_access_status text NOT NULL DEFAULT 'bloqueado',
-          interior_payment_method text NOT NULL DEFAULT '',
-          interior_payment_confirmed_at timestamp,
           drive_folder_id text NOT NULL DEFAULT '',
           pwa_installed boolean NOT NULL DEFAULT false,
           pwa_platform text NOT NULL DEFAULT 'desconhecido',
@@ -247,12 +198,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
         );
         CREATE TABLE IF NOT EXISTS payment_settings (
           id serial PRIMARY KEY,
-          plan_price_kz integer NOT NULL DEFAULT 4900,
-          interior_price_kz integer NOT NULL DEFAULT 1600,
-          interior_max_upload_kb integer NOT NULL DEFAULT 1024,
-          interior_storage_quota_mb integer NOT NULL DEFAULT 3,
-          interior_retention_days integer NOT NULL DEFAULT 30,
-          interior_monthly_gen_limit integer NOT NULL DEFAULT 20,
+          plan_price_kz integer NOT NULL DEFAULT 3500,
           iban text NOT NULL DEFAULT 'AO06 0040 0000 4829 1034 1015 8',
           iban_holder text NOT NULL DEFAULT 'Habita Studio Angola, Lda',
           bank_name text NOT NULL DEFAULT 'Banco BAI',
@@ -280,29 +226,6 @@ export async function ensureDatabaseSchema(): Promise<void> {
           platform text NOT NULL DEFAULT 'desconhecido',
           created_at timestamp DEFAULT now() NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS interior_renders (
-          id serial PRIMARY KEY,
-          user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          room_name text NOT NULL DEFAULT 'Ambiente',
-          dimensions_label text NOT NULL DEFAULT '',
-          style_label text NOT NULL DEFAULT 'Moderno Quente',
-          palette_label text NOT NULL DEFAULT 'Areia & Terracota',
-          aspect_ratio text NOT NULL DEFAULT '16:9',
-          edit_note text NOT NULL DEFAULT '',
-          mime_type text NOT NULL DEFAULT 'image/webp',
-          image_data_url text NOT NULL,
-          size_bytes integer NOT NULL DEFAULT 0,
-          created_at timestamp DEFAULT now() NOT NULL,
-          expires_at timestamp NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS interior_generation_logs (
-          id serial PRIMARY KEY,
-          user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          room_name text NOT NULL DEFAULT 'Ambiente',
-          created_at timestamp DEFAULT now() NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_interior_renders_user_expires ON interior_renders(user_id, expires_at);
-        CREATE INDEX IF NOT EXISTS idx_interior_gen_logs_user_created ON interior_generation_logs(user_id, created_at);
       `);
     } finally {
       client.release();

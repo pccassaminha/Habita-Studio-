@@ -1,5 +1,6 @@
 import type { User } from 'firebase/auth';
 import { authFetch } from '../lib/firebase.ts';
+import { createMyProject, recordDownloadEvent, saveMyDriveFolder } from '../lib/firestoreDb.ts';
 import {
   deleteDriveFile,
   ensureHabitaDriveFolder,
@@ -49,7 +50,7 @@ export function createDriveGmailView(callbacks: WorkspaceViewCallbacks): {
 } {
   const wrapper = document.createElement('section');
   wrapper.className =
-    'pointer-auto fixed inset-x-0 top-[6.25rem] bottom-0 z-30 overflow-y-auto bg-[#F6F4EF] text-[#1D232A]';
+    'pointer-auto fixed inset-x-0 top-14 bottom-0 z-30 overflow-y-auto bg-[#F6F4EF] text-[#1D232A]';
   wrapper.setAttribute('aria-label', 'Projetos no Google Drive e Gmail');
 
   let currentUser: User | null = null;
@@ -79,7 +80,7 @@ export function createDriveGmailView(callbacks: WorkspaceViewCallbacks): {
           </h1>
           <p class="mt-2 text-sm leading-relaxed text-[#525E69]">
             No Habita Studio, cada usuário conecta sua própria conta Google. O aplicativo cria automaticamente a pasta
-            <strong class="text-[#1D232A]">"Habita Studio - Projetos"</strong> no Google Drive pessoal daquele usuário e envia as plantas SVG em camadas e especificações 3D diretamente para lá — enquanto o banco Cloud SQL registra apenas o índice e os links dos projetos por conta.
+            <strong class="text-[#1D232A]">"Habita Studio - Projetos"</strong> no Google Drive pessoal daquele usuário e envia as plantas SVG em camadas e especificações 3D diretamente para lá — enquanto o Firebase Firestore registra o índice e os links dos projetos por conta.
           </p>
         </div>
       </div>
@@ -274,21 +275,21 @@ export function createDriveGmailView(callbacks: WorkspaceViewCallbacks): {
             existingFileId: existing?.id,
           });
 
-          // Also persist Drive folder & project reference to Cloud SQL PostgreSQL
-          await authFetch('/api/me/drive-folder', {
-            method: 'POST',
-            body: JSON.stringify({ driveFolderId }),
+          // Persist Drive folder & project reference directly to Firebase Firestore
+          await saveMyDriveFolder(driveFolderId);
+          await createMyProject({
+            title: payload.title,
+            projectType: payload.projectType,
+            driveFileId: uploaded.id,
+            driveWebViewLink: uploaded.webViewLink ?? '',
+            summary: payload.summary,
+            payloadJson: payload.jsonContent,
           });
-          await authFetch('/api/projects', {
-            method: 'POST',
-            body: JSON.stringify({
-              title: payload.title,
-              projectType: payload.projectType,
-              driveFileId: uploaded.id,
-              driveWebViewLink: uploaded.webViewLink ?? '',
-              summary: payload.summary,
-              payloadJson: payload.jsonContent,
-            }),
+          void recordDownloadEvent({
+            projectTitle: payload.title,
+            projectType: payload.projectType,
+            format: 'drive_pdf',
+            plotSummary: payload.summary,
           });
 
           statusNotice = `Projeto "${uploaded.name}" salvo diretamente no seu Google Drive e indexado no seu histórico!`;

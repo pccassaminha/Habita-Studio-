@@ -21,29 +21,21 @@ import {
   createAdminUser,
   createProjectForUser,
   deleteArchivedUserTransaction,
-  deleteInteriorRenderForUser,
   deleteProjectForUid,
   findAccountProviderByEmail,
   findEmailUserForLogin,
   getAdminBootstrap,
   getAdminPwaMetrics,
   getBillingSummary,
-  getInteriorQuotaStatusForUser,
   getOrCreateUser,
   getPaymentSettings,
   listAllUsers,
-  listInteriorRendersForUser,
   listProjectsForUid,
-  purgeExpiredInteriorRenders,
-  recordInteriorGenerationForUser,
-  recordUserInteriorPaymentConfirmation,
   recordUserPaymentConfirmation,
   recordUserPwaStatus,
   registerEmailUser,
-  saveInteriorRenderForUser,
   savePaymentSettings,
   setUserApprovalStatus,
-  setUserInteriorApprovalStatus,
   updateProjectForUid,
   updateUserDriveFolder,
   updateUserPasswordHash,
@@ -58,25 +50,12 @@ import {
   validateRegisterInput,
 } from './src/logic/validation.ts';
 import {
-  buildWhatsAppInteriorPaymentMessage,
   buildWhatsAppPaymentMessage,
   buildWhatsAppPaymentUrl,
   isValidPaymentMethod,
   sanitizePaymentSettingsInput,
   type PaymentMethod,
 } from './src/logic/paymentSettings.ts';
-import {
-  buildInteriorDesignPrompt,
-  canAccessInteriorStudio,
-  isValidInteriorAccessStatus,
-  type InteriorAspectRatio,
-  type InteriorCameraAngleId,
-  type InteriorFlooringId,
-  type InteriorLightingId,
-  type InteriorPaletteId,
-  type InteriorStyleId,
-} from './src/logic/interiorDesign.ts';
-import { isUploadWithinLimit, parseImageDataUrl } from './src/logic/interiorQuota.ts';
 import {
   ARCHETYPE_LABELS,
   ARCHITECTURAL_STYLE_LABELS,
@@ -207,11 +186,10 @@ function registerRoutes() {
       const settings = await getPaymentSettings();
       res.json({
         planPriceKz: settings.planPriceKz,
-        interiorPriceKz: settings.interiorPriceKz,
       });
     } catch (error) {
       console.error('GET /api/public-plan failed:', error);
-      res.json({ planPriceKz: 4900, interiorPriceKz: 1600 });
+      res.json({ planPriceKz: 3500 });
     }
   });
 
@@ -466,54 +444,6 @@ function registerRoutes() {
       console.error('POST /api/me/confirm-payment failed:', error);
       const message =
         error instanceof Error ? error.message : 'Erro ao confirmar pagamento.';
-      res.status(500).json({ error: message });
-    }
-  });
-
-  app.post('/api/me/confirm-interior-payment', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const rawMethod = req.body?.method;
-      if (!isValidPaymentMethod(rawMethod)) {
-        res.status(400).json({ error: 'Selecione um método de pagamento válido.' });
-        return;
-      }
-
-      const existing = await getOrCreateUser(
-        req.user!.uid,
-        req.user!.email ?? '',
-        req.user!.name ?? '',
-      );
-      if (existing.role !== 'admin' && existing.approvalStatus !== 'aprovado') {
-        res.status(403).json({
-          error: 'Ative primeiro a sua conta principal no Habita Studio antes de desbloquear Interiores.',
-        });
-        return;
-      }
-
-      const [updated, settings] = await Promise.all([
-        recordUserInteriorPaymentConfirmation(req.user!.uid, rawMethod),
-        getPaymentSettings(),
-      ]);
-
-      const message = buildWhatsAppInteriorPaymentMessage({
-        displayName: updated?.displayName ?? existing.displayName ?? existing.email,
-        phone: updated?.phone ?? existing.phone ?? '',
-        email: updated?.email ?? existing.email,
-        method: rawMethod,
-        interiorPriceKz: settings.interiorPriceKz,
-        referenceEntityName: settings.referenceEntityName,
-      });
-      const whatsappUrl = buildWhatsAppPaymentUrl(settings.whatsappSupportNumber, message);
-
-      res.json({
-        user: updated,
-        whatsappUrl,
-        whatsappMessage: message,
-      });
-    } catch (error: unknown) {
-      console.error('POST /api/me/confirm-interior-payment failed:', error);
-      const message =
-        error instanceof Error ? error.message : 'Erro ao confirmar pagamento de Interiores.';
       res.status(500).json({ error: message });
     }
   });
@@ -841,55 +771,6 @@ function registerRoutes() {
     } catch (error: unknown) {
       console.error('PATCH /api/admin/users/:id/approval failed:', error);
       const message = error instanceof Error ? error.message : 'Erro ao aprovar usuário.';
-      res.status(500).json({ error: message });
-    }
-  });
-
-  app.patch('/api/admin/users/:id/interior-approval', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
-      if (me.role !== 'admin') {
-        res.status(403).json({ error: 'Acesso restrito a administradores.' });
-        return;
-      }
-      const userId = Number.parseInt(String(req.params.id), 10);
-      const status = req.body?.interiorAccessStatus;
-      if (!Number.isInteger(userId) || userId <= 0 || !isValidInteriorAccessStatus(status)) {
-        res.status(400).json({ error: 'Parâmetros de aprovação de Interiores inválidos.' });
-        return;
-      }
-      const settings = await getPaymentSettings();
-      const rawAmount = Number(req.body?.amountKz);
-      const amountKz =
-        status === 'aprovado'
-          ? Number.isFinite(rawAmount) && rawAmount > 0
-            ? Math.round(rawAmount)
-            : settings.interiorPriceKz
-          : 0;
-      const paymentMethod = isValidPaymentMethod(req.body?.paymentMethod)
-        ? req.body.paymentMethod
-        : undefined;
-      const notes =
-        typeof req.body?.notes === 'string' && req.body.notes.trim()
-          ? req.body.notes.trim().slice(0, 240)
-          : undefined;
-
-      const updated = await setUserInteriorApprovalStatus(userId, status, {
-        amountKz,
-        paymentMethod,
-        notes,
-      });
-      if (!updated) {
-        res.status(404).json({ error: 'Usuário não encontrado.' });
-        return;
-      }
-      res.json({ user: updated });
-    } catch (error: unknown) {
-      console.error('PATCH /api/admin/users/:id/interior-approval failed:', error);
-      const message =
-        error instanceof Error
-          ? error.message
-          : 'Erro ao atualizar acesso de Design de Interiores.';
       res.status(500).json({ error: message });
     }
   });
@@ -1497,335 +1378,6 @@ function registerRoutes() {
       res.status(502).json({ error: 'Não foi possível gerar o rascunho de e-mail com IA.' });
     }
   });
-
-  // =========================================================================
-  // Interior Design Gallery Storage (Per-User MB Quota + Auto-Expiry Cleanup)
-  // =========================================================================
-  app.get('/api/interior-renders', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
-      if (me.role !== 'admin' && me.approvalStatus !== 'aprovado') {
-        res.status(403).json({ error: 'Acesso disponível após aprovação da conta.' });
-        return;
-      }
-      if (!canAccessInteriorStudio(me.role, me.interiorAccessStatus)) {
-        res.status(403).json({
-          code: 'INTERIOR_LOCKED',
-          error: 'O módulo Design de Interiores requer desbloqueio pago para esta conta.',
-        });
-        return;
-      }
-      const settings = await getPaymentSettings();
-      const { renders, purgedCount } = await listInteriorRendersForUser(me.id);
-      const quota = await getInteriorQuotaStatusForUser(me.id, me.role, settings);
-      res.json({ renders, quota, purgedExpiredCount: purgedCount });
-    } catch (error: unknown) {
-      console.error('GET /api/interior-renders failed:', error);
-      res.status(500).json({ error: 'Não foi possível carregar a galeria de interiores.' });
-    }
-  });
-
-  app.post('/api/interior-renders', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
-      if (me.role !== 'admin' && me.approvalStatus !== 'aprovado') {
-        res.status(403).json({ error: 'Acesso disponível após aprovação da conta.' });
-        return;
-      }
-      if (!canAccessInteriorStudio(me.role, me.interiorAccessStatus)) {
-        res.status(403).json({
-          code: 'INTERIOR_LOCKED',
-          error: 'O módulo Design de Interiores requer desbloqueio pago para esta conta.',
-        });
-        return;
-      }
-      const settings = await getPaymentSettings();
-      const body = req.body ?? {};
-      const parsed = parseImageDataUrl(body.imageDataUrl);
-      if (!parsed) {
-        res.status(400).json({ error: 'Imagem inválida. Use formato JPG, PNG ou WebP.' });
-        return;
-      }
-      if (!isUploadWithinLimit(parsed.decodedBytes, settings.interiorMaxUploadKb)) {
-        res.status(413).json({
-          code: 'UPLOAD_TOO_LARGE',
-          error: `A imagem ultrapassa o limite permitido de ${settings.interiorMaxUploadKb} KB.`,
-        });
-        return;
-      }
-
-      const canonicalDataUrl = `data:${parsed.mimeType};base64,${parsed.base64}`;
-      const saved = await saveInteriorRenderForUser({
-        userId: me.id,
-        roomName: String(body.roomName ?? 'Ambiente').trim(),
-        dimensionsLabel: String(body.dimensionsLabel ?? '').trim(),
-        styleLabel: String(body.styleLabel ?? 'Moderno Quente').trim(),
-        paletteLabel: String(body.paletteLabel ?? 'Areia & Terracota').trim(),
-        aspectRatio: String(body.aspectRatio ?? '16:9').trim(),
-        editNote: String(body.editNote ?? '').trim(),
-        mimeType: parsed.mimeType,
-        imageDataUrl: canonicalDataUrl,
-        storageQuotaMb: settings.interiorStorageQuotaMb,
-        retentionDays: settings.interiorRetentionDays,
-      });
-
-      const quota = await getInteriorQuotaStatusForUser(me.id, me.role, settings);
-      res.status(201).json({ render: saved, quota });
-    } catch (error: unknown) {
-      const statusCode = (error as { statusCode?: number })?.statusCode ?? 500;
-      const code = (error as { code?: string })?.code;
-      const message =
-        error instanceof Error ? error.message : 'Não foi possível guardar a imagem na galeria.';
-      if (statusCode >= 500) {
-        console.error('POST /api/interior-renders failed:', error);
-      }
-      res.status(statusCode).json({ error: message, code });
-    }
-  });
-
-  app.delete('/api/interior-renders/:id', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
-      if (me.role !== 'admin' && me.approvalStatus !== 'aprovado') {
-        res.status(403).json({ error: 'Acesso disponível após aprovação da conta.' });
-        return;
-      }
-      const renderId = Number.parseInt(String(req.params.id), 10);
-      if (!Number.isInteger(renderId) || renderId <= 0) {
-        res.status(400).json({ error: 'Identificador de imagem inválido.' });
-        return;
-      }
-      const deleted = await deleteInteriorRenderForUser(me.id, renderId);
-      if (!deleted) {
-        res.status(404).json({ error: 'Imagem não encontrada na sua galeria.' });
-        return;
-      }
-      const settings = await getPaymentSettings();
-      const quota = await getInteriorQuotaStatusForUser(me.id, me.role, settings);
-      res.json({ deleted: true, quota });
-    } catch (error: unknown) {
-      console.error('DELETE /api/interior-renders/:id failed:', error);
-      res.status(500).json({ error: 'Erro ao remover imagem da galeria.' });
-    }
-  });
-
-  // =========================================================================
-  // Paid Interior Design Studio powered by Nano Banana (gemini-3.1-flash-lite-image)
-  // =========================================================================
-  app.post('/api/ai/interior-design', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
-      if (me.role !== 'admin' && me.approvalStatus !== 'aprovado') {
-        res.status(403).json({ error: 'Acesso disponível após aprovação da conta.' });
-        return;
-      }
-      if (!canAccessInteriorStudio(me.role, me.interiorAccessStatus)) {
-        res.status(403).json({
-          code: 'INTERIOR_LOCKED',
-          error: 'O módulo Design de Interiores requer desbloqueio pago para esta conta.',
-        });
-        return;
-      }
-
-      const settings = await getPaymentSettings();
-      await purgeExpiredInteriorRenders();
-      const preQuota = await getInteriorQuotaStatusForUser(me.id, me.role, settings);
-      if (!preQuota.isUnlimited && preQuota.usedThisMonth >= preQuota.monthlyLimit) {
-        res.status(429).json({
-          code: 'MONTHLY_GEN_LIMIT',
-          error: `Atingiu o limite mensal de ${preQuota.monthlyLimit} gerações de Design de Interiores. O seu limite renova no início do próximo mês.`,
-          quota: preQuota,
-        });
-        return;
-      }
-
-      const ai = getGeminiClient();
-      if (!ai) {
-        res.status(503).json({
-          error:
-            'A chave GEMINI_API_KEY ainda não está configurada no servidor. Verifique em Settings → Secrets.',
-        });
-        return;
-      }
-
-      const body = req.body ?? {};
-      const validAspectRatios = new Set<InteriorAspectRatio>(['16:9', '4:3', '1:1', '3:4']);
-      const aspectRatio: InteriorAspectRatio = validAspectRatios.has(body.aspectRatio)
-        ? body.aspectRatio
-        : '16:9';
-
-      const promptText = buildInteriorDesignPrompt({
-        projectTitle: String(body.projectTitle ?? 'Residência Habita Studio'),
-        architecturalStyle: body.architecturalStyle ? String(body.architecturalStyle) : undefined,
-        roomName: String(body.roomName ?? 'Sala de Estar & Jantar'),
-        roomCategory: body.roomCategory ? String(body.roomCategory) : undefined,
-        roomWidthM:
-          typeof body.roomWidthM === 'number' && Number.isFinite(body.roomWidthM)
-            ? body.roomWidthM
-            : undefined,
-        roomDepthM:
-          typeof body.roomDepthM === 'number' && Number.isFinite(body.roomDepthM)
-            ? body.roomDepthM
-            : undefined,
-        floorLabel: body.floorLabel ? String(body.floorLabel) : undefined,
-        furnitureNames: Array.isArray(body.furnitureNames)
-          ? body.furnitureNames.map((f: unknown) => String(f)).slice(0, 10)
-          : undefined,
-        windowCount:
-          typeof body.windowCount === 'number' && Number.isFinite(body.windowCount)
-            ? body.windowCount
-            : undefined,
-        doorCount:
-          typeof body.doorCount === 'number' && Number.isFinite(body.doorCount)
-            ? body.doorCount
-            : undefined,
-        styleId: (body.styleId || 'moderno_quente') as InteriorStyleId,
-        paletteId: (body.paletteId || 'areia_terracota') as InteriorPaletteId,
-        flooringId: (body.flooringId || 'porcelanato_claro') as InteriorFlooringId,
-        lightingId: (body.lightingId || 'manha_natural') as InteriorLightingId,
-        angleId: (body.angleId || 'ampla') as InteriorCameraAngleId,
-        customColors: body.customColors ? String(body.customColors) : undefined,
-        customNotes: body.customNotes ? String(body.customNotes) : undefined,
-        editInstruction: body.editInstruction ? String(body.editInstruction) : undefined,
-      });
-
-      // Optional iterative edit OR user-uploaded reference room photo (validated up to interiorMaxUploadKb)
-      const sourceDataUrl =
-        typeof body.sourceImageDataUrl === 'string' ? body.sourceImageDataUrl.trim() : '';
-      const referenceDataUrl =
-        typeof body.referenceImageDataUrl === 'string' ? body.referenceImageDataUrl.trim() : '';
-
-      let imageInput:
-        | string
-        | Array<
-            | { type: 'image'; data: string; mime_type: string }
-            | { type: 'text'; text: string }
-          > = promptText;
-
-      if (sourceDataUrl && body.editInstruction) {
-        const parsed = parseImageDataUrl(sourceDataUrl);
-        if (!parsed) {
-          res.status(400).json({ error: 'Imagem base inválida para ajuste.' });
-          return;
-        }
-        imageInput = [
-          {
-            type: 'image',
-            mime_type: parsed.mimeType,
-            data: parsed.base64,
-          },
-          {
-            type: 'text',
-            text: promptText,
-          },
-        ];
-      } else if (referenceDataUrl) {
-        const parsedRef = parseImageDataUrl(referenceDataUrl);
-        if (!parsedRef) {
-          res.status(400).json({
-            error: 'Foto de referência inválida. Envie uma imagem JPG, PNG ou WebP.',
-          });
-          return;
-        }
-        if (!isUploadWithinLimit(parsedRef.decodedBytes, settings.interiorMaxUploadKb)) {
-          res.status(413).json({
-            code: 'UPLOAD_TOO_LARGE',
-            error: `A foto enviada excede o limite de ${settings.interiorMaxUploadKb} KB. Reduza a imagem e tente novamente.`,
-          });
-          return;
-        }
-        imageInput = [
-          {
-            type: 'image',
-            mime_type: parsedRef.mimeType,
-            data: parsedRef.base64,
-          },
-          {
-            type: 'text',
-            text: `Use the uploaded photo as spatial/visual reference of the room structure, walls, and lighting proportions, and redesign its interior decor according to these specifications: ${promptText}`,
-          },
-        ];
-      }
-
-      const interaction = await ai.interactions.create({
-        model: 'gemini-3.1-flash-lite-image',
-        input: imageInput,
-        response_format: {
-          type: 'image',
-          aspect_ratio: aspectRatio,
-        },
-        store: false,
-      });
-
-      let imgData = interaction.output_image?.data;
-      let imgMime = interaction.output_image?.mime_type || 'image/png';
-
-      if (!imgData) {
-        for (const step of interaction.steps ?? []) {
-          if (step.type === 'model_output') {
-            for (const block of step.content ?? []) {
-              if (block.type === 'image' && block.data) {
-                imgData = block.data;
-                imgMime = block.mime_type || 'image/png';
-                break;
-              }
-            }
-          }
-          if (imgData) break;
-        }
-      }
-
-      if (!imgData) {
-        res.status(502).json({
-          error:
-            'O modelo Nano Banana não retornou imagem para este pedido. Tente ajustar a descrição e gerar novamente.',
-        });
-        return;
-      }
-
-      const resolvedRoomName = String(body.roomName ?? 'Ambiente');
-      await recordInteriorGenerationForUser(me.id, resolvedRoomName);
-      const updatedQuota = await getInteriorQuotaStatusForUser(me.id, me.role, settings);
-
-      res.json({
-        imageDataUrl: `data:${imgMime};base64,${imgData}`,
-        mimeType: imgMime,
-        roomName: resolvedRoomName,
-        aspectRatio,
-        quota: updatedQuota,
-      });
-    } catch (error: unknown) {
-      console.error('POST /api/ai/interior-design failed:', error);
-      const rawMsg = error instanceof Error ? error.message : String(error ?? '');
-      const lower = rawMsg.toLowerCase();
-      if (lower.includes('api_key') || lower.includes('permission_denied') || lower.includes('403')) {
-        res.status(403).json({
-          error:
-            'A chave Gemini configurada não tem permissão para gerar imagens (Nano Banana). Confirme a chave paga em Settings → Secrets.',
-        });
-        return;
-      }
-      if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')) {
-        res.status(429).json({
-          error:
-            'Limite de cota da chave Gemini atingido no momento. Verifique o faturamento da chave em Settings → Secrets ou tente novamente em instantes.',
-        });
-        return;
-      }
-      res.status(502).json({
-        error: 'Não foi possível gerar o design de interiores agora. Tente novamente.',
-      });
-    }
-  });
-
-  if (!isVercel) {
-    const cleanupTimer = setInterval(() => {
-      if (isDatabaseConfigured()) {
-        void purgeExpiredInteriorRenders();
-      }
-    }, 6 * 60 * 60 * 1000);
-    cleanupTimer.unref();
-  }
 
 }
 

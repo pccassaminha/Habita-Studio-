@@ -9,7 +9,14 @@ import {
   type PaymentMethod,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
-import type { InteriorAccessStatus } from '../logic/interiorDesign.ts';
+import {
+  DOWNLOAD_FORMAT_LABELS,
+  computeDownloadMetrics,
+  filterDownloadEvents,
+  formatDownloadHistoryCsv,
+  type DownloadEventRecord,
+  type DownloadFormat,
+} from '../logic/downloadHistory.ts';
 
 function escapeHtml(value: string): string {
   return value
@@ -29,9 +36,6 @@ export interface AdminUserRow {
   approvalStatus: 'pendente' | 'aprovado' | 'arquivado';
   selectedPaymentMethod: PaymentMethod | string | null;
   paymentConfirmedAt: string | null;
-  interiorAccessStatus?: InteriorAccessStatus;
-  interiorPaymentMethod?: PaymentMethod | string | null;
-  interiorPaymentConfirmedAt?: string | null;
   role: string;
 }
 
@@ -112,11 +116,6 @@ export interface AdminViewCallbacks {
     nextStatus: 'pendente' | 'aprovado' | 'arquivado',
     billing?: { amountKz: number; paymentMethod: PaymentMethod },
   ) => Promise<void>;
-  onToggleInteriorApproval: (
-    user: AdminUserRow,
-    nextStatus: InteriorAccessStatus,
-    billing?: { amountKz: number; paymentMethod: PaymentMethod },
-  ) => Promise<void>;
   onDeleteArchivedUser: (user: AdminUserRow) => Promise<void>;
   onCreateManualUser: (payload: {
     displayName: string;
@@ -140,9 +139,9 @@ export interface AdminViewCallbacks {
 export type AdminTab =
   | 'billing'
   | 'pending'
-  | 'interiores'
   | 'archived'
   | 'active'
+  | 'downloads'
   | 'pwa'
   | 'settings';
 
@@ -185,17 +184,20 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     paymentSettings: PaymentSettings;
     billingSummary?: AdminBillingSummary | null;
     pwaMetrics?: AdminPwaMetrics | null;
+    downloadEvents?: DownloadEventRecord[] | null;
     signedInEmail: string | null;
     loading?: {
       bootstrap?: boolean;
       billing?: boolean;
       pwa?: boolean;
+      downloads?: boolean;
       settings?: boolean;
     };
     loaded?: {
       bootstrap?: boolean;
       billing?: boolean;
       pwa?: boolean;
+      downloads?: boolean;
       settings?: boolean;
     };
   }) => void;
@@ -209,13 +211,15 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   let billingPeriod: 'month' | 'all' = 'month';
   let searchQuery = '';
   let pwaFilter: 'all' | 'installed' | 'not_installed' = 'all';
+  let downloadSearchQuery = '';
+  let downloadSelectedUserKey = 'all';
+  let downloadFormatFilter: 'all' | DownloadFormat = 'all';
 
   let modalMode:
     | 'none'
     | 'create_user'
     | 'reset_password'
     | 'approve_user'
-    | 'approve_interior'
     | 'delete_archived' = 'none';
   let targetUser: AdminUserRow | null = null;
 
@@ -226,9 +230,10 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     paymentSettings: { ...DEFAULT_PAYMENT_SETTINGS } as PaymentSettings,
     billingSummary: EMPTY_BILLING as AdminBillingSummary,
     pwaMetrics: EMPTY_PWA_METRICS as AdminPwaMetrics,
+    downloadEvents: [] as DownloadEventRecord[],
     signedInEmail: null as string | null,
-    loading: { bootstrap: false, billing: false, pwa: false, settings: false },
-    loaded: { bootstrap: false, billing: false, pwa: false, settings: false },
+    loading: { bootstrap: false, billing: false, pwa: false, downloads: false, settings: false },
+    loaded: { bootstrap: false, billing: false, pwa: false, downloads: false, settings: false },
   };
 
   const formatTimestamp = (iso: string | null): string => {
@@ -513,77 +518,6 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       });
 
       card.append(h, p, form);
-    } else if (modalMode === 'approve_interior' && targetUser) {
-      const u = targetUser;
-      const defaultMethod: PaymentMethod =
-        u.interiorPaymentMethod && isValidPaymentMethod(u.interiorPaymentMethod)
-          ? u.interiorPaymentMethod
-          : u.selectedPaymentMethod && isValidPaymentMethod(u.selectedPaymentMethod)
-            ? u.selectedPaymentMethod
-            : 'multicaixa_express';
-
-      const h = document.createElement('h3');
-      h.className = 'font-display text-lg font-bold text-[#1D232A]';
-      h.textContent = 'Liberar Módulo Design de Interiores';
-      const p = document.createElement('p');
-      p.className = 'text-xs text-[#606B76]';
-      p.textContent = `Confirme o valor recebido de ${u.displayName || u.email} para desbloquear o Estúdio de Interiores e registar no Faturamento.`;
-
-      const form = document.createElement('form');
-      form.className = 'space-y-3';
-      const amtF = makeInput(
-        'adm-int-amt',
-        'Valor confirmado — Interiores (Kz)',
-        'number',
-        String(currentState.paymentSettings.interiorPriceKz),
-        String(currentState.paymentSettings.interiorPriceKz),
-      );
-      const methBox = document.createElement('div');
-      const methLbl = document.createElement('label');
-      methLbl.htmlFor = 'adm-int-method';
-      methLbl.className = 'block text-xs font-semibold text-[#2E3740]';
-      methLbl.textContent = 'Método de Pagamento';
-      const methSel = document.createElement('select');
-      methSel.id = 'adm-int-method';
-      methSel.className =
-        'mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-sm text-[#1D232A]';
-      methSel.innerHTML = `
-        <option value="multicaixa_express" ${defaultMethod === 'multicaixa_express' ? 'selected' : ''}>Multicaixa Express</option>
-        <option value="transferencia_iban" ${defaultMethod === 'transferencia_iban' ? 'selected' : ''}>Transferência (IBAN)</option>
-        <option value="referencia" ${defaultMethod === 'referencia' ? 'selected' : ''}>Pagamento por Referência</option>
-      `;
-      methBox.append(methLbl, methSel);
-
-      const btnRow = document.createElement('div');
-      btnRow.className = 'flex items-center justify-end gap-2 pt-2';
-      const cancelBtn = document.createElement('button');
-      cancelBtn.type = 'button';
-      cancelBtn.className =
-        'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] normal-case';
-      cancelBtn.textContent = 'Cancelar';
-      cancelBtn.addEventListener('click', closeModal);
-
-      const submitBtn = document.createElement('button');
-      submitBtn.type = 'submit';
-      submitBtn.className =
-        'min-h-[44px] rounded-lg bg-[#14533C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F3F2D] normal-case';
-      submitBtn.textContent = 'Confirmar e Desbloquear';
-      btnRow.append(cancelBtn, submitBtn);
-
-      form.append(amtF.box, methBox, btnRow);
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        submitBtn.disabled = true;
-        submitBtn.textContent = 'A liberar...';
-        await callbacks.onToggleInteriorApproval(u, 'aprovado', {
-          amountKz: Number(amtF.inp.value) || currentState.paymentSettings.interiorPriceKz,
-          paymentMethod: methSel.value as PaymentMethod,
-        });
-        submitBtn.disabled = false;
-        closeModal();
-      });
-
-      card.append(h, p, form);
     } else if (modalMode === 'delete_archived' && targetUser) {
       const u = targetUser;
       const h = document.createElement('h3');
@@ -742,11 +676,9 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           ? PAYMENT_METHOD_LABELS[e.paymentMethod]
           : e.paymentMethod;
         const sourceTag =
-          e.source === 'desbloqueio_interiores'
-            ? 'Design de Interiores'
-            : e.source === 'cadastro_manual'
-              ? 'Cadastro manual'
-              : 'Plano Principal';
+          e.source === 'cadastro_manual' || e.source === 'cadastro_admin'
+            ? 'Cadastro manual'
+            : 'Plano Principal';
         meta.textContent = `${sourceTag} · ${mLabel} · ${formatTimestamp(e.paidAt)}`;
         info.append(title, meta);
 
@@ -1002,32 +934,6 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
             btns.append(pwdBtn);
           }
 
-          const intStatus = u.interiorAccessStatus ?? 'bloqueado';
-          if (intStatus === 'aprovado') {
-            const revIntBtn = document.createElement('button');
-            revIntBtn.type = 'button';
-            revIntBtn.className =
-              'min-h-[44px] rounded-lg border border-[#C6DEC9] bg-[#EEF7F1] px-3.5 py-2 text-xs font-semibold text-[#14533C] hover:bg-[#E1F0E6] normal-case whitespace-nowrap';
-            revIntBtn.textContent = 'Interiores: Ativo (Revogar)';
-            revIntBtn.addEventListener('click', () => {
-              void callbacks.onToggleInteriorApproval(u, 'bloqueado');
-            });
-            btns.append(revIntBtn);
-          } else {
-            const unlockIntBtn = document.createElement('button');
-            unlockIntBtn.type = 'button';
-            unlockIntBtn.className =
-              'min-h-[44px] rounded-lg border border-[#E6D5B8] bg-[#FBF6EC] px-3.5 py-2 text-xs font-semibold text-[#9A5A16] hover:bg-[#F5EBD7] normal-case whitespace-nowrap';
-            unlockIntBtn.textContent =
-              intStatus === 'pendente' ? 'Aprovar Interiores' : 'Liberar Interiores';
-            unlockIntBtn.addEventListener('click', () => {
-              targetUser = u;
-              modalMode = 'approve_interior';
-              render();
-            });
-            btns.append(unlockIntBtn);
-          }
-
           const revertBtn = document.createElement('button');
           revertBtn.type = 'button';
           revertBtn.className =
@@ -1046,184 +952,6 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
     card.append(ul);
     container.append(card);
-  };
-
-  const renderInterioresTab = (container: HTMLElement, clientUsers: AdminUserRow[]) => {
-    const pendingInt = clientUsers.filter((u) => u.interiorAccessStatus === 'pendente');
-    const approvedInt = clientUsers.filter((u) => u.interiorAccessStatus === 'aprovado');
-    const archivedInt = clientUsers.filter((u) => u.interiorAccessStatus === 'arquivado');
-
-    const headerBanner = document.createElement('div');
-    headerBanner.className =
-      'rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 flex flex-wrap items-center justify-between gap-3';
-    headerBanner.innerHTML = `
-      <div>
-        <h2 class="font-display text-base font-bold text-[#1D232A]">Desbloqueios do Módulo Design de Interiores</h2>
-        <p class="text-xs text-[#606B76]">Aprove ou recuse pedidos de acesso à área de Design de Interiores. O valor atual configurado é <strong class="text-[#165B68]">${formatKwanza(currentState.paymentSettings.interiorPriceKz)}</strong> (editável em Configurações).</p>
-      </div>
-      <div class="font-mono-tech text-xs font-bold text-[#14533C] tabular-nums">
-        ${pendingInt.length} pendente(s) · ${approvedInt.length} ativo(s)
-      </div>
-    `;
-    container.append(headerBanner);
-
-    const makeSection = (
-      title: string,
-      subtitle: string,
-      list: AdminUserRow[],
-      emptyText: string,
-      kind: 'pendente' | 'aprovado' | 'arquivado',
-    ) => {
-      const card = document.createElement('div');
-      card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-4';
-
-      const head = document.createElement('div');
-      const h = document.createElement('h3');
-      h.className = 'font-display text-base font-bold text-[#1D232A]';
-      h.textContent = `${title} (${list.length})`;
-      const sub = document.createElement('p');
-      sub.className = 'text-xs text-[#606B76]';
-      sub.textContent = subtitle;
-      head.append(h, sub);
-      card.append(head);
-
-      const ul = document.createElement('ul');
-      ul.className = 'divide-y divide-[#EAE5DA] border-t border-[#EAE5DA]';
-
-      if (list.length === 0) {
-        const empty = document.createElement('li');
-        empty.className = 'py-8 text-center text-xs text-[#606B76]';
-        empty.textContent = emptyText;
-        ul.append(empty);
-      } else {
-        for (const u of list) {
-          const li = document.createElement('li');
-          li.className = 'py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3';
-
-          const info = document.createElement('div');
-          info.className = 'space-y-1 min-w-0';
-
-          const nm = document.createElement('div');
-          nm.className = 'font-display text-sm font-bold text-[#1D232A]';
-          nm.textContent = u.displayName || u.email;
-
-          const contact = document.createElement('div');
-          contact.className = 'flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[#55606B]';
-          const em = document.createElement('span');
-          em.textContent = u.email;
-          contact.append(em);
-          if (u.phone) {
-            const wa = buildWhatsAppDirectChatUrl(
-              u.phone,
-              `Olá ${u.displayName || ''}, sobre o desbloqueio do módulo Design de Interiores no Habita Studio.`,
-            );
-            if (wa) {
-              const a = document.createElement('a');
-              a.href = wa;
-              a.target = '_blank';
-              a.rel = 'noopener noreferrer';
-              a.className = 'font-medium text-[#1D6B4F] hover:underline tabular-nums';
-              a.textContent = `WhatsApp: ${u.phone}`;
-              contact.append(a);
-            }
-          }
-
-          const pay = document.createElement('div');
-          pay.className = 'font-mono-tech text-[11px] text-[#165B68]';
-          const mLabel =
-            u.interiorPaymentMethod && isValidPaymentMethod(u.interiorPaymentMethod)
-              ? PAYMENT_METHOD_LABELS[u.interiorPaymentMethod]
-              : 'Método não informado';
-          pay.textContent = `${mLabel} · ${formatTimestamp(u.interiorPaymentConfirmedAt ?? null)}`;
-
-          info.append(nm, contact, pay);
-
-          const btns = document.createElement('div');
-          btns.className = 'flex flex-wrap items-center gap-2 shrink-0';
-
-          if (kind === 'pendente') {
-            const appBtn = document.createElement('button');
-            appBtn.type = 'button';
-            appBtn.className =
-              'min-h-[42px] rounded-lg bg-[#14533C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F3F2D] normal-case whitespace-nowrap';
-            appBtn.textContent = 'Aprovar Interiores';
-            appBtn.addEventListener('click', () => {
-              targetUser = u;
-              modalMode = 'approve_interior';
-              render();
-            });
-
-            const rejBtn = document.createElement('button');
-            rejBtn.type = 'button';
-            rejBtn.className =
-              'min-h-[42px] rounded-lg border border-[#E6C5C2] bg-white px-4 py-2 text-xs font-semibold text-[#B93B32] hover:bg-[#FDF2F2] normal-case whitespace-nowrap';
-            rejBtn.textContent = 'Recusar';
-            rejBtn.addEventListener('click', () => {
-              void callbacks.onToggleInteriorApproval(u, 'arquivado');
-            });
-
-            btns.append(appBtn, rejBtn);
-          } else if (kind === 'aprovado') {
-            const revBtn = document.createElement('button');
-            revBtn.type = 'button';
-            revBtn.className =
-              'min-h-[42px] rounded-lg border border-[#D4CFC4] bg-white px-3.5 py-2 text-xs font-semibold text-[#47535E] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
-            revBtn.textContent = 'Revogar Acesso';
-            revBtn.addEventListener('click', () => {
-              void callbacks.onToggleInteriorApproval(u, 'bloqueado');
-            });
-            btns.append(revBtn);
-          } else {
-            const appBtn = document.createElement('button');
-            appBtn.type = 'button';
-            appBtn.className =
-              'min-h-[42px] rounded-lg bg-[#14533C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F3F2D] normal-case whitespace-nowrap';
-            appBtn.textContent = 'Confirmar Pagamento';
-            appBtn.addEventListener('click', () => {
-              targetUser = u;
-              modalMode = 'approve_interior';
-              render();
-            });
-            btns.append(appBtn);
-          }
-
-          li.append(info, btns);
-          ul.append(li);
-        }
-      }
-
-      card.append(ul);
-      return card;
-    };
-
-    container.append(
-      makeSection(
-        'Pedidos Pendentes de Design de Interiores',
-        'Confira o comprovativo enviado no WhatsApp antes de liberar o módulo.',
-        pendingInt,
-        'Nenhum pedido pendente para o módulo Design de Interiores no momento.',
-        'pendente',
-      ),
-      makeSection(
-        'Clientes com Design de Interiores Ativo',
-        'Utilizadores já autorizados a criar e editar interiores com IA.',
-        approvedInt,
-        'Ainda não há clientes com o módulo Design de Interiores ativo.',
-        'aprovado',
-      ),
-    );
-
-    if (archivedInt.length > 0) {
-      container.append(
-        makeSection(
-          'Pedidos Recusados (Interiores)',
-          'Pedidos recusados que podem ser confirmados caso o cliente envie o comprovativo.',
-          archivedInt,
-          '',
-          'arquivado',
-        ),
-      );
-    }
   };
 
   const renderSettingsTab = (container: HTMLElement) => {
@@ -1278,42 +1006,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       label: 'Valor do Acesso Vitalício em Kwanzas (Kz)',
       type: 'number',
       value: String(s.planPriceKz),
-      placeholder: '4900',
-    });
-    const interiorPriceField = makeField({
-      id: 'cfg-interior-price',
-      label: 'Valor do Módulo Design de Interiores (Kz)',
-      type: 'number',
-      value: String(s.interiorPriceKz),
-      placeholder: '1600',
-    });
-    const interiorUploadKbField = makeField({
-      id: 'cfg-interior-upload-kb',
-      label: 'Upload máx. foto (KB) — 1024 = 1 MB',
-      type: 'number',
-      value: String(s.interiorMaxUploadKb),
-      placeholder: '1024',
-    });
-    const interiorQuotaMbField = makeField({
-      id: 'cfg-interior-quota-mb',
-      label: 'Cota por utilizador no banco (MB)',
-      type: 'number',
-      value: String(s.interiorStorageQuotaMb),
-      placeholder: '3',
-    });
-    const interiorRetentionField = makeField({
-      id: 'cfg-interior-retention-days',
-      label: 'Apagar imagens automaticamente após (dias)',
-      type: 'number',
-      value: String(s.interiorRetentionDays),
-      placeholder: '30',
-    });
-    const interiorMonthlyGenField = makeField({
-      id: 'cfg-interior-monthly-gen',
-      label: 'Limite de gerações de interiores / mês',
-      type: 'number',
-      value: String(s.interiorMonthlyGenLimit),
-      placeholder: '20',
+      placeholder: '3500',
     });
     const whatsappField = makeField({
       id: 'cfg-whatsapp',
@@ -1366,25 +1059,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
     const row1 = document.createElement('div');
     row1.className = 'grid gap-3 sm:grid-cols-2';
-    row1.append(priceField.box, interiorPriceField.box);
-
-    const interiorLimitsBox = document.createElement('div');
-    interiorLimitsBox.className =
-      'rounded-xl border border-[#E5DFD3] bg-[#FAF8F3] p-4 space-y-3';
-    interiorLimitsBox.setAttribute('data-admin-interior-limits', 'true');
-    const limitsTitle = document.createElement('div');
-    limitsTitle.className = 'space-y-0.5';
-    limitsTitle.innerHTML = `
-      <div class="font-mono-tech text-[10px] uppercase tracking-[0.12em] text-[#9A5A16] font-bold">Proteção do Banco (1 GB) · Design de Interiores</div>
-      <p class="text-[11px] text-[#55606B]">Controle o espaço por utilizador, validade automática e gerações mensais de IA.</p>
-    `;
-    const limitsRow1 = document.createElement('div');
-    limitsRow1.className = 'grid gap-3 sm:grid-cols-2';
-    limitsRow1.append(interiorUploadKbField.box, interiorQuotaMbField.box);
-    const limitsRow2 = document.createElement('div');
-    limitsRow2.className = 'grid gap-3 sm:grid-cols-2';
-    limitsRow2.append(interiorRetentionField.box, interiorMonthlyGenField.box);
-    interiorLimitsBox.append(limitsTitle, limitsRow1, limitsRow2);
+    row1.append(priceField.box, whatsappField.box);
 
     const row2 = document.createElement('div');
     row2.className = 'grid gap-3 sm:grid-cols-2';
@@ -1405,8 +1080,6 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
     form.append(
       row1,
-      interiorLimitsBox,
-      whatsappField.box,
       ibanField.box,
       row2,
       mcxField.box,
@@ -1423,33 +1096,10 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     previewCard.innerHTML = `
       <div class="font-mono-tech text-[11px] uppercase text-[#165B68]">Dados Ativos no App</div>
       <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1.5">
-        <div class="font-semibold text-[#1D232A]">Preços Configurados</div>
+        <div class="font-semibold text-[#1D232A]">Preço de Lançamento</div>
         <div class="flex items-center justify-between text-xs">
           <span class="text-[#55606B]">Plano Acesso Vitalício</span>
           <span class="font-mono-tech font-bold text-[#165B68] tabular-nums">${formatKwanza(s.planPriceKz)}</span>
-        </div>
-        <div class="flex items-center justify-between text-xs border-t border-[#F0ECE3] pt-1.5">
-          <span class="text-[#55606B]">Módulo Design de Interiores</span>
-          <span class="font-mono-tech font-bold text-[#9A5A16] tabular-nums">${formatKwanza(s.interiorPriceKz)}</span>
-        </div>
-      </div>
-      <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1.5" data-admin-limits-summary="true">
-        <div class="font-semibold text-[#1D232A]">Limites Design de Interiores</div>
-        <div class="flex items-center justify-between text-xs">
-          <span class="text-[#55606B]">Upload máximo / foto</span>
-          <span class="font-mono-tech font-bold text-[#1D232A] tabular-nums">${s.interiorMaxUploadKb >= 1024 ? `${(s.interiorMaxUploadKb / 1024).toFixed(1).replace('.0', '')} MB` : `${s.interiorMaxUploadKb} KB`}</span>
-        </div>
-        <div class="flex items-center justify-between text-xs border-t border-[#F0ECE3] pt-1.5">
-          <span class="text-[#55606B]">Cota por utilizador</span>
-          <span class="font-mono-tech font-bold text-[#165B68] tabular-nums">${s.interiorStorageQuotaMb} MB</span>
-        </div>
-        <div class="flex items-center justify-between text-xs border-t border-[#F0ECE3] pt-1.5">
-          <span class="text-[#55606B]">Limpeza automática</span>
-          <span class="font-mono-tech font-bold text-[#9A5A16] tabular-nums">${s.interiorRetentionDays} dias</span>
-        </div>
-        <div class="flex items-center justify-between text-xs border-t border-[#F0ECE3] pt-1.5">
-          <span class="text-[#55606B]">Gerações de IA / mês</span>
-          <span class="font-mono-tech font-bold text-[#1D232A] tabular-nums">${s.interiorMonthlyGenLimit} / mês</span>
         </div>
       </div>
       <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1">
@@ -1477,11 +1127,6 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       e.preventDefault();
       const check = sanitizePaymentSettingsInput({
         planPriceKz: priceField.input.value,
-        interiorPriceKz: interiorPriceField.input.value,
-        interiorMaxUploadKb: interiorUploadKbField.input.value,
-        interiorStorageQuotaMb: interiorQuotaMbField.input.value,
-        interiorRetentionDays: interiorRetentionField.input.value,
-        interiorMonthlyGenLimit: interiorMonthlyGenField.input.value,
         whatsappSupportNumber: whatsappField.input.value,
         iban: ibanField.input.value,
         ibanHolder: holderField.input.value,
@@ -1510,9 +1155,16 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   };
 
   const render = () => {
+    const activeEl = document.activeElement;
+    const focusedInputId =
+      activeEl instanceof HTMLInputElement && wrapper.contains(activeEl) && activeEl.id
+        ? activeEl.id
+        : null;
+    const selStart = activeEl instanceof HTMLInputElement ? activeEl.selectionStart : null;
+    const selEnd = activeEl instanceof HTMLInputElement ? activeEl.selectionEnd : null;
+
     const clientUsers = currentState.users.filter((u) => u.role !== 'admin');
     const pendingUsers = clientUsers.filter((u) => u.approvalStatus === 'pendente');
-    const interiorPendingUsers = clientUsers.filter((u) => u.interiorAccessStatus === 'pendente');
     const archivedUsers = clientUsers.filter((u) => u.approvalStatus === 'arquivado');
     const activeUsers = clientUsers.filter((u) => u.approvalStatus === 'aprovado');
 
@@ -1528,7 +1180,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     titleBox.innerHTML = `
       <p class="font-mono-tech text-[11px] uppercase tracking-[0.14em] text-[#9A5A16]">Área Exclusiva do Administrador</p>
       <h1 class="mt-1 font-display text-2xl md:text-3xl font-bold text-[#1D232A]">Painel Administrativo</h1>
-      <p class="mt-1 text-xs text-[#55606B]">${currentState.signedInEmail ? `Conectado como ${escapeHtml(currentState.signedInEmail)}` : 'Dados sincronizados com PostgreSQL'}</p>
+      <p class="mt-1 text-xs text-[#55606B]">${currentState.signedInEmail ? `Conectado como ${escapeHtml(currentState.signedInEmail)}` : 'Dados sincronizados com Firebase Firestore'}</p>
     `;
 
     const actions = document.createElement('div');
@@ -1585,9 +1237,14 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       : currentState.pwaInstalledCount;
     const tabs: { id: AdminTab; label: string }[] = [
       { id: 'pending', label: `Aprovações Pendentes (${pendingUsers.length})` },
-      { id: 'interiores', label: `Interiores (${interiorPendingUsers.length})` },
       { id: 'active', label: `Clientes Ativos (${activeUsers.length})` },
       { id: 'archived', label: `Arquivados (${archivedUsers.length})` },
+      {
+        id: 'downloads',
+        label: currentState.loaded.downloads
+          ? `Histórico de Extrações (${currentState.downloadEvents.length})`
+          : 'Histórico de Extrações',
+      },
       { id: 'billing', label: 'Faturamento' },
       { id: 'pwa', label: `App & Instalações (${pwaInstalledTotal})` },
       { id: 'settings', label: 'Configurações' },
@@ -1871,6 +1528,347 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       host.append(grid);
     };
 
+    const renderDownloadsTab = (host: HTMLElement) => {
+      const metrics = computeDownloadMetrics(currentState.downloadEvents);
+      const selectedSummary =
+        downloadSelectedUserKey !== 'all'
+          ? metrics.userSummaries.find((u) => u.userKey === downloadSelectedUserKey) ?? null
+          : null;
+      const filteredEvents = filterDownloadEvents(metrics.events, {
+        searchQuery: downloadSearchQuery,
+        selectedUserKey: downloadSelectedUserKey,
+        formatFilter: downloadFormatFilter,
+      });
+
+      const intro = document.createElement('div');
+      intro.className = 'flex flex-wrap items-center justify-between gap-3';
+      intro.innerHTML = `
+        <div>
+          <h2 class="font-display text-base font-bold text-[#1D232A]">Histórico de Extrações & Recorrência</h2>
+          <p class="text-xs text-[#606B76]">Acompanhe dia, hora, nome do projeto e quantas vezes cada cliente baixou para avaliar a recorrência mensal.</p>
+        </div>
+      `;
+      const csvBtn = document.createElement('button');
+      csvBtn.type = 'button';
+      csvBtn.className =
+        'min-h-[40px] rounded-lg border border-[#165B68] bg-white px-3.5 py-2 text-xs font-semibold text-[#165B68] hover:bg-[#EEF6F8] normal-case whitespace-nowrap';
+      csvBtn.textContent = 'Exportar CSV';
+      csvBtn.addEventListener('click', () => {
+        const csv = formatDownloadHistoryCsv(filteredEvents);
+        const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `historico-extracoes-habita-${new Date().toISOString().slice(0, 10)}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+      intro.append(csvBtn);
+      host.append(intro);
+
+      // KPI Summary Cards
+      const kpiGrid = document.createElement('div');
+      kpiGrid.className = 'grid gap-4 sm:grid-cols-2 lg:grid-cols-4';
+      const kpis = [
+        {
+          label: 'Total de Extrações',
+          value: String(metrics.totalDownloads),
+          hint: `${metrics.byFormat.pdf_a3} PDF A3 · ${metrics.byFormat.png_3d} Fotos 3D`,
+          accent: 'text-[#1D232A]',
+        },
+        {
+          label: 'Últimos 30 Dias',
+          value: String(metrics.last30DaysDownloads),
+          hint: 'Indicador de recorrência mensal',
+          accent: 'text-[#165B68]',
+        },
+        {
+          label: 'Clientes que Baixaram',
+          value: String(metrics.uniqueUsers),
+          hint: `${currentState.users.filter((u) => u.role !== 'admin').length} contas cadastradas`,
+          accent: 'text-[#14533C]',
+        },
+        {
+          label: 'Maior Recorrência',
+          value: metrics.topUser ? `${metrics.topUser.totalCount}×` : '0×',
+          hint: metrics.topUser
+            ? `${metrics.topUser.userName} (${metrics.topUser.last30DaysCount} nos últimos 30d)`
+            : 'Nenhuma extração ainda',
+          accent: 'text-[#9A5A16]',
+        },
+      ];
+      for (const kpi of kpis) {
+        const card = document.createElement('div');
+        card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5';
+        const l = document.createElement('div');
+        l.className = 'font-mono-tech text-[11px] uppercase text-[#606B76]';
+        l.textContent = kpi.label;
+        const v = document.createElement('div');
+        v.className = `mt-2 font-display text-2xl font-bold tabular-nums ${kpi.accent}`;
+        v.textContent = kpi.value;
+        const h = document.createElement('div');
+        h.className = 'mt-1 text-[11px] text-[#6A7580] truncate';
+        h.textContent = kpi.hint;
+        card.append(l, v, h);
+        kpiGrid.append(card);
+      }
+      host.append(kpiGrid);
+
+      // Search + User Selector + Format Filter Toolbar
+      const filterCard = document.createElement('div');
+      filterCard.className =
+        'rounded-2xl border border-[#DED9CF] bg-white p-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-12 items-end';
+
+      const userSelBox = document.createElement('div');
+      userSelBox.className = 'lg:col-span-4 space-y-1';
+      const userLbl = document.createElement('label');
+      userLbl.htmlFor = 'adm-dl-user';
+      userLbl.className = 'block text-[11px] font-semibold text-[#2E3740]';
+      userLbl.textContent = 'Selecionar Cliente (ver quantas vezes baixou)';
+      const userSel = document.createElement('select');
+      userSel.id = 'adm-dl-user';
+      userSel.className =
+        'min-h-[42px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-xs font-medium text-[#1D232A]';
+      userSel.innerHTML = `<option value="all">Todos os usuários (${metrics.totalDownloads} extrações)</option>`;
+      for (const u of metrics.userSummaries) {
+        const opt = document.createElement('option');
+        opt.value = u.userKey;
+        opt.textContent = `${u.userName} — ${u.totalCount}× (${u.last30DaysCount} nos últimos 30d)`;
+        if (downloadSelectedUserKey === u.userKey) opt.selected = true;
+        userSel.append(opt);
+      }
+      userSel.addEventListener('change', () => {
+        downloadSelectedUserKey = userSel.value || 'all';
+        render();
+      });
+      userSelBox.append(userLbl, userSel);
+
+      const searchBox = document.createElement('div');
+      searchBox.className = 'lg:col-span-4 space-y-1';
+      const searchLbl = document.createElement('label');
+      searchLbl.htmlFor = 'adm-dl-search';
+      searchLbl.className = 'block text-[11px] font-semibold text-[#2E3740]';
+      searchLbl.textContent = 'Pesquisar por nome, e-mail ou projeto';
+      const searchInp = document.createElement('input');
+      searchInp.id = 'adm-dl-search';
+      searchInp.type = 'search';
+      searchInp.value = downloadSearchQuery;
+      searchInp.placeholder = 'Ex.: Vivenda T3, João, 20×20m...';
+      searchInp.className =
+        'min-h-[42px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none';
+      searchInp.addEventListener('input', () => {
+        downloadSearchQuery = searchInp.value;
+        render();
+      });
+      searchBox.append(searchLbl, searchInp);
+
+      const fmtBox = document.createElement('div');
+      fmtBox.className = 'lg:col-span-2 space-y-1';
+      const fmtLbl = document.createElement('label');
+      fmtLbl.htmlFor = 'adm-dl-format';
+      fmtLbl.className = 'block text-[11px] font-semibold text-[#2E3740]';
+      fmtLbl.textContent = 'Formato';
+      const fmtSel = document.createElement('select');
+      fmtSel.id = 'adm-dl-format';
+      fmtSel.className =
+        'min-h-[42px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-2 text-xs text-[#1D232A]';
+      fmtSel.innerHTML = `
+        <option value="all" ${downloadFormatFilter === 'all' ? 'selected' : ''}>Todos os formatos</option>
+        <option value="pdf_a3" ${downloadFormatFilter === 'pdf_a3' ? 'selected' : ''}>PDF A3</option>
+        <option value="png_3d" ${downloadFormatFilter === 'png_3d' ? 'selected' : ''}>Foto 3D</option>
+        <option value="svg_2d" ${downloadFormatFilter === 'svg_2d' ? 'selected' : ''}>Planta 2D (SVG)</option>
+        <option value="drive_pdf" ${downloadFormatFilter === 'drive_pdf' ? 'selected' : ''}>Salvo no Drive</option>
+      `;
+      fmtSel.addEventListener('change', () => {
+        downloadFormatFilter = fmtSel.value as 'all' | DownloadFormat;
+        render();
+      });
+      fmtBox.append(fmtLbl, fmtSel);
+
+      const resetBox = document.createElement('div');
+      resetBox.className = 'lg:col-span-2 flex justify-end';
+      const hasFilter =
+        downloadSelectedUserKey !== 'all' ||
+        downloadSearchQuery.trim() !== '' ||
+        downloadFormatFilter !== 'all';
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.disabled = !hasFilter;
+      clearBtn.className =
+        'min-h-[42px] w-full rounded-lg border border-[#D4CFC4] bg-white px-3 py-2 text-xs font-semibold text-[#47535E] hover:bg-[#EFECE3] disabled:opacity-45 normal-case';
+      clearBtn.textContent = 'Limpar Filtros';
+      clearBtn.addEventListener('click', () => {
+        downloadSelectedUserKey = 'all';
+        downloadSearchQuery = '';
+        downloadFormatFilter = 'all';
+        render();
+      });
+      resetBox.append(clearBtn);
+
+      filterCard.append(userSelBox, searchBox, fmtBox, resetBox);
+      host.append(filterCard);
+
+      // Highlight card when a specific user is selected
+      if (selectedSummary) {
+        const userSpot = document.createElement('div');
+        userSpot.className =
+          'rounded-2xl border border-[#BFD9DF] bg-[#EEF6F8] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3';
+        userSpot.innerHTML = `
+          <div class="space-y-1">
+            <div class="font-mono-tech text-[11px] uppercase text-[#165B68]">Resumo de Recorrência do Cliente Selecionado</div>
+            <div class="font-display text-lg font-bold text-[#1D232A]">${escapeHtml(selectedSummary.userName)} <span class="text-xs font-normal text-[#55606B]">(${escapeHtml(selectedSummary.userEmail)})</span></div>
+            <div class="text-xs text-[#2E3740]">
+              Total: <strong>${selectedSummary.totalCount} extraç${selectedSummary.totalCount === 1 ? 'ão' : 'ões'}</strong> ·
+              Últimos 30 dias: <strong>${selectedSummary.last30DaysCount}</strong> ·
+              Última extração: <strong>${escapeHtml(formatTimestamp(selectedSummary.lastDownloadedAt))}</strong>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 font-mono-tech text-[11px] text-[#165B68] shrink-0">
+            <span class="rounded-lg bg-white px-2.5 py-1.5 border border-[#BFD9DF]">PDF A3: ${selectedSummary.byFormat.pdf_a3}</span>
+            <span class="rounded-lg bg-white px-2.5 py-1.5 border border-[#BFD9DF]">Foto 3D: ${selectedSummary.byFormat.png_3d}</span>
+            <span class="rounded-lg bg-white px-2.5 py-1.5 border border-[#BFD9DF]">SVG 2D: ${selectedSummary.byFormat.svg_2d}</span>
+            <span class="rounded-lg bg-white px-2.5 py-1.5 border border-[#BFD9DF]">Drive: ${selectedSummary.byFormat.drive_pdf}</span>
+          </div>
+        `;
+        host.append(userSpot);
+      }
+
+      const grid = document.createElement('div');
+      grid.className = 'grid gap-6 lg:grid-cols-12 items-start';
+
+      // Left column: Chronological extraction history
+      const logCard = document.createElement('div');
+      logCard.className =
+        'lg:col-span-8 rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-4 min-w-0';
+      const logHead = document.createElement('div');
+      logHead.innerHTML = `
+        <h3 class="font-display text-base font-bold text-[#1D232A]">Registo de Extrações (${filteredEvents.length})</h3>
+        <p class="text-xs text-[#606B76]">Clique no nome de qualquer usuário na lista para ver a recorrência individual dele.</p>
+      `;
+      logCard.append(logHead);
+
+      const logUl = document.createElement('ul');
+      logUl.className = 'divide-y divide-[#EAE5DA] border-t border-[#EAE5DA]';
+      if (filteredEvents.length === 0) {
+        const empty = document.createElement('li');
+        empty.className = 'py-10 text-center text-xs text-[#606B76]';
+        empty.textContent =
+          metrics.totalDownloads === 0
+            ? 'Ainda não existem extrações registadas. Sempre que um cliente baixar PDF A3, Foto 3D, Planta SVG ou salvar no Drive, aparecerá aqui com dia e hora.'
+            : 'Nenhuma extração encontrada com os filtros selecionados.';
+        logUl.append(empty);
+      } else {
+        for (const ev of filteredEvents) {
+          const li = document.createElement('li');
+          li.className = 'py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5';
+
+          const left = document.createElement('div');
+          left.className = 'min-w-0 space-y-1';
+
+          const topLine = document.createElement('div');
+          topLine.className = 'flex flex-wrap items-center gap-2';
+
+          const fmtBadge = document.createElement('span');
+          const fmtCls =
+            ev.format === 'pdf_a3'
+              ? 'bg-[#FFF5E8] text-[#9A5A16] border-[#E7CFAF]'
+              : ev.format === 'png_3d'
+                ? 'bg-[#EEF6F8] text-[#165B68] border-[#BFD9DF]'
+                : ev.format === 'drive_pdf'
+                  ? 'bg-[#EDF7F1] text-[#14533C] border-[#BBDAC8]'
+                  : 'bg-[#F2EFE8] text-[#2A323B] border-[#D4CFC4]';
+          fmtBadge.className = `rounded-md border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${fmtCls}`;
+          fmtBadge.textContent = DOWNLOAD_FORMAT_LABELS[ev.format] ?? ev.format;
+
+          const projTitle = document.createElement('span');
+          projTitle.className = 'font-display text-sm font-bold text-[#1D232A]';
+          projTitle.textContent = ev.projectTitle;
+
+          topLine.append(fmtBadge, projTitle);
+
+          const metaLine = document.createElement('div');
+          metaLine.className = 'flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#55606B]';
+
+          const userBtn = document.createElement('button');
+          userBtn.type = 'button';
+          userBtn.className = 'font-semibold text-[#165B68] hover:underline normal-case';
+          userBtn.textContent = ev.userName || ev.userEmail;
+          userBtn.addEventListener('click', () => {
+            const key = ev.userId || ev.userEmail.toLowerCase();
+            downloadSelectedUserKey = downloadSelectedUserKey === key ? 'all' : key;
+            render();
+          });
+
+          const detailsSpan = document.createElement('span');
+          detailsSpan.className = 'text-[#606B76]';
+          const bits = [ev.userEmail, ev.projectType, ev.plotSummary].filter(Boolean);
+          detailsSpan.textContent = bits.join(' · ');
+
+          metaLine.append(userBtn, detailsSpan);
+          left.append(topLine, metaLine);
+
+          const dtCol = document.createElement('div');
+          dtCol.className = 'font-mono-tech text-[11px] font-medium text-[#47535E] tabular-nums shrink-0';
+          dtCol.textContent = formatTimestamp(ev.createdAt);
+
+          li.append(left, dtCol);
+          logUl.append(li);
+        }
+      }
+      logCard.append(logUl);
+
+      // Right column: Recurrence Ranking by User
+      const rankCard = document.createElement('aside');
+      rankCard.className =
+        'lg:col-span-4 rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 space-y-3.5 min-w-0';
+      rankCard.innerHTML = `
+        <div>
+          <div class="font-mono-tech text-[11px] uppercase text-[#165B68]">Recorrência por Usuário</div>
+          <p class="mt-0.5 text-[11px] text-[#606B76]">Toque em um cliente para filtrar o histórico e ver o total de downloads.</p>
+        </div>
+      `;
+
+      const rankUl = document.createElement('ul');
+      rankUl.className = 'divide-y divide-[#EAE5DA] max-h-[420px] overflow-y-auto';
+      if (metrics.userSummaries.length === 0) {
+        const emptyR = document.createElement('li');
+        emptyR.className = 'py-6 text-center text-xs text-[#606B76]';
+        emptyR.textContent = 'Sem usuários com extrações ainda.';
+        rankUl.append(emptyR);
+      } else {
+        for (const u of metrics.userSummaries) {
+          const isSel = downloadSelectedUserKey === u.userKey;
+          const li = document.createElement('li');
+          li.className = 'py-2';
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = isSel
+            ? 'w-full rounded-xl border border-[#165B68] bg-[#EEF6F8] px-3 py-2.5 text-left transition-colors normal-case'
+            : 'w-full rounded-xl border border-transparent hover:border-[#D4CFC4] hover:bg-white px-3 py-2.5 text-left transition-colors normal-case';
+          btn.innerHTML = `
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-xs text-[#1D232A] truncate">${escapeHtml(u.userName)}</span>
+              <span class="rounded-md bg-[#165B68] px-2 py-0.5 font-mono-tech text-[11px] font-bold text-white tabular-nums shrink-0">${u.totalCount}×</span>
+            </div>
+            <div class="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-[#606B76]">
+              <span class="truncate">${escapeHtml(u.userEmail)}</span>
+              <span class="shrink-0 font-mono-tech">30d: ${u.last30DaysCount}×</span>
+            </div>
+          `;
+          btn.addEventListener('click', () => {
+            downloadSelectedUserKey = isSel ? 'all' : u.userKey;
+            render();
+          });
+          li.append(btn);
+          rankUl.append(li);
+        }
+      }
+      rankCard.append(rankUl);
+
+      grid.append(logCard, rankCard);
+      host.append(grid);
+    };
+
     const renderTabLoading = (host: HTMLElement, label: string) => {
       const box = document.createElement('div');
       box.className =
@@ -1896,12 +1894,6 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       } else {
         renderUserRows(container, pendingUsers, 'pending');
       }
-    } else if (activeTab === 'interiores') {
-      if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
-        renderTabLoading(container, 'Carregando pedidos de Design de Interiores...');
-      } else {
-        renderInterioresTab(container, clientUsers);
-      }
     } else if (activeTab === 'archived') {
       if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
         renderTabLoading(container, 'Carregando arquivados...');
@@ -1913,6 +1905,12 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         renderTabLoading(container, 'Carregando clientes ativos...');
       } else {
         renderUserRows(container, activeUsers, 'active');
+      }
+    } else if (activeTab === 'downloads') {
+      if (currentState.loading.downloads && !currentState.loaded.downloads) {
+        renderTabLoading(container, 'Carregando histórico de extrações...');
+      } else {
+        renderDownloadsTab(container);
       }
     } else if (activeTab === 'pwa') {
       if (currentState.loading.pwa && !currentState.loaded.pwa) {
@@ -1932,6 +1930,20 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
     const modalEl = renderModal();
     if (modalEl) wrapper.append(modalEl);
+
+    if (focusedInputId) {
+      const nextInp = wrapper.querySelector<HTMLInputElement>(`#${CSS.escape(focusedInputId)}`);
+      if (nextInp) {
+        nextInp.focus();
+        if (typeof selStart === 'number' && typeof selEnd === 'number') {
+          try {
+            nextInp.setSelectionRange(selStart, selEnd);
+          } catch {
+            // Ignore non-selectable input types
+          }
+        }
+      }
+    }
   };
 
   render();
@@ -1950,16 +1962,19 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
             : next.pwaMetrics?.installedCount ?? currentState.pwaInstalledCount,
         billingSummary: next.billingSummary ?? EMPTY_BILLING,
         pwaMetrics: next.pwaMetrics ?? EMPTY_PWA_METRICS,
+        downloadEvents: next.downloadEvents ?? [],
         loading: {
           bootstrap: Boolean(next.loading?.bootstrap),
           billing: Boolean(next.loading?.billing),
           pwa: Boolean(next.loading?.pwa),
+          downloads: Boolean(next.loading?.downloads),
           settings: Boolean(next.loading?.settings),
         },
         loaded: {
           bootstrap: Boolean(next.loaded?.bootstrap),
           billing: Boolean(next.loaded?.billing),
           pwa: Boolean(next.loaded?.pwa),
+          downloads: Boolean(next.loaded?.downloads),
           settings: Boolean(next.loaded?.settings),
         },
       };

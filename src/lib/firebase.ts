@@ -1,4 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
+import { getFirestore } from 'firebase/firestore';
 import {
   getAuth,
   getRedirectResult,
@@ -36,18 +37,16 @@ export interface EmailAccountProfile {
   phone: string;
   authProvider: string;
   role: string;
-  approvalStatus: 'pendente' | 'aprovado';
+  approvalStatus: 'pendente' | 'aprovado' | 'arquivado';
   selectedPaymentMethod: string;
   paymentConfirmedAt: string | null;
   paymentReference: string;
-  interiorAccessStatus?: 'bloqueado' | 'pendente' | 'aprovado' | 'arquivado';
-  interiorPaymentMethod?: string;
-  interiorPaymentConfirmedAt?: string | null;
   driveFolderId: string;
 }
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 // Basic Google Sign-In provider (no sensitive Drive/Gmail scopes so any Google account can log in)
 const googleLoginProvider = new GoogleAuthProvider();
@@ -198,89 +197,28 @@ export async function signInWithGoogleWorkspace(): Promise<{
   }
 }
 
-async function parseJsonSafe<T>(res: Response): Promise<T | null> {
-  try {
-    const text = await res.text();
-    if (!text) return null;
-    return JSON.parse(text) as T;
-  } catch {
-    return null;
-  }
-}
-
-export async function registerWithEmailPassword(params: {
+export async function registerWithEmailPassword(_params: {
   displayName: string;
   phone: string;
   email: string;
   password: string;
 }): Promise<EmailAccountProfile> {
-  const res = await fetch(resolveApiUrl('/api/auth/register'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify(params),
-  });
-  const data = await parseJsonSafe<{
-    token?: string;
-    user?: EmailAccountProfile;
-    error?: string;
-  }>(res);
-  if (!res.ok || !data?.token || !data?.user) {
-    throw new Error(
-      data?.error ??
-        `Erro ao criar conta no servidor (${res.status}). Verifique a ligação com a API e o banco de dados.`,
-    );
-  }
-  cachedEmailSessionToken = data.token;
-  cachedEmailProfile = data.user;
-  return data.user;
+  throw new Error(
+    'Para criar a sua conta com segurança, clique em "Continuar com Google" acima.',
+  );
 }
 
-export async function loginWithEmailPassword(params: {
+export async function loginWithEmailPassword(_params: {
   email: string;
   password: string;
 }): Promise<EmailAccountProfile> {
-  const res = await fetch(resolveApiUrl('/api/auth/login'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify(params),
-  });
-  const data = await parseJsonSafe<{
-    token?: string;
-    user?: EmailAccountProfile;
-    error?: string;
-  }>(res);
-  if (!res.ok || !data?.token || !data?.user) {
-    throw new Error(
-      data?.error ??
-        `Não foi possível validar o login no servidor (${res.status}). Verifique a API e o banco de dados.`,
-    );
-  }
-  cachedEmailSessionToken = data.token;
-  cachedEmailProfile = data.user;
-  return data.user;
+  throw new Error(
+    'O acesso está integrado com Firebase. Clique em "Continuar com Google" acima para entrar.',
+  );
 }
 
 export async function restoreEmailSession(): Promise<EmailAccountProfile | null> {
-  try {
-    const res = await fetch(resolveApiUrl('/api/auth/session'), {
-      credentials: 'include',
-    });
-    if (!res.ok) return null;
-    const data = await parseJsonSafe<{
-      user?: EmailAccountProfile | null;
-      token?: string;
-    }>(res);
-    if (data?.user && data.user.authProvider === 'email') {
-      cachedEmailSessionToken = data.token ?? null;
-      cachedEmailProfile = data.user;
-      return data.user;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 export function getEmailSessionProfile(): EmailAccountProfile | null {
@@ -295,14 +233,6 @@ export async function signOutGoogle(): Promise<void> {
   cachedWorkspaceAccessToken = null;
   cachedEmailSessionToken = null;
   cachedEmailProfile = null;
-  try {
-    await fetch(resolveApiUrl('/api/auth/logout'), {
-      method: 'POST',
-      credentials: 'include',
-    });
-  } catch {
-    // Ignore logout cookie cleanup failure
-  }
   if (auth.currentUser) {
     await signOut(auth);
   }
