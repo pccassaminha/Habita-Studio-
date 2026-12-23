@@ -1073,45 +1073,45 @@ export class IsoPreviewCanvas {
 
     switch (item.kind) {
       case 'sofa': {
-        this.addArchBox(items, fx, yBase, fz, fw, 0.42, fd, { topColor: '#D6D0C4', wallColor: '#BBB3A4' }, originX, originY, scale);
-        this.addArchBox(items, fx, yBase + 0.42, fz - fd * 0.34, fw, 0.34, fd * 0.28, { topColor: '#C9C2B5', wallColor: '#ACA496' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase, fz, fw, 0.42, fd, { topColor: '#365866', wallColor: '#26414C' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase + 0.42, fz - fd * 0.34, fw, 0.34, fd * 0.28, { topColor: '#2B4854', wallColor: '#1E353E' }, originX, originY, scale);
         break;
       }
       case 'cama_casal':
       case 'cama_solteiro': {
-        this.addArchBox(items, fx, yBase, fz, fw, 0.36, fd, { topColor: '#EFECE6', wallColor: '#C4B8A4' }, originX, originY, scale);
-        // Folded teal throw blanket
-        this.addArchBox(items, fx, yBase + 0.36, fz + fd * 0.22, fw * 0.96, 0.08, fd * 0.44, { topColor: '#4B828D', wallColor: '#3B6D78' }, originX, originY, scale);
-        // Headboard + pillows
-        this.addArchBox(items, fx, yBase + 0.36, fz - fd * 0.36, fw * 0.78, 0.14, fd * 0.22, { topColor: '#FFFFFF', wallColor: '#E5E0D6' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase, fz, fw, 0.36, fd, { topColor: '#486E7D', wallColor: '#6E482B' }, originX, originY, scale);
+        // Folded warm terracotta throw blanket
+        this.addArchBox(items, fx, yBase + 0.36, fz + fd * 0.22, fw * 0.96, 0.09, fd * 0.42, { topColor: '#C46F3D', wallColor: '#9C5228' }, originX, originY, scale);
+        // Dark headboard + warm ivory pillows
+        this.addArchBox(items, fx, yBase + 0.36, fz - fd * 0.36, fw * 0.78, 0.14, fd * 0.22, { topColor: '#EDE6D8', wallColor: '#2B333B' }, originX, originY, scale);
         break;
       }
       case 'mesa_jantar':
       case 'mesa_escritorio': {
-        this.addArchBox(items, fx, yBase, fz, fw * 0.18, 0.68, fd * 0.18, { topColor: '#5C4A38', wallColor: '#524232' }, originX, originY, scale);
-        this.addArchBox(items, fx, yBase + 0.68, fz, fw, 0.09, fd, { topColor: '#C7A982', wallColor: '#9A7C59' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase, fz, fw * 0.18, 0.68, fd * 0.18, { topColor: '#2A3038', wallColor: '#1E242B' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase + 0.68, fz, fw, 0.09, fd, { topColor: '#8B5C38', wallColor: '#694326' }, originX, originY, scale);
         break;
       }
       case 'bancada_cozinha':
       case 'balcao_loja': {
-        this.addArchBox(items, fx, yBase, fz, fw, 0.85, fd, { topColor: '#D6DDE0', wallColor: '#9B8366' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase, fz, fw, 0.85, fd, { topColor: '#313942', wallColor: '#2B4A54' }, originX, originY, scale);
         break;
       }
       case 'sanitario': {
-        this.addArchBox(items, fx, yBase, fz, fw * 0.6, 0.44, fd * 0.72, { topColor: '#F6F9FA', wallColor: '#DCE4E7' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase, fz, fw * 0.6, 0.44, fd * 0.72, { topColor: '#F2F5F7', wallColor: '#6E492D' }, originX, originY, scale);
         break;
       }
       case 'guarda_roupa': {
-        this.addArchBox(items, fx, yBase, fz, fw, 1.45, fd, { topColor: '#C6B39A', wallColor: '#B5A187' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase, fz, fw, 1.45, fd, { topColor: '#93643B', wallColor: '#734C2B' }, originX, originY, scale);
         break;
       }
       case 'banco_igreja':
       case 'altar': {
-        this.addArchBox(items, fx, yBase, fz, fw, 0.56, fd, { topColor: '#9C734B', wallColor: '#7A5634' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase, fz, fw, 0.56, fd, { topColor: '#8A5D36', wallColor: '#684324' }, originX, originY, scale);
         break;
       }
       default: {
-        this.addArchBox(items, fx, yBase, fz, fw, 0.48, fd, { topColor: '#D4CEC3', wallColor: '#B8B0A3' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase, fz, fw, 0.48, fd, { topColor: '#8B623D', wallColor: '#68472A' }, originX, originY, scale);
       }
     }
   }
@@ -1473,7 +1473,19 @@ export class IsoPreviewCanvas {
           const rw = Math.max(0.8, room.width * setback);
           const rd = Math.max(0.8, room.depth * setback);
 
-          // Room tile floor
+          // Room tile/wood floor with rich visual contrast per room type
+          const roomFloorHex =
+            room.kind === 'bedroom' || room.kind === 'closet'
+              ? '#C99B6B'
+              : room.kind === 'bath'
+                ? '#62909E'
+                : room.kind === 'kitchen'
+                  ? '#8D9AA6'
+                  : room.kind === 'terrace'
+                    ? '#BD8860'
+                    : room.kind === 'garage'
+                      ? '#848E98'
+                      : '#CBB89C';
           this.addArchBox(
             items,
             rx,
@@ -1483,12 +1495,12 @@ export class IsoPreviewCanvas {
             0.05,
             Math.max(0.4, rd - 0.16),
             {
-              topColor: room.floorColor,
-              wallColor: shadeColor(room.floorColor, 0.85),
-              stroke: 'rgba(29,35,42,0.14)',
+              topColor: roomFloorHex,
+              wallColor: shadeColor(roomFloorHex, 0.82),
+              stroke: 'rgba(29,35,42,0.18)',
               topExtra: (c, q) => {
-                c.strokeStyle = 'rgba(29,35,42,0.06)';
-                c.lineWidth = 0.45;
+                c.strokeStyle = 'rgba(29,35,42,0.11)';
+                c.lineWidth = 0.5;
                 for (let g = 1; g < 4; g++) {
                   const t = g / 4;
                   const a = bilerpQuad(q, t, 0);
@@ -1511,7 +1523,7 @@ export class IsoPreviewCanvas {
             scale,
           );
 
-          // Crisp architectural cutaway walls capped in dark graphite (#2B333A)
+          // Crisp architectural cutaway walls capped in dark graphite (#232A30) with warm toned plaster
           this.addArchBox(
             items,
             rx,
@@ -1520,7 +1532,7 @@ export class IsoPreviewCanvas {
             rw,
             wallH,
             0.16,
-            { topColor: '#2B333A', wallColor: '#F3EFE7', stroke: 'rgba(29,35,42,0.14)' },
+            { topColor: '#232A30', wallColor: '#DFD6C7', stroke: 'rgba(29,35,42,0.2)' },
             originX,
             originY,
             scale,
@@ -1533,7 +1545,7 @@ export class IsoPreviewCanvas {
             0.16,
             wallH,
             rd,
-            { topColor: '#2B333A', wallColor: '#F3EFE7', stroke: 'rgba(29,35,42,0.14)' },
+            { topColor: '#232A30', wallColor: '#DFD6C7', stroke: 'rgba(29,35,42,0.2)' },
             originX,
             originY,
             scale,
@@ -1647,8 +1659,20 @@ export class IsoPreviewCanvas {
                 this.drawWindowBay(c, q, 0.08, 0.3, 0.26, 0.82, 2, 'glass');
                 this.drawFrontDoor(c, q, 0.42, 0.58, 0.24, 1.0);
                 this.drawWindowBay(c, q, 0.7, 0.92, 0.26, 0.82, 2, 'glass');
+              } else if (archStyle === 'africa_sul') {
+                // South African contemporary Sandton/Bushveld stone cladding + panoramic stoep glass
+                const stone = [bilerpQuad(q, 0.04, 0.06), bilerpQuad(q, 0.04, 1.0), bilerpQuad(q, 0.28, 1.0), bilerpQuad(q, 0.28, 0.06)];
+                fillPoly(c, stone, '#B08F6B', 'rgba(65,45,28,0.35)', 0.5);
+                this.drawFrontDoor(c, q, 0.1, 0.23, 0.22, 1.0);
+                this.drawWindowBay(c, q, 0.34, 0.94, 0.14, 0.96, 4, 'glass');
+              } else if (archStyle === 'brasil') {
+                // Brazilian contemporary cumaru wood slats + wide integrated veranda glazing
+                this.drawTimberPanel(c, q, 0.04, 0.3, 0.06, 1.0, true);
+                this.drawFrontDoor(c, q, 0.12, 0.25, 0.22, 1.0);
+                this.drawWindowBay(c, q, 0.36, 0.76, 0.12, 0.98, 3, 'glass');
+                this.drawTimberPanel(c, q, 0.8, 0.96, 0.1, 0.98, true);
               } else if (archStyle === 'dubai') {
-                // Dubai contemporary villa: crisp white stucco + brushed champagne-gold mashrabiya screen + panoramic Majlis glass
+                // Dubai contemporary villa: crisp stucco + brushed champagne-gold mashrabiya screen + panoramic Majlis glass
                 const band = [bilerpQuad(q, 0.02, 0.04), bilerpQuad(q, 0.02, 0.1), bilerpQuad(q, 0.98, 0.1), bilerpQuad(q, 0.98, 0.04)];
                 fillPoly(c, band, '#C59B52', '#8B6F43', 0.4);
                 this.drawFrontDoor(c, q, 0.1, 0.25, 0.2, 1.0);
@@ -1911,6 +1935,62 @@ export class IsoPreviewCanvas {
           scale,
           'x',
           true,
+        );
+      } else if (archStyle === 'africa_sul') {
+        // South African stepped dark-steel mono-pitch butterfly roof with terracotta accent fascia
+        this.addArchBox(
+          items,
+          footCx - rw * 0.16,
+          roofY,
+          footCz,
+          rw * 0.74 + 0.9,
+          0.26,
+          rd + 1.15,
+          { topColor: '#363C44', wallColor: '#24292F' },
+          originX,
+          originY,
+          scale,
+        );
+        this.addArchBox(
+          items,
+          footCx + rw * 0.22,
+          roofY + 0.28,
+          footCz,
+          rw * 0.56 + 0.8,
+          0.22,
+          rd + 1.0,
+          { topColor: '#2B3036', wallColor: '#B56B3E' },
+          originX,
+          originY,
+          scale,
+        );
+      } else if (archStyle === 'brasil') {
+        // Brazilian modernist cantilevered concrete & cumaru soffit roof
+        this.addArchBox(
+          items,
+          footCx,
+          roofY,
+          footCz,
+          rw + 1.45,
+          0.14,
+          rd + 1.45,
+          { topColor: '#A96B3A', wallColor: '#7E4E28' },
+          originX,
+          originY,
+          scale,
+        );
+        this.addArchBox(
+          items,
+          footCx,
+          roofY + 0.14,
+          footCz,
+          rw + 1.6,
+          0.28,
+          rd + 1.6,
+          { topColor: '#485058', wallColor: '#333A40' },
+          originX,
+          originY,
+          scale,
         );
       } else if (archStyle === 'dubai') {
         // Stepped white & champagne-gold Dubai luxury parapet roof with penthouse canopy

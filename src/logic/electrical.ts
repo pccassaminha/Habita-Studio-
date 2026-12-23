@@ -674,12 +674,15 @@ export function addElectricalPointToFloor(
   spec: FloorPlanSpec,
   kind: ElectricalPointKind,
   floorIndex = 0,
+  targetRoomId?: string,
 ): ElectricalPointSpec | null {
   const safeFloor = clamp(floorIndex, 0, Math.max(0, spec.stories - 1));
   // Ensure existing floor points are materialized before adding a custom point
   getEffectiveElectricalPoints(spec, safeFloor, true);
   const breakdown = computeAreaBreakdown(spec, safeFloor);
-  const room = breakdown.groundRooms[0];
+  const room =
+    (targetRoomId ? breakdown.groundRooms.find((r) => r.id === targetRoomId) : undefined) ??
+    breakdown.groundRooms[0];
   if (!room) return null;
 
   const meta = ELECTRICAL_KIND_META[kind];
@@ -1302,9 +1305,17 @@ function renderMutedArchitecturalBase(
       const rw = room.width * scale;
       const rh = room.depth * scale;
       const cx = rx + rw / 2;
-      const cy = ry + rh - 10;
+      const cy = ry + rh - 9;
+      const availW = Math.max(18, rw - 10);
+      const fs = Math.max(5.2, Math.min(7.6, availW / Math.max(1, room.name.length * 0.62)));
+      const maxChars = Math.max(4, Math.floor(availW / (fs * 0.62)));
+      const label = room.name.length > maxChars ? `${room.name.slice(0, maxChars - 1)}…` : room.name;
+      const rotate = room.kind === 'corridor' && rh > rw * 1.45 && rw < 70;
+      const textSvg = rotate
+        ? `<text x="${cx.toFixed(1)}" y="${(ry + rh / 2).toFixed(1)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="7.2" font-weight="600" fill="#94A3B8" pointer-events="none" transform="rotate(-90 ${cx.toFixed(1)} ${(ry + rh / 2).toFixed(1)})">${escapeXml(room.name)}</text>`
+        : `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="${fs.toFixed(1)}" font-weight="600" fill="#94A3B8" pointer-events="none">${escapeXml(label)}</text>`;
       return `<rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" fill="#FFFFFF" stroke="#64748B" stroke-width="2.2" />
-        <text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="7.6" font-weight="600" fill="#94A3B8" pointer-events="none">${escapeXml(room.name)}</text>`;
+        ${textSvg}`;
     })
     .join('\n    ');
 

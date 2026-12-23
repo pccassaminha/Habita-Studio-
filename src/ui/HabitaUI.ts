@@ -211,6 +211,7 @@ export class HabitaUI {
   private toastMessage = '';
   private renderPreviewUrl: string | null = null;
 
+  private selectedTargetRoomId = '';
   private svgController: LayeredSvgController | null = null;
   private currentSvgMarkup = buildEditableLayeredSvg(FLOORPLAN_PRESETS.casa_terrea, 0, {
     showFurniture: false,
@@ -355,8 +356,10 @@ export class HabitaUI {
 
     // 3. Public Home View with Demo Preview
     this.homeView = createHomeView({
-      onOpenUserArea: (subTab = 'floorplan', presetKey) => {
-        if (presetKey && FLOORPLAN_PRESETS[presetKey]) {
+      onOpenUserArea: (subTab = 'floorplan', presetKey, template) => {
+        if (template) {
+          this.applyNewFloorPlan(instantiateProjectTemplate(template));
+        } else if (presetKey && FLOORPLAN_PRESETS[presetKey]) {
           this.applyNewFloorPlan(FLOORPLAN_PRESETS[presetKey]);
         }
         this.setPortal('user', subTab);
@@ -1864,6 +1867,7 @@ export class HabitaUI {
     this.selectedModules = new Set<ProjectModule>(spec.modules ?? []);
     this.activeFloorIndex = 0;
     this.selectedElement = null;
+    this.selectedTargetRoomId = '';
     this.currentSvgMarkup = this.buildActive2DSvg(null, true);
     this.scene.updateFloorPlan(spec);
     this.updateViewVisibility();
@@ -2548,6 +2552,28 @@ export class HabitaUI {
     const spec = this.currentFloorPlan;
     const cost = estimateConstructionCost(spec);
     const breakdown = computeAreaBreakdown(spec, this.activeFloorIndex);
+    const floorRooms = breakdown.groundRooms;
+    if (floorRooms.length > 0 && !floorRooms.some((r) => r.id === this.selectedTargetRoomId)) {
+      this.selectedTargetRoomId = floorRooms[0].id;
+    }
+    const targetRoomSelectHtml =
+      floorRooms.length > 0
+        ? `<label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#2E3740] shrink-0">
+            <span class="whitespace-nowrap">Colocar em:</span>
+            <select
+              data-target-room-select
+              aria-label="Escolher cómodo onde colocar o novo elemento"
+              class="min-h-[38px] max-w-[175px] rounded-lg border border-[#165B68]/45 bg-white px-2.5 py-1 text-xs font-semibold text-[#165B68] focus:border-[#165B68] focus:outline-none"
+            >
+              ${floorRooms
+                .map(
+                  (r) =>
+                    `<option value="${escapeHtml(r.id)}" ${r.id === this.selectedTargetRoomId ? 'selected' : ''}>${escapeHtml(r.name)}</option>`,
+                )
+                .join('')}
+            </select>
+          </label>`
+        : '';
 
     const floorTabsHtml = Array.from({ length: spec.stories }, (_, idx) => {
       const active = idx === this.activeFloorIndex;
@@ -3051,6 +3077,7 @@ export class HabitaUI {
         this.studioViewMode = 'editor';
         this.configPanelOpen = true;
         this.isNewProjectMode = true;
+        this.selectedElement = null;
         this.newProjectTitleDraft = '';
         this.newProjectTypePicked = '';
         this.newProjectWidthDraft = '';
@@ -3064,6 +3091,7 @@ export class HabitaUI {
         this.previewingTemplateId = null;
         this.floorplanModalEl.scrollTo({ top: 0 });
         this.renderFloorplanEditor();
+        this.renderElementSheet();
       });
 
       this.floorplanModalEl.querySelector('[data-switch-editor-btn]')?.addEventListener('click', () => {
@@ -3562,10 +3590,18 @@ export class HabitaUI {
           }
           ${this.configPanelOpen ? '</div>' : ''}
 
-        ${historyBarHtml}
+        ${this.isNewProjectMode ? '' : historyBarHtml}
 
-        <!-- Step 2: Interactive 2D Plan Canvas -->
-        <div class="grid gap-5 lg:grid-cols-12 min-w-0">
+        <!-- Step 2: Interactive 2D Plan Canvas (kept completely blank during Novo Projeto creation!) -->
+        ${
+          this.isNewProjectMode
+            ? `<div class="rounded-2xl border-2 border-dashed border-[#D9D3C7] bg-white/80 min-h-[260px] flex flex-col items-center justify-center p-8 text-center">
+                <p class="font-display text-sm font-semibold text-[#4E5A65]">Pré-visualização em branco</p>
+                <p class="mt-1 max-w-md text-xs text-[#737E88]">
+                  Escolha o tipo de imóvel, defina as medidas reais do terreno acima e toque em <strong>Criar Projeto</strong> para gerar a nova planta aqui.
+                </p>
+              </div>`
+            : `<div class="grid gap-5 lg:grid-cols-12 min-w-0">
           <div class="lg:col-span-8 min-w-0 space-y-4">
             <div class="rounded-2xl border border-[#DED9CF] bg-white p-3.5 md:p-4 space-y-3">
               <!-- Mode switcher bar (Arquitetura | Elétrico Locação | Elétrico Circuitos) -->
@@ -3599,25 +3635,31 @@ export class HabitaUI {
                 </div>
               </div>
 
-              <!-- Quick add toolbar -->
+              <!-- Quick add toolbar with explicit Room/Cómodo selector -->
               ${
                 this.planViewMode === 'arch'
-                  ? `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-[#EFEAE0] pt-2.5">
-                      <span class="text-[11px] sm:text-xs text-[#4E5A65]">Toque na planta para ampliar com zoom · toque em uma porta, janela ou móvel para editar.</span>
-                      <div class="grid grid-cols-3 sm:flex items-center gap-1.5">
-                        <button type="button" data-add-door class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Porta</button>
-                        <button type="button" data-add-window class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Janela</button>
-                        <button type="button" data-add-furniture class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Móvel</button>
+                  ? `<div class="flex flex-col gap-2 border-t border-[#EFEAE0] pt-2.5">
+                      <span class="text-[11px] sm:text-xs text-[#4E5A65]">Toque na planta para ampliar com zoom · escolha o cómodo e adicione ou toque em qualquer elemento para editar.</span>
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        ${targetRoomSelectHtml}
+                        <div class="grid grid-cols-3 sm:flex items-center gap-1.5 flex-1 sm:flex-none">
+                          <button type="button" data-add-door class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Porta</button>
+                          <button type="button" data-add-window class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Janela</button>
+                          <button type="button" data-add-furniture class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Móvel</button>
+                        </div>
                       </div>
                     </div>`
-                  : `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-[#EFEAE0] pt-2.5">
-                      <span class="text-[11px] sm:text-xs text-[#4E5A65]">Toque em qualquer ponto elétrico (luz, tomada, interruptor ou QDC) para mover ou alterar circuito.</span>
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <button type="button" data-add-elec="luz_teto" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Luz</button>
-                        <button type="button" data-add-elec="tomada_baixa" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Tomada</button>
-                        <button type="button" data-add-elec="interruptor_simples" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Interruptor</button>
-                        <button type="button" data-add-elec="tomada_20a" class="min-h-[38px] rounded-lg border border-[#D97706]/40 bg-[#FFF8EE] px-2.5 py-1 text-xs font-semibold text-[#9A5A16] hover:bg-[#F9EBD7] normal-case whitespace-nowrap">+ Ponto 20A</button>
-                        <button type="button" data-reset-elec-auto class="min-h-[38px] rounded-lg border border-[#165B68]/40 bg-[#EEF6F8] px-2.5 py-1 text-xs font-semibold text-[#165B68] hover:bg-[#DCEEEF] normal-case whitespace-nowrap">Recalcular Auto</button>
+                  : `<div class="flex flex-col gap-2 border-t border-[#EFEAE0] pt-2.5">
+                      <span class="text-[11px] sm:text-xs text-[#4E5A65]">Escolha o cómodo para adicionar novos pontos ou toque em qualquer ponto elétrico (luz, tomada, interruptor ou QDC) para editar.</span>
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        ${targetRoomSelectHtml}
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <button type="button" data-add-elec="luz_teto" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Luz</button>
+                          <button type="button" data-add-elec="tomada_baixa" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Tomada</button>
+                          <button type="button" data-add-elec="interruptor_simples" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Interruptor</button>
+                          <button type="button" data-add-elec="tomada_20a" class="min-h-[38px] rounded-lg border border-[#D97706]/40 bg-[#FFF8EE] px-2.5 py-1 text-xs font-semibold text-[#9A5A16] hover:bg-[#F9EBD7] normal-case whitespace-nowrap">+ Ponto 20A</button>
+                          <button type="button" data-reset-elec-auto class="min-h-[38px] rounded-lg border border-[#165B68]/40 bg-[#EEF6F8] px-2.5 py-1 text-xs font-semibold text-[#165B68] hover:bg-[#DCEEEF] normal-case whitespace-nowrap">Recalcular Auto</button>
+                        </div>
                       </div>
                     </div>`
               }
@@ -3703,6 +3745,18 @@ export class HabitaUI {
                 <span class="text-[#5A6570]">Espaço ocupado</span>
                 <span class="font-mono-tech font-semibold text-[#165B68] tabular-nums">${breakdown.occupancyPercent.toFixed(0)}%</span>
               </div>
+              <div class="flex items-baseline justify-between gap-2 text-xs">
+                <span class="text-[#5A6570]">Quintal / Fundo</span>
+                <span class="font-mono-tech font-semibold text-right tabular-nums ${breakdown.hasQuintal ? 'text-[#2E6B4E]' : 'text-[#606B76]'}">
+                  ${
+                    breakdown.hasQuintal
+                      ? `${spec.plotWidth.toFixed(1)}×${breakdown.rearYardDepth.toFixed(1)}m (${breakdown.rearYardArea.toFixed(1)} m²)`
+                      : breakdown.rearYardDepth >= 0.45
+                        ? `Sem quintal (recuo ${breakdown.rearYardDepth.toFixed(2)}m)`
+                        : 'Sem quintal (lote compacto)'
+                  }
+                </span>
+              </div>
               <div class="flex items-baseline justify-between border-t border-[#E6E0D3] pt-2">
                 <span class="text-xs text-[#5A6570]">Área total (todos os pisos)</span>
                 <span class="font-display text-lg font-bold text-[#1D232A] tabular-nums">${cost.areaM2} m²</span>
@@ -3711,6 +3765,13 @@ export class HabitaUI {
                 <span class="text-[#5A6570]">Estimativa de obra</span>
                 <span class="font-mono-tech font-semibold text-[#165B68] text-right tabular-nums">${formatKwanza(cost.minKz)} – ${formatKwanza(cost.maxKz)}</span>
               </div>
+              ${
+                spec.fitNotes && spec.fitNotes.length > 0
+                  ? `<div class="mt-1.5 rounded-lg border border-[#E6DEC9] bg-[#FAF5E8] px-3 py-2 text-[11px] leading-snug text-[#6D5324] space-y-1">
+                      ${spec.fitNotes.map((n) => `<p>• ${escapeHtml(n)}</p>`).join('')}
+                    </div>`
+                  : ''
+              }
               ${
                 this.renderPreviewUrl
                   ? `<img src="${this.renderPreviewUrl}" alt="Última foto da maquete 3D" class="mt-2 h-28 w-full rounded-lg border border-[#E2DCCE] object-cover" />`
@@ -3804,7 +3865,8 @@ export class HabitaUI {
               </div>
             </details>
           </div>
-        </div>
+        </div>`
+        }
       </div>
     `;
 
@@ -3835,6 +3897,7 @@ export class HabitaUI {
       this.studioViewMode = 'editor';
       this.configPanelOpen = true;
       this.isNewProjectMode = true;
+      this.selectedElement = null;
       this.newProjectTitleDraft = '';
       this.newProjectTypePicked = '';
       this.newProjectWidthDraft = '';
@@ -3846,6 +3909,7 @@ export class HabitaUI {
       this.planViewMode = 'arch';
       this.projectsPanelOpen = false;
       this.renderFloorplanEditor();
+      this.renderElementSheet();
       const nameInp = this.floorplanModalEl.querySelector('#cfg-new-title') as HTMLInputElement | null;
       nameInp?.focus();
     });
@@ -4252,16 +4316,29 @@ export class HabitaUI {
       });
     });
 
+    const targetRoomSelect = this.floorplanModalEl.querySelector(
+      '[data-target-room-select]',
+    ) as HTMLSelectElement | null;
+    targetRoomSelect?.addEventListener('change', () => {
+      this.selectedTargetRoomId = targetRoomSelect.value;
+    });
+
+    const getChosenTargetRoomLabel = () => {
+      const targetId = this.selectedTargetRoomId || floorRooms[0]?.id;
+      return floorRooms.find((r) => r.id === targetId)?.name ?? 'planta';
+    };
+
     this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-add-elec]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const kind = (btn.dataset.addElec ?? 'tomada_baixa') as ElectricalPointKind;
-        const added = addElectricalPointToFloor(this.currentFloorPlan, kind, this.activeFloorIndex);
+        const targetId = this.selectedTargetRoomId || undefined;
+        const added = addElectricalPointToFloor(this.currentFloorPlan, kind, this.activeFloorIndex, targetId);
         if (!added) return;
         this.selectedElement = { kind: 'electrical', id: added.id };
         this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
         this.renderFloorplanEditor();
         this.renderElementSheet();
-        this.showToast('Novo ponto elétrico adicionado! Use o painel abaixo para mover ou mudar o circuito.');
+        this.showToast(`Novo ponto elétrico adicionado em "${getChosenTargetRoomLabel()}"!`);
       });
     });
 
@@ -4287,37 +4364,40 @@ export class HabitaUI {
     });
 
     this.floorplanModalEl.querySelector('[data-add-door]')?.addEventListener('click', () => {
-      const added = addOpeningToFirstRoom(this.currentFloorPlan, 'door', this.activeFloorIndex);
+      const targetId = this.selectedTargetRoomId || undefined;
+      const added = addOpeningToFirstRoom(this.currentFloorPlan, 'door', this.activeFloorIndex, targetId);
       if (!added) return;
       this.selectedElement = { kind: 'door', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
       this.scene.updateFloorPlan(this.currentFloorPlan);
       this.renderFloorplanEditor();
       this.renderElementSheet();
-      this.showToast('Nova porta adicionada! Use o painel abaixo para posicionar.');
+      this.showToast(`Nova porta adicionada em "${getChosenTargetRoomLabel()}"! Use o painel abaixo para ajustar.`);
     });
 
     this.floorplanModalEl.querySelector('[data-add-window]')?.addEventListener('click', () => {
-      const added = addOpeningToFirstRoom(this.currentFloorPlan, 'window', this.activeFloorIndex);
+      const targetId = this.selectedTargetRoomId || undefined;
+      const added = addOpeningToFirstRoom(this.currentFloorPlan, 'window', this.activeFloorIndex, targetId);
       if (!added) return;
       this.selectedElement = { kind: 'window', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
       this.scene.updateFloorPlan(this.currentFloorPlan);
       this.renderFloorplanEditor();
       this.renderElementSheet();
-      this.showToast('Nova janela adicionada! Use o painel abaixo para posicionar.');
+      this.showToast(`Nova janela adicionada em "${getChosenTargetRoomLabel()}"! Use o painel abaixo para ajustar.`);
     });
 
     this.floorplanModalEl.querySelector('[data-add-furniture]')?.addEventListener('click', () => {
       this.showFurniture2D = true;
-      const added = addFurnitureToFirstRoom(this.currentFloorPlan, 'sofa', this.activeFloorIndex);
+      const targetId = this.selectedTargetRoomId || undefined;
+      const added = addFurnitureToFirstRoom(this.currentFloorPlan, 'sofa', this.activeFloorIndex, targetId);
       if (!added) return;
       this.selectedElement = { kind: 'furniture', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
       this.scene.updateFloorPlan(this.currentFloorPlan);
       this.renderFloorplanEditor();
       this.renderElementSheet();
-      this.showToast('Novo móvel adicionado! Use o painel abaixo para mover ou trocar modelo.');
+      this.showToast(`Novo móvel adicionado em "${getChosenTargetRoomLabel()}"! Use o painel abaixo para ajustar.`);
     });
 
     this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-open-pdf-a3]').forEach((btn) => {
@@ -4372,106 +4452,115 @@ export class HabitaUI {
         btn.addEventListener('click', openCurrentPlanLightbox);
       });
 
-    const svgStage = this.floorplanModalEl.querySelector('[data-svg-stage]') as HTMLElement;
-    this.svgController = new LayeredSvgController(svgStage);
-    this.svgController.setOnElementTap((kind, id) => {
-      if (kind === 'electrical') {
-        getEffectiveElectricalPoints(this.currentFloorPlan, this.activeFloorIndex, true);
-      }
-      this.selectedElement = { kind, id };
-      this.currentSvgMarkup = this.buildActive2DSvg(id, true);
-      this.renderFloorplanEditor();
-      this.renderElementSheet();
-    });
-    this.svgController.setOnCanvasTap(openCurrentPlanLightbox);
-    this.svgController.mountSvg(this.currentSvgMarkup);
-
-    const refreshSvgControls = () => {
-      if (!this.svgController) return;
-
-      const layerList = this.floorplanModalEl.querySelector('[data-layer-list]') as HTMLElement;
-      layerList.innerHTML = '';
-      const layers = this.svgController.getLayers();
-      layers.forEach((layer, idx) => {
-        const row = document.createElement('div');
-        row.className =
-          'flex items-center justify-between gap-2 rounded-lg border border-[#EAE5DA] bg-[#FAF8F3] px-3 py-2';
-
-        const label = document.createElement('label');
-        label.className = 'flex items-center gap-2 text-xs font-medium text-[#1D232A] cursor-pointer';
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = layer.visible;
-        cb.addEventListener('change', () => {
-          this.svgController?.toggleLayer(layer.id, cb.checked);
-          this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
-        });
-        const span = document.createElement('span');
-        span.textContent = layer.label;
-        label.append(cb, span);
-
-        const moveBtns = document.createElement('div');
-        moveBtns.className = 'flex items-center gap-1';
-
-        const upBtn = document.createElement('button');
-        upBtn.type = 'button';
-        upBtn.textContent = '↑';
-        upBtn.setAttribute('aria-label', `Subir camada ${layer.label}`);
-        upBtn.disabled = idx === layers.length - 1;
-        upBtn.className =
-          'rounded border border-[#D4CFC4] bg-white px-1.5 py-0.5 text-[11px] text-[#2A323B] disabled:opacity-40';
-        upBtn.addEventListener('click', () => {
-          this.svgController?.moveLayer(layer.id, 'up');
-          this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
-          refreshSvgControls();
-        });
-
-        const downBtn = document.createElement('button');
-        downBtn.type = 'button';
-        downBtn.textContent = '↓';
-        downBtn.setAttribute('aria-label', `Descer camada ${layer.label}`);
-        downBtn.disabled = idx === 0;
-        downBtn.className =
-          'rounded border border-[#D4CFC4] bg-white px-1.5 py-0.5 text-[11px] text-[#2A323B] disabled:opacity-40';
-        downBtn.addEventListener('click', () => {
-          this.svgController?.moveLayer(layer.id, 'down');
-          this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
-          refreshSvgControls();
-        });
-
-        moveBtns.append(downBtn, upBtn);
-        row.append(label, moveBtns);
-        layerList.append(row);
+    const svgStage = this.floorplanModalEl.querySelector('[data-svg-stage]') as HTMLElement | null;
+    if (svgStage && !this.isNewProjectMode) {
+      this.svgController = new LayeredSvgController(svgStage);
+      this.svgController.setOnElementTap((kind, id) => {
+        if (kind === 'electrical') {
+          getEffectiveElectricalPoints(this.currentFloorPlan, this.activeFloorIndex, true);
+        }
+        this.selectedElement = { kind, id };
+        this.currentSvgMarkup = this.buildActive2DSvg(id, true);
+        this.renderFloorplanEditor();
+        this.renderElementSheet();
       });
+      this.svgController.setOnCanvasTap(openCurrentPlanLightbox);
+      this.svgController.mountSvg(this.currentSvgMarkup);
 
-      const textList = this.floorplanModalEl.querySelector('[data-text-list]') as HTMLElement;
-      textList.innerHTML = '';
-      const texts = this.svgController.getEditableTexts();
-      for (const item of texts) {
-        const input = document.createElement('input');
-        input.type = 'text';
-        input.value = item.text;
-        input.setAttribute('aria-label', `Editar rótulo ${item.text}`);
-        input.className =
-          'w-full rounded-lg border border-[#D8D3C8] bg-[#FAF8F3] px-2.5 py-1.5 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none';
-        input.addEventListener('input', () => {
-          this.svgController?.updateEditableText(item.index, input.value);
-          this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
-        });
-        textList.append(input);
-      }
-    };
+      const refreshSvgControls = () => {
+        if (!this.svgController) return;
 
-    refreshSvgControls();
+        const layerList = this.floorplanModalEl.querySelector('[data-layer-list]') as HTMLElement | null;
+        if (layerList) {
+          layerList.innerHTML = '';
+          const layers = this.svgController.getLayers();
+          layers.forEach((layer, idx) => {
+            const row = document.createElement('div');
+            row.className =
+              'flex items-center justify-between gap-2 rounded-lg border border-[#EAE5DA] bg-[#FAF8F3] px-3 py-2';
 
-    const wallColorInput = this.floorplanModalEl.querySelector('[data-color-wall]') as HTMLInputElement;
-    const accentColorInput = this.floorplanModalEl.querySelector('[data-color-accent]') as HTMLInputElement;
+            const label = document.createElement('label');
+            label.className = 'flex items-center gap-2 text-xs font-medium text-[#1D232A] cursor-pointer';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = layer.visible;
+            cb.addEventListener('change', () => {
+              this.svgController?.toggleLayer(layer.id, cb.checked);
+              this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
+            });
+            const span = document.createElement('span');
+            span.textContent = layer.label;
+            label.append(cb, span);
+
+            const moveBtns = document.createElement('div');
+            moveBtns.className = 'flex items-center gap-1';
+
+            const upBtn = document.createElement('button');
+            upBtn.type = 'button';
+            upBtn.textContent = '↑';
+            upBtn.setAttribute('aria-label', `Subir camada ${layer.label}`);
+            upBtn.disabled = idx === layers.length - 1;
+            upBtn.className =
+              'rounded border border-[#D4CFC4] bg-white px-1.5 py-0.5 text-[11px] text-[#2A323B] disabled:opacity-40';
+            upBtn.addEventListener('click', () => {
+              this.svgController?.moveLayer(layer.id, 'up');
+              this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
+              refreshSvgControls();
+            });
+
+            const downBtn = document.createElement('button');
+            downBtn.type = 'button';
+            downBtn.textContent = '↓';
+            downBtn.setAttribute('aria-label', `Descer camada ${layer.label}`);
+            downBtn.disabled = idx === 0;
+            downBtn.className =
+              'rounded border border-[#D4CFC4] bg-white px-1.5 py-0.5 text-[11px] text-[#2A323B] disabled:opacity-40';
+            downBtn.addEventListener('click', () => {
+              this.svgController?.moveLayer(layer.id, 'down');
+              this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
+              refreshSvgControls();
+            });
+
+            moveBtns.append(downBtn, upBtn);
+            row.append(label, moveBtns);
+            layerList.append(row);
+          });
+        }
+
+        const textList = this.floorplanModalEl.querySelector('[data-text-list]') as HTMLElement | null;
+        if (textList) {
+          textList.innerHTML = '';
+          const texts = this.svgController.getEditableTexts();
+          for (const item of texts) {
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.value = item.text;
+            input.setAttribute('aria-label', `Editar rótulo ${item.text}`);
+            input.className =
+              'w-full rounded-lg border border-[#D8D3C8] bg-[#FAF8F3] px-2.5 py-1.5 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none';
+            input.addEventListener('input', () => {
+              this.svgController?.updateEditableText(item.index, input.value);
+              this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
+            });
+            textList.append(input);
+          }
+        }
+      };
+
+      refreshSvgControls();
+    } else {
+      this.svgController = null;
+    }
+
+    const wallColorInput = this.floorplanModalEl.querySelector('[data-color-wall]') as HTMLInputElement | null;
+    const accentColorInput = this.floorplanModalEl.querySelector('[data-color-accent]') as HTMLInputElement | null;
     const applyColors = () => {
+      if (!wallColorInput || !accentColorInput) return;
       this.svgController?.restyleColors(wallColorInput.value, accentColorInput.value);
       this.currentSvgMarkup = this.svgController?.serializeSvg() || this.currentSvgMarkup;
     };
-    wallColorInput.addEventListener('input', applyColors);
-    accentColorInput.addEventListener('input', applyColors);
+    wallColorInput?.addEventListener('input', applyColors);
+    accentColorInput?.addEventListener('input', applyColors);
 
     this.floorplanModalEl.querySelector('[data-back-3d]')?.addEventListener('click', () => {
       this.setPortal('user', 'maquette');
@@ -4493,12 +4582,12 @@ export class HabitaUI {
       this.showToast('Arquivo .SVG com camadas editáveis exportado!');
     });
 
-    const aiForm = this.floorplanModalEl.querySelector('[data-ai-fp-form]') as HTMLFormElement;
-    const aiInput = this.floorplanModalEl.querySelector('#ai-fp-input') as HTMLInputElement;
-    const aiFpBtn = this.floorplanModalEl.querySelector('[data-ai-fp-btn]') as HTMLButtonElement;
-    const anotherBtn = this.floorplanModalEl.querySelector('[data-another-idea-btn]') as HTMLButtonElement;
+    const aiForm = this.floorplanModalEl.querySelector('[data-ai-fp-form]') as HTMLFormElement | null;
+    const aiInput = this.floorplanModalEl.querySelector('#ai-fp-input') as HTMLInputElement | null;
+    const aiFpBtn = this.floorplanModalEl.querySelector('[data-ai-fp-btn]') as HTMLButtonElement | null;
+    const anotherBtn = this.floorplanModalEl.querySelector('[data-another-idea-btn]') as HTMLButtonElement | null;
 
-    aiInput.addEventListener('input', () => {
+    aiInput?.addEventListener('input', () => {
       this.chatDraft = aiInput.value;
       this.aiBriefText = aiInput.value;
     });
@@ -4511,9 +4600,9 @@ export class HabitaUI {
       });
     });
 
-    aiForm.addEventListener('submit', (e) => {
+    aiForm?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const msg = aiInput.value.trim();
+      const msg = aiInput?.value.trim() ?? '';
       if (!msg) {
         this.showToast('Escreva o que deseja mudar ou criar no seu projeto.');
         return;
@@ -4522,7 +4611,8 @@ export class HabitaUI {
       void this.sendChatMessage(msg);
     });
 
-    anotherBtn.addEventListener('click', () => {
+    anotherBtn?.addEventListener('click', () => {
+      if (!aiFpBtn) return;
       const promptText = this.aiBriefText.trim();
       void this.generateAiVariation({
         promptText,

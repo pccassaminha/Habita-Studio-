@@ -109,7 +109,7 @@ export class HabitaXRScene extends xb.Script {
 
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.08;
+      renderer.toneMappingExposure = 0.96;
       renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
       renderer.shadowMap.enabled = !this.isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -123,10 +123,10 @@ export class HabitaXRScene extends xb.Script {
     }
     this.textures = createProceduralTexturePack(maxAniso);
 
-    this.hemiLight = new THREE.HemisphereLight(0xedf4fa, 0x8f877b, 1.35);
+    this.hemiLight = new THREE.HemisphereLight(0xdce9f5, 0x62574b, 0.92);
     this.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfff1dc, 2.35);
+    this.keyLight = new THREE.DirectionalLight(0xffedd4, 2.15);
     this.keyLight.position.set(2.4, 3.8, 2.2);
     this.keyLight.castShadow = !this.isSoftwareGl;
     if (!this.isSoftwareGl) {
@@ -142,7 +142,7 @@ export class HabitaXRScene extends xb.Script {
     }
     this.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(0xbcd8eb, 0.85);
+    this.rimLight = new THREE.DirectionalLight(0x9bc0de, 0.68);
     this.rimLight.position.set(-2.2, 1.8, -2.0);
     this.add(this.rimLight);
 
@@ -585,57 +585,57 @@ export class HabitaXRScene extends xb.Script {
 
   private applyLighting() {
     const scene = xb.core.scene;
-    let defaultBgHex = 0xedeae2;
-    let defaultFogDensity = 0.045;
+    let defaultBgHex = 0xe3ded4;
+    let defaultFogDensity = 0.042;
 
     if (this.lightingPreset === 'por_do_sol') {
-      defaultBgHex = 0xe6d6c5;
-      defaultFogDensity = 0.055;
-      this.hemiLight.color.setHex(0xffe7cf);
-      this.hemiLight.groundColor.setHex(0x6e625a);
-      this.hemiLight.intensity = 1.25;
-      this.keyLight.color.setHex(0xffb46e);
-      this.keyLight.intensity = 2.45;
+      defaultBgHex = 0xdecbb8;
+      defaultFogDensity = 0.05;
+      this.hemiLight.color.setHex(0xffdfc0);
+      this.hemiLight.groundColor.setHex(0x5a4c42);
+      this.hemiLight.intensity = 0.86;
+      this.keyLight.color.setHex(0xffa95e);
+      this.keyLight.intensity = 2.25;
       this.keyLight.position.set(3.2, 2.0, 2.4);
-      this.rimLight.intensity = 0.85;
+      this.rimLight.intensity = 0.66;
     } else if (this.lightingPreset === 'noite') {
-      defaultBgHex = 0x1a2129;
-      defaultFogDensity = 0.075;
-      this.hemiLight.color.setHex(0x7d9bb8);
-      this.hemiLight.groundColor.setHex(0x1d232b);
-      this.hemiLight.intensity = 0.85;
-      this.keyLight.color.setHex(0xffe1b8);
-      this.keyLight.intensity = 1.65;
+      defaultBgHex = 0x161d25;
+      defaultFogDensity = 0.072;
+      this.hemiLight.color.setHex(0x7392b0);
+      this.hemiLight.groundColor.setHex(0x181e26);
+      this.hemiLight.intensity = 0.72;
+      this.keyLight.color.setHex(0xffdfa8);
+      this.keyLight.intensity = 1.6;
       this.keyLight.position.set(-2.0, 3.2, 2.6);
-      this.rimLight.intensity = 0.95;
+      this.rimLight.intensity = 0.88;
     } else {
-      defaultBgHex = 0xedeae2;
-      defaultFogDensity = 0.045;
-      this.hemiLight.color.setHex(0xf3f7fa);
-      this.hemiLight.groundColor.setHex(0x8e8679);
-      this.hemiLight.intensity = 1.38;
-      this.keyLight.color.setHex(0xfff4e3);
-      this.keyLight.intensity = 2.3;
+      defaultBgHex = 0xe3ded4;
+      defaultFogDensity = 0.042;
+      this.hemiLight.color.setHex(0xdce9f5);
+      this.hemiLight.groundColor.setHex(0x62574b);
+      this.hemiLight.intensity = 0.92;
+      this.keyLight.color.setHex(0xffedd4);
+      this.keyLight.intensity = 2.15;
       this.keyLight.position.set(2.4, 3.8, 2.2);
-      this.rimLight.intensity = 0.85;
+      this.rimLight.intensity = 0.68;
     }
 
     if (this.backgroundPreset === 'branco') {
-      scene.background = new THREE.Color(0xffffff);
+      scene.background = new THREE.Color(0xf7f5f0);
       scene.fog = null;
       if (this.lightingPreset === 'noite') {
-        this.hemiLight.intensity = 1.1;
+        this.hemiLight.intensity = 0.9;
       }
-      this.rimLight.intensity = 0.72;
+      this.rimLight.intensity = 0.62;
       if (xb.core.renderer?.domElement) {
-        xb.core.renderer.domElement.style.backgroundColor = '#ffffff';
+        xb.core.renderer.domElement.style.backgroundColor = '#f7f5f0';
       }
     } else if (this.backgroundPreset === 'preto') {
       scene.background = new THREE.Color(0x090b0e);
       scene.fog = null;
       // Gently boost rim & hemi so roof edges, walls, and dark cars separate sharply against pure black
-      this.rimLight.intensity = Math.max(this.rimLight.intensity, 1.25);
-      this.hemiLight.intensity = Math.max(this.hemiLight.intensity, 1.15);
+      this.rimLight.intensity = Math.max(this.rimLight.intensity, 1.15);
+      this.hemiLight.intensity = Math.max(this.hemiLight.intensity, 0.98);
       if (xb.core.renderer?.domElement) {
         xb.core.renderer.domElement.style.backgroundColor = '#090b0e';
       }

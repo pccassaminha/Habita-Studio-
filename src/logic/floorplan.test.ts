@@ -13,11 +13,18 @@ import {
   formatKwanza,
   generateCustomFloorPlan,
   generateModularFloorPlan,
+  getEffectiveOpenings,
   getFloorRooms,
   normalizeFloorPlanSpec,
   type ArchitecturalStyle,
   type BuildingArchetype,
+  type OpeningSpec,
+  type RoomSpec,
 } from './floorplan';
+import {
+  addFurnitureToFirstRoom,
+  addOpeningToFirstRoom,
+} from '../ui/elementSheet';
 import {
   addElectricalPointToFloor,
   buildElectricalA3Svg,
@@ -28,6 +35,7 @@ import {
 } from './electrical';
 import {
   DEFAULT_PROJECT_TEMPLATES,
+  getFeaturedHomeTemplates,
   instantiateProjectTemplate,
 } from './projectCatalog';
 import {
@@ -280,20 +288,22 @@ test('supports optional international styles, free extras, layout strategies, an
   assert.ok(a3.includes('Mediterrâneo'));
 });
 
-test('ARCHITECTURAL_STYLE_PALETTES assigns distinct roof silhouettes and colors to all 8 house styles including Dubai and Chinês', () => {
+test('ARCHITECTURAL_STYLE_PALETTES assigns distinct roof silhouettes and colors to all 10 house styles including África do Sul, Brasil, Dubai, and Chinês', () => {
   const styles = Object.keys(ARCHITECTURAL_STYLE_PALETTES) as ArchitecturalStyle[];
-  assert.equal(styles.length, 8);
+  assert.equal(styles.length, 10);
+  assert.ok(styles.includes('africa_sul'));
+  assert.ok(styles.includes('brasil'));
   assert.ok(styles.includes('dubai'));
   assert.ok(styles.includes('chines'));
   const roofTypes = new Set(styles.map((s) => ARCHITECTURAL_STYLE_PALETTES[s].roofType));
-  assert.equal(roofTypes.size, 8);
+  assert.equal(roofTypes.size, 10);
 
   for (const style of styles) {
     const plan = generateModularFloorPlan({
       archetype: 'vivenda_t2',
       architecturalStyle: style,
-      plotWidth: 12,
-      plotDepth: 18,
+      plotWidth: 15,
+      plotDepth: 15,
       stories: 1,
     });
     assert.equal(plan.architecturalStyle, style);
@@ -301,6 +311,19 @@ test('ARCHITECTURAL_STYLE_PALETTES assigns distinct roof silhouettes and colors 
     assert.equal(plan.wallColor, ARCHITECTURAL_STYLE_PALETTES[style].wallColor);
     assert.equal(plan.accentColor, ARCHITECTURAL_STYLE_PALETTES[style].accentColor);
   }
+});
+
+test('getFeaturedHomeTemplates covers África do Sul, Brasil, Dubai, Americano, Europeu and includes 15×15m and 20×20m plots', () => {
+  const featured = getFeaturedHomeTemplates();
+  assert.equal(featured.length, 6);
+  const styles = new Set(featured.map((t) => t.architecturalStyle));
+  assert.ok(styles.has('africa_sul'));
+  assert.ok(styles.has('brasil'));
+  assert.ok(styles.has('dubai'));
+  assert.ok(styles.has('americano'));
+  assert.ok(styles.has('europeu'));
+  assert.ok(featured.some((t) => t.plotWidth === 15 && t.plotDepth === 15), 'Expected a 15×15m featured lot');
+  assert.ok(featured.some((t) => t.plotWidth === 20 && t.plotDepth === 20), 'Expected a 20×20m featured lot');
 });
 
 test('DEFAULT_PROJECT_TEMPLATES provides 100+ starter projects spanning every BuildingArchetype and all 8 styles', () => {
@@ -451,5 +474,197 @@ test('electrical complementary engine generates points, conduits, load schedule,
   });
   assert.ok(a3Circ.includes('QUADRO DE CARGAS E DISJUNTORES'));
 });
+
+function getOpeningCenterOnWall(room: RoomSpec, op: OpeningSpec): { x: number; z: number } {
+  const c = op.offset + op.width / 2;
+  if (op.wall === 'north') return { x: room.x + c, z: room.z };
+  if (op.wall === 'south') return { x: room.x + c, z: room.z + room.depth };
+  if (op.wall === 'west') return { x: room.x, z: room.z + c };
+  return { x: room.x + room.width, z: room.z + c };
+}
+
+function findNeighborAcrossWall(rooms: RoomSpec[], room: RoomSpec, op: OpeningSpec): RoomSpec | null {
+  const pt = getOpeningCenterOnWall(room, op);
+  const eps = 0.08;
+  for (const other of rooms) {
+    if (other.id === room.id) continue;
+    if (op.wall === 'north' && Math.abs(other.z + other.depth - room.z) < eps) {
+      if (pt.x > other.x + 0.05 && pt.x < other.x + other.width - 0.05) return other;
+    } else if (op.wall === 'south' && Math.abs(other.z - (room.z + room.depth)) < eps) {
+      if (pt.x > other.x + 0.05 && pt.x < other.x + other.width - 0.05) return other;
+    } else if (op.wall === 'west' && Math.abs(other.x + other.width - room.x) < eps) {
+      if (pt.z > other.z + 0.05 && pt.z < other.z + other.depth - 0.05) return other;
+    } else if (op.wall === 'east' && Math.abs(other.x - (room.x + room.width)) < eps) {
+      if (pt.z > other.z + 0.05 && pt.z < other.z + other.depth - 0.05) return other;
+    }
+  }
+  return null;
+}
+
+test('ALL 100+ templates enforce architectural door circulation, zero bedroom exterior doors, zero interior windows, and real bounds', () => {
+  for (const tpl of DEFAULT_PROJECT_TEMPLATES) {
+    const spec = instantiateProjectTemplate(tpl);
+    const rooms = spec.rooms;
+    const roomMap = new Map(rooms.map((r) => [r.id, r]));
+    const openings = getEffectiveOpenings(spec, 0);
+
+    // 1. Every room fits strictly inside real lot bounds
+    for (const r of rooms) {
+      assert.ok(
+        r.x >= -0.01 && r.z >= -0.01 && r.x + r.width <= spec.plotWidth + 0.02 && r.z + r.depth <= spec.plotDepth + 0.02,
+        `Template ${tpl.id}: room ${r.id} overflows lot ${spec.plotWidth}x${spec.plotDepth}`,
+      );
+    }
+
+    // Build interior door adjacency graph & verify door/window rules
+    const adj = new Map<string, Set<string>>(rooms.map((r) => [r.id, new Set()]));
+    const exteriorEntries: RoomSpec[] = [];
+
+    for (const op of openings) {
+      const host = roomMap.get(op.roomId);
+      assert.ok(host, `Template ${tpl.id}: opening ${op.id} references missing room ${op.roomId}`);
+      const neighbor = findNeighborAcrossWall(rooms, host, op);
+
+      if (op.kind === 'window') {
+        assert.equal(
+          neighbor,
+          null,
+          `Template ${tpl.id}: window ${op.id} in ${host.id} (${op.wall}) was placed on interior wall touching ${neighbor?.id}`,
+        );
+      } else if (op.kind === 'door') {
+        if (neighbor) {
+          adj.get(host.id)!.add(neighbor.id);
+          adj.get(neighbor.id)!.add(host.id);
+        } else {
+          // Exterior door: NEVER on bedroom, bath, or closet!
+          assert.ok(
+            host.kind !== 'bedroom' && host.kind !== 'bath' && host.kind !== 'closet',
+            `Template ${tpl.id}: illegal exterior door on private room ${host.id} (${host.kind})`,
+          );
+          exteriorEntries.push(host);
+        }
+      }
+    }
+
+    // 2. Every room must be reachable indoors from at least one exterior entry door!
+    assert.ok(exteriorEntries.length >= 1, `Template ${tpl.id}: missing exterior entry door`);
+    const seen = new Set<string>(exteriorEntries.map((r) => r.id));
+    const q = exteriorEntries.map((r) => r.id);
+    while (q.length > 0) {
+      const cur = q.shift()!;
+      for (const nxt of adj.get(cur) ?? []) {
+        if (!seen.has(nxt)) {
+          seen.add(nxt);
+          q.push(nxt);
+        }
+      }
+    }
+    for (const r of rooms) {
+      assert.ok(seen.has(r.id), `Template ${tpl.id}: isolated room ${r.id} (${r.name}) unreachable via doors!`);
+    }
+
+    // 3. Public WC Social must be reachable from exterior entry WITHOUT passing through a bedroom!
+    const publicWc = rooms.find((r) => r.kind === 'bath' && r.name.toLowerCase().includes('social'));
+    if (publicWc) {
+      const pubSeen = new Set<string>(exteriorEntries.map((r) => r.id));
+      const pq = exteriorEntries.map((r) => r.id);
+      while (pq.length > 0) {
+        const cur = pq.shift()!;
+        for (const nxt of adj.get(cur) ?? []) {
+          const nxtRoom = roomMap.get(nxt);
+          if (!nxtRoom || pubSeen.has(nxt)) continue;
+          if (nxtRoom.kind === 'bedroom') continue; // Do not walk through bedrooms!
+          pubSeen.add(nxt);
+          pq.push(nxt);
+        }
+      }
+      assert.ok(
+        pubSeen.has(publicWc.id),
+        `Template ${tpl.id}: public ${publicWc.name} is only reachable by walking through a bedroom!`,
+      );
+    }
+  }
+
+  // Spot-check Estúdio T0 Duplex (6.5×10m) specifically from user screenshot
+  const t0 = generateModularFloorPlan({
+    archetype: 'casa_compacta',
+    plotWidth: 6.5,
+    plotDepth: 10,
+    stories: 2,
+    title: 'Estúdio T0 Duplex',
+  });
+  assert.ok(t0.rooms.some((r) => r.kind === 'corridor'), 'Estúdio T0 Duplex must include an interior Corredor');
+  const t0Svg = buildEditableLayeredSvg(t0, 0, { showFurniture: false });
+  assert.ok(t0Svg.includes('Corredor'), 'Estúdio T0 Duplex SVG should label Corredor');
+});
+
+test('realistic dimensioning omits fake Quintal/pool on tight lots and computes real Quintal & built area on spacious lots', () => {
+  // Tight lot: T3 + piscina + area_gourmet on 8×11m -> NO fake quintal, NO fake pool, NO area_gourmet!
+  const tight = generateModularFloorPlan({
+    archetype: 'vivenda_t3',
+    modules: ['piscina', 'area_gourmet'],
+    plotWidth: 8,
+    plotDepth: 11,
+    stories: 1,
+  });
+  const tightBreakdown = computeAreaBreakdown(tight, 0);
+  assert.equal(tightBreakdown.hasQuintal, false, 'Tight 8x11m T3 must not have a fake Quintal');
+  assert.equal(tightBreakdown.rearYardDepth, 0, 'Tight 8x11m T3 should build to rear line (0m rear yard)');
+  assert.equal(tight.hasPool, false, 'Tight 8x11m T3 must omit impossible pool');
+  assert.ok(!tight.rooms.some((r) => r.id === 'area_gourmet'), 'Tight 8x11m T3 must omit impossible area_gourmet');
+  assert.ok((tight.fitNotes?.length ?? 0) > 0, 'Tight 8x11m T3 should explain omissions in fitNotes');
+  const tightSvg = buildEditableLayeredSvg(tight, 0);
+  assert.ok(tightSvg.includes('SEM QUINTAL'), 'Tight SVG must honestly say SEM QUINTAL');
+
+  // Spacious lot: T2 + piscina on 15×28m -> REAL measured Quintal + REAL pool + non-oversized rooms!
+  const spacious = generateModularFloorPlan({
+    archetype: 'vivenda_t2',
+    modules: ['varanda', 'garagem', 'piscina'],
+    plotWidth: 15,
+    plotDepth: 28,
+    stories: 2,
+  });
+  const spaciousBreakdown = computeAreaBreakdown(spacious, 0);
+  assert.equal(spaciousBreakdown.hasQuintal, true, 'Spacious 15x28m lot must have a real Quintal');
+  assert.ok(spaciousBreakdown.rearYardDepth >= 3.0, `Expected spacious rear yard >= 3m, got ${spaciousBreakdown.rearYardDepth}`);
+  assert.equal(spacious.hasPool, true, 'Spacious 15x28m lot should keep pool inside real rear yard');
+  const spaciousSvg = buildEditableLayeredSvg(spacious, 0);
+  assert.ok(spaciousSvg.includes('QUINTAL'), 'Spacious SVG should display real QUINTAL dimensions');
+
+  // Real multi-floor totalBuiltArea = exact sum of floor 0 + floor 1 (no fictitious 0.72 multiplier!)
+  const f0Sum = getFloorRooms(spacious, 0).reduce((s, r) => s + r.width * r.depth, 0);
+  const f1Sum = getFloorRooms(spacious, 1).reduce((s, r) => s + r.width * r.depth, 0);
+  assert.ok(
+    Math.abs(spaciousBreakdown.totalBuiltArea - (f0Sum + f1Sum)) < 0.1,
+    `Expected exact real floor sum ${(f0Sum + f1Sum).toFixed(2)}, got ${spaciousBreakdown.totalBuiltArea}`,
+  );
+});
+
+test('room-targeted placement puts new doors, windows, furniture, and electrical points directly in the chosen room', () => {
+  const plan = generateModularFloorPlan({
+    archetype: 'vivenda_t2',
+    plotWidth: 12,
+    plotDepth: 18,
+    stories: 1,
+  });
+  const kitchen = plan.rooms.find((r) => r.kind === 'kitchen');
+  const bedroom = plan.rooms.find((r) => r.kind === 'bedroom');
+  const corridor = plan.rooms.find((r) => r.kind === 'corridor');
+  assert.ok(kitchen && bedroom && corridor);
+
+  const door = addOpeningToFirstRoom(plan, 'door', 0, kitchen.id);
+  assert.equal(door?.roomId, kitchen.id);
+
+  const win = addOpeningToFirstRoom(plan, 'window', 0, bedroom.id);
+  assert.equal(win?.roomId, bedroom.id);
+
+  const bedFurn = addFurnitureToFirstRoom(plan, 'sofa', 0, bedroom.id);
+  assert.equal(bedFurn?.roomId, bedroom.id);
+  assert.equal(bedFurn?.kind, 'cama_casal');
+
+  const elecPt = addElectricalPointToFloor(plan, 'luz_teto', 0, corridor.id);
+  assert.equal(elecPt?.roomId, corridor.id);
+});
+
 
 

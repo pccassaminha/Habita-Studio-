@@ -125,6 +125,9 @@ const VIVENDA_T2 = buildCategory('vivenda_t2', 'vivenda_t2', 'Vivenda T2', [
   { suffix: 'Tropical + Piscina', plotWidth: 14, plotDepth: 24, stories: 1, style: 'tropical', modules: ['garagem', 'piscina', 'varanda', 'area_gourmet'], desc: 'Casa fresca de veraneio para receber toda a família.', typologyTag: 'T2' },
   { suffix: '3 Pisos Urbana', plotWidth: 9, plotDepth: 16, stories: 3, style: 'livre', modules: ['garagem', 'terraco_lazer'], desc: 'Aproveita lote estreito em 3 níveis com cobertura gourmet.', typologyTag: 'T2' },
   { suffix: 'Dubai Moderna', plotWidth: 13, plotDepth: 20, stories: 1, style: 'dubai', modules: ['garagem', 'varanda', 'piscina'], desc: 'Fachada branca com detalhes dourados, Majlis de recepção e pátio em travertino.', typologyTag: 'T2' },
+  { suffix: 'Europeia 15×15m', plotWidth: 15, plotDepth: 15, stories: 1, style: 'europeu', modules: ['garagem', 'varanda', 'lavandaria'], desc: 'Lote quadrado 15×15m em estilo europeu luminoso com suíte, garagem e varanda.', typologyTag: 'T2' },
+  { suffix: 'África do Sul 15×15m', plotWidth: 15, plotDepth: 15, stories: 1, style: 'africa_sul', modules: ['garagem', 'varanda', 'area_gourmet'], desc: 'Estilo sul-africano em lote 15×15m com pedra natural, stoep/braai e 2 quartos confortáveis.', typologyTag: 'T2' },
+  { suffix: 'Brasil Moderna 15×15m', plotWidth: 15, plotDepth: 15, stories: 1, style: 'brasil', modules: ['garagem', 'varanda', 'area_gourmet'], desc: 'Casa contemporânea brasileira em lote 15×15m com ripado cumaru e área gourmet.', typologyTag: 'T2' },
 ]);
 
 const VIVENDA_T3 = buildCategory('vivenda_t3', 'vivenda_t3', 'Vivenda T3', [
@@ -150,6 +153,9 @@ const VIVENDA_T3 = buildCategory('vivenda_t3', 'vivenda_t3', 'Vivenda T3', [
   { suffix: 'Dubai Pátio & Piscina', plotWidth: 16, plotDepth: 26, stories: 1, style: 'dubai', modules: ['garagem', 'piscina', 'patio_interno', 'varanda'], desc: 'Arquitetura contemporânea do Golfo com piscina, deck em madeira e pátio privativo.', typologyTag: 'T3' },
   { suffix: 'Villa Deck & Piscina', plotWidth: 15, plotDepth: 24, stories: 1, style: 'livre', modules: ['garagem', 'piscina', 'area_gourmet', 'patio_interno'], desc: 'Garagem dupla na frente, piscina lateral com deck em madeira e jardim interno.', typologyTag: 'T3' },
   { suffix: 'Jardim & Carport Duplo', plotWidth: 14, plotDepth: 24, stories: 1, style: 'europeu', modules: ['garagem', 'varanda', 'area_gourmet'], desc: 'Pérgola para 2 carros, cozinha em península, caminho em pedras e deck de lazer.', typologyTag: 'T3' },
+  { suffix: 'África do Sul 20×20m', plotWidth: 20, plotDepth: 20, stories: 1, style: 'africa_sul', modules: ['garagem', 'varanda', 'piscina', 'area_gourmet'], desc: 'Residência contemporânea sul-africana em lote 20×20m com stoep/braai, piscina e garagem.', typologyTag: 'T3' },
+  { suffix: 'Brasil Gourmet 15×15m', plotWidth: 15, plotDepth: 15, stories: 2, style: 'brasil', modules: ['garagem', 'varanda', 'area_gourmet', 'piscina'], desc: 'Sobrado brasileiro em terreno 15×15m com laje em balanço, ripado cumaru e lazer completo.', typologyTag: 'T3' },
+  { suffix: 'Americana 15×15m', plotWidth: 15, plotDepth: 15, stories: 2, style: 'americano', modules: ['garagem', 'varanda', 'escritorio_casa'], desc: 'Casa americana 2 pisos em lote 15×15m com sala aberta, varanda frontal e escritório.', typologyTag: 'T3' },
 ]);
 
 const VIVENDA_T4 = buildCategory('vivenda_t4', 'vivenda_t4', 'Vivenda T4', [
@@ -167,6 +173,9 @@ const VIVENDA_T4 = buildCategory('vivenda_t4', 'vivenda_t4', 'Vivenda T4', [
   { suffix: 'Dubai Luxo 3 Pisos', plotWidth: 16, plotDepth: 25, stories: 3, style: 'dubai', modules: ['garagem', 'piscina', 'terraco_lazer', 'escritorio_casa'], desc: 'Três pavimentos em branco e dourado-champanhe com escritório e cobertura de lazer.', typologyTag: 'T4' },
   { suffix: 'Americana + Área Gourmet', plotWidth: 17, plotDepth: 26, stories: 2, style: 'americano', modules: ['garagem', 'area_gourmet', 'piscina', 'lavandaria'], desc: 'Garagem frontal ampla, sala aberta e lazer nos fundos.', typologyTag: 'T4' },
   { suffix: 'Chinesa 3 Pisos', plotWidth: 16, plotDepth: 25, stories: 3, style: 'chines', modules: ['garagem', 'terraco_lazer', 'patio_interno'], desc: 'Beirais escalonados em 3 níveis com pátio interior sereno.', typologyTag: 'T4' },
+  { suffix: 'Dubai Villa 20×20m', plotWidth: 20, plotDepth: 20, stories: 2, style: 'dubai', modules: ['garagem', 'piscina', 'varanda', 'terraco_lazer'], desc: 'Villa estilo Dubai em lote quadrado 20×20m com Majlis, piscina e terraço panorâmico.', typologyTag: 'T4' },
+  { suffix: 'Brasil Resort 20×20m', plotWidth: 20, plotDepth: 20, stories: 2, style: 'brasil', modules: ['garagem', 'piscina', 'area_gourmet', 'varanda'], desc: 'Mansão brasileira em lote 20×20m com área gourmet integrada, piscina e deck em madeira.', typologyTag: 'T4' },
+  { suffix: 'África do Sul Estate 20×20m', plotWidth: 20, plotDepth: 20, stories: 2, style: 'africa_sul', modules: ['garagem', 'piscina', 'area_gourmet', 'escritorio_casa'], desc: 'Estate sul-africano 2 pisos em lote 20×20m com stoep/braai, escritório e piscina.', typologyTag: 'T4' },
 ]);
 
 const ANEXO_RENDA = buildCategory('anexo_renda', 'casa_anexo', 'Casa + Anexo', [
@@ -230,11 +239,13 @@ const STYLE_PRIORITY: Record<ArchitecturalStyle, number> = {
   europeu: 0,
   livre: 1, // Urbano / Moderno
   americano: 2,
-  dubai: 3, // Dubai / Árabe Contemporâneo
-  mediterraneo: 4,
-  tropical: 5,
-  japones: 6,
-  chines: 7,
+  africa_sul: 3,
+  brasil: 4,
+  dubai: 5, // Dubai / Árabe Contemporâneo
+  mediterraneo: 6,
+  tropical: 7,
+  japones: 8,
+  chines: 9,
 };
 
 const RAW_PROJECT_TEMPLATES: CatalogProjectTemplate[] = [
@@ -286,6 +297,8 @@ export type TemplateFeatureFilter =
   | 'europeu'
   | 'urbano'
   | 'americano'
+  | 'africa_sul'
+  | 'brasil'
   | 'dubai';
 
 export const TEMPLATE_FEATURE_FILTERS: Array<{ id: TemplateFeatureFilter; label: string }> = [
@@ -300,6 +313,8 @@ export const TEMPLATE_FEATURE_FILTERS: Array<{ id: TemplateFeatureFilter; label:
   { id: 'europeu', label: 'Europeu' },
   { id: 'urbano', label: 'Urbano / Moderno' },
   { id: 'americano', label: 'Americano' },
+  { id: 'africa_sul', label: 'África do Sul' },
+  { id: 'brasil', label: 'Brasil' },
   { id: 'dubai', label: 'Dubai / Árabe' },
 ];
 
@@ -320,8 +335,43 @@ export function matchesTemplateFeature(
   if (feature === 'europeu') return tpl.architecturalStyle === 'europeu';
   if (feature === 'urbano') return tpl.architecturalStyle === 'livre';
   if (feature === 'americano') return tpl.architecturalStyle === 'americano';
+  if (feature === 'africa_sul') return tpl.architecturalStyle === 'africa_sul';
+  if (feature === 'brasil') return tpl.architecturalStyle === 'brasil';
   if (feature === 'dubai') return tpl.architecturalStyle === 'dubai';
   return tpl.modules.includes(feature);
+}
+
+/** Curated 6 balanced Home Page highlights: 1 of each key regional style + 15×15m and 20×20m plots. */
+export function getFeaturedHomeTemplates(): CatalogProjectTemplate[] {
+  const wanted: Array<{ style: ArchitecturalStyle; width?: number; depth?: number; category?: string }> = [
+    { style: 'africa_sul', width: 20, depth: 20, category: 'vivenda_t3' },
+    { style: 'brasil', width: 15, depth: 15, category: 'vivenda_t3' },
+    { style: 'dubai', width: 20, depth: 20, category: 'vivenda_t4' },
+    { style: 'americano', width: 15, depth: 15, category: 'vivenda_t3' },
+    { style: 'europeu', width: 15, depth: 15, category: 'vivenda_t2' },
+    { style: 'tropical', category: 'anexo_renda' },
+  ];
+
+  const picked: CatalogProjectTemplate[] = [];
+  const usedIds = new Set<string>();
+  for (const rule of wanted) {
+    const exact = DEFAULT_PROJECT_TEMPLATES.find(
+      (t) =>
+        !usedIds.has(t.id) &&
+        t.architecturalStyle === rule.style &&
+        (rule.width === undefined || t.plotWidth === rule.width) &&
+        (rule.depth === undefined || t.plotDepth === rule.depth) &&
+        (rule.category === undefined || t.category === rule.category),
+    );
+    const fallback =
+      exact ??
+      DEFAULT_PROJECT_TEMPLATES.find((t) => !usedIds.has(t.id) && t.architecturalStyle === rule.style);
+    if (fallback) {
+      usedIds.add(fallback.id);
+      picked.push(fallback);
+    }
+  }
+  return picked;
 }
 
 export function filterProjectTemplates(
@@ -353,15 +403,19 @@ export function filterProjectTemplates(
           ? 'europeu europeia classico urbano'
           : tpl.architecturalStyle === 'americano'
             ? 'americano americana familia ilha'
-            : tpl.architecturalStyle === 'dubai'
-              ? 'dubai arabe golfo emirados majlis villa luxo travertino'
-              : tpl.architecturalStyle === 'mediterraneo'
-                ? 'mediterraneo mediterranea terracota patio'
-                : tpl.architecturalStyle === 'tropical'
-                  ? 'tropical fresca ventilada sombra'
-                  : tpl.architecturalStyle === 'japones'
-                    ? 'japones japonesa zen oriental'
-                    : 'chines chinesa oriental pagoda';
+            : tpl.architecturalStyle === 'africa_sul'
+              ? 'africa do sul sul africano sul-africano sandton bushveld braai stoep'
+              : tpl.architecturalStyle === 'brasil'
+                ? 'brasil brasileiro brasileira cumaru gourmet sobrado alphaville'
+                : tpl.architecturalStyle === 'dubai'
+                  ? 'dubai arabe golfo emirados majlis villa luxo travertino'
+                  : tpl.architecturalStyle === 'mediterraneo'
+                    ? 'mediterraneo mediterranea terracota patio'
+                    : tpl.architecturalStyle === 'tropical'
+                      ? 'tropical fresca ventilada sombra'
+                      : tpl.architecturalStyle === 'japones'
+                        ? 'japones japonesa zen oriental'
+                        : 'chines chinesa oriental pagoda';
     const storyAliases =
       tpl.stories === 1
         ? '1 piso terrea terreo single'

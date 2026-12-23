@@ -30,6 +30,8 @@ export type ArchitecturalStyle =
   | 'livre'
   | 'europeu'
   | 'americano'
+  | 'africa_sul'
+  | 'brasil'
   | 'dubai'
   | 'tropical'
   | 'mediterraneo'
@@ -37,8 +39,10 @@ export type ArchitecturalStyle =
   | 'chines';
 
 export type WallSide = 'north' | 'south' | 'east' | 'west';
+export type OpeningKind = 'door' | 'window';
 export type DoorStyle = 'simples' | 'dupla' | 'correr';
 export type WindowStyle = 'correr' | 'basculante' | 'vitrine';
+export type OpeningStyle = DoorStyle | WindowStyle;
 
 export type RoomKind =
   | 'living'
@@ -131,6 +135,8 @@ export const ARCHITECTURAL_STYLE_LABELS: Record<ArchitecturalStyle, string> = {
   livre: 'Livre',
   europeu: 'Europeu',
   americano: 'Americano',
+  africa_sul: 'África do Sul',
+  brasil: 'Brasil',
   dubai: 'Dubai / Árabe',
   tropical: 'Tropical',
   mediterraneo: 'Mediterrâneo',
@@ -142,6 +148,8 @@ export type RoofSilhouette =
   | 'flat'
   | 'gable_steep'
   | 'gable_cross'
+  | 'sa_butterfly'
+  | 'br_cantilever'
   | 'dubai_parapet'
   | 'hip_deep'
   | 'terracotta_hip'
@@ -189,6 +197,26 @@ export const ARCHITECTURAL_STYLE_PALETTES: Record<ArchitecturalStyle, Architectu
     trimColor: '#FAF9F6',
     shutterColor: '#2B3E4C',
     woodColor: '#9C734B',
+  },
+  africa_sul: {
+    shortLabel: 'África do Sul',
+    roofType: 'sa_butterfly',
+    wallColor: '#E8E0D2',
+    roofColor: '#2B3036',
+    accentColor: '#B56B3E',
+    trimColor: '#3A3E44',
+    shutterColor: '#445348',
+    woodColor: '#7E502E',
+  },
+  brasil: {
+    shortLabel: 'Brasil',
+    roofType: 'br_cantilever',
+    wallColor: '#EFE8DC',
+    roofColor: '#394047',
+    accentColor: '#1B6E64',
+    trimColor: '#3D322B',
+    shutterColor: '#574234',
+    woodColor: '#A96B3A',
   },
   dubai: {
     shortLabel: 'Dubai',
@@ -246,6 +274,8 @@ export const ARCHITECTURAL_STYLE_HINTS: Record<ArchitecturalStyle, string> = {
   livre: 'Sem estilo fixo — o desenho segue totalmente a sua ideia e terreno.',
   europeu: 'Linhas limpas, luz natural, cozinha integrada com copa oculta e zonas bem divididas.',
   americano: 'Sala ampla integrada para receber família, ilha central e suíte separada dos outros quartos.',
+  africa_sul: 'Estilo contemporâneo sul-africano (Sandton / Bushveld): pedra natural, aço escuro, varanda stoep com braai e integração com piscina.',
+  brasil: 'Arquitetura contemporânea brasileira: grandes balanços, ripado em madeira cumaru, varanda gourmet integrada à sala e piscina.',
   dubai: 'Villa contemporânea estilo Dubai: fachada branca com ouro-champanhe, Majlis de recepção, pátio em travertino e grandes envidraçados.',
   tropical: 'Ventilação cruzada, varandas frescas, sombra e boa circulação de ar.',
   mediterraneo: 'Ambientes voltados para um pátio/jardim central com privacidade e ligação ao exterior.',
@@ -260,6 +290,10 @@ export const ARCHITECTURAL_STYLE_PROMPTS: Record<ArchitecturalStyle, string> = {
     'Inspiração Contemporâneo Europeu: soft open-plan com transições suaves, muita iluminação natural, cozinha elegante integrada com área de apoio/despensa oculta, zonas dia/noite bem separadas, paleta neutra quente (pedra, madeira clara, branco suave).',
   americano:
     'Inspiração Moderno Americano: núcleo social amplo e fluido integrando estar, jantar e cozinha aberta com ilha, lavabo social próximo à entrada, garagem prática, e suíte principal em ala privada afastada dos demais quartos.',
+  africa_sul:
+    'Inspiração Contemporâneo Sul-Africano (Sandton / Bushveld Estate): grandes vãos de vidro abrindo para stoep coberto com área de braai, pedra natural quente combinada com aço grafite escuro, telhado borboleta/inclinado em chapa escura e suítes voltadas para o jardim e piscina.',
+  brasil:
+    'Inspiração Contemporâneo Brasileiro: lajes em balanço generoso, forros e brises em madeira cumaru, integração total entre sala de estar, cozinha americana e varanda gourmet com churrasqueira voltada para a piscina, muita luz natural e ventilação cruzada.',
   dubai:
     'Inspiração Villa Contemporânea de Dubai / Golfo Árabe: volumes brancos puros com platibandas escalonadas e detalhes em dourado-champanhe e mashrabiya, Majlis amplo de recepção com tapete central e sala familiar separada, pátio pavimentado em pedra travertino, garagem espaçosa e piscina com deck de madeira.',
   tropical:
@@ -413,6 +447,8 @@ export interface FloorPlanSpec {
   roofColor: string;
   accentColor: string;
   memorial: string;
+  /** Honest architectural notes when a tight lot omits backyard or optional modules */
+  fitNotes?: string[];
   rooms: RoomSpec[];
   openings?: OpeningSpec[];
   furniture?: FurnitureSpec[];
@@ -427,6 +463,12 @@ export interface AreaBreakdown {
   usefulRoomsArea: number;
   totalBuiltArea: number;
   occupancyPercent: number;
+  frontSetback: number;
+  rearYardDepth: number;
+  rearYardArea: number;
+  hasQuintal: boolean;
+  sideLeftSetback: number;
+  sideRightSetback: number;
   groundRooms: RoomSpec[];
 }
 
@@ -489,9 +531,18 @@ export const PLAN_PRICES_KZ = {
 
 export function getFloorRooms(spec: FloorPlanSpec, floorIndex: number): RoomSpec[] {
   if (floorIndex <= 0) return spec.rooms;
+  // Upper floors only rise over the main building footprint (never duplicate backyard annexes or open garden patios into upper floors)
+  const upperCandidates = spec.rooms.filter(
+    (r) =>
+      r.kind !== 'annex' &&
+      r.id !== 'anexo_wc' &&
+      r.id !== 'area_gourmet' &&
+      r.id !== 'patio_interno',
+  );
+  const sourceRooms = upperCandidates.length >= 2 ? upperCandidates : spec.rooms;
   let bedroomCounter = 1;
   let bathCounter = 1;
-  return spec.rooms.map((room, idx) => {
+  return sourceRooms.map((room, idx) => {
     if (spec.buildingType === 'casa') {
       if (room.kind === 'garage') {
         return {
@@ -564,99 +615,724 @@ export function getFloorRooms(spec: FloorPlanSpec, floorIndex: number): RoomSpec
   });
 }
 
+interface SharedWall {
+  a: RoomSpec;
+  b: RoomSpec;
+  sideOnA: WallSide;
+  sideOnB: WallSide;
+  overlapStart: number;
+  overlapEnd: number;
+  length: number;
+}
+
+interface ExteriorWallSegment {
+  room: RoomSpec;
+  side: WallSide;
+  start: number; // local offset along room wall (0..edgeLen)
+  end: number;
+  length: number;
+}
+
+function isPublicBathRoom(room: RoomSpec): boolean {
+  if (room.kind !== 'bath') return false;
+  const id = room.id.toLowerCase();
+  const name = room.name.toLowerCase();
+  if (id === 'wc_social' || id === 'wc_apoio' || id === 'wc' || id === 'anexo_wc') return true;
+  if (/social|apoio|fi[eé]is|corporativo|clientes|andar|anexo/.test(name)) return true;
+  if (/su[ií]te|suite|master|quarto/.test(name) || id.includes('suite')) return false;
+  return true;
+}
+
+function isSuiteBathRoom(room: RoomSpec): boolean {
+  return room.kind === 'bath' && !isPublicBathRoom(room);
+}
+
+function findSharedWalls(rooms: RoomSpec[]): SharedWall[] {
+  const shared: SharedWall[] = [];
+  const tol = 0.08;
+  for (let i = 0; i < rooms.length; i++) {
+    const a = rooms[i];
+    for (let j = i + 1; j < rooms.length; j++) {
+      const b = rooms[j];
+      // Horizontal shared wall (north/south)
+      if (Math.abs(a.z + a.depth - b.z) <= tol || Math.abs(b.z + b.depth - a.z) <= tol) {
+        const start = Math.max(a.x, b.x);
+        const end = Math.min(a.x + a.width, b.x + b.width);
+        const length = round2(end - start);
+        if (length >= 0.72) {
+          const aIsNorth = a.z < b.z;
+          shared.push({
+            a,
+            b,
+            sideOnA: aIsNorth ? 'south' : 'north',
+            sideOnB: aIsNorth ? 'north' : 'south',
+            overlapStart: round2(start),
+            overlapEnd: round2(end),
+            length,
+          });
+        }
+      }
+      // Vertical shared wall (west/east)
+      if (Math.abs(a.x + a.width - b.x) <= tol || Math.abs(b.x + b.width - a.x) <= tol) {
+        const start = Math.max(a.z, b.z);
+        const end = Math.min(a.z + a.depth, b.z + b.depth);
+        const length = round2(end - start);
+        if (length >= 0.72) {
+          const aIsWest = a.x < b.x;
+          shared.push({
+            a,
+            b,
+            sideOnA: aIsWest ? 'east' : 'west',
+            sideOnB: aIsWest ? 'west' : 'east',
+            overlapStart: round2(start),
+            overlapEnd: round2(end),
+            length,
+          });
+        }
+      }
+    }
+  }
+  return shared;
+}
+
+function findExteriorWallSegments(room: RoomSpec, allRooms: RoomSpec[]): ExteriorWallSegment[] {
+  const tol = 0.08;
+  const sides: WallSide[] = ['north', 'south', 'west', 'east'];
+  const result: ExteriorWallSegment[] = [];
+
+  for (const side of sides) {
+    const isHoriz = side === 'north' || side === 'south';
+    const edgeLen = isHoriz ? room.width : room.depth;
+    const baseCoord = isHoriz ? room.x : room.z;
+    const wallCoord =
+      side === 'north'
+        ? room.z
+        : side === 'south'
+          ? room.z + room.depth
+          : side === 'west'
+            ? room.x
+            : room.x + room.width;
+
+    // Gather occluded intervals from any adjacent room touching this wall
+    const blocked: Array<[number, number]> = [];
+    for (const other of allRooms) {
+      if (other.id === room.id) continue;
+      const touches =
+        side === 'north'
+          ? Math.abs(other.z + other.depth - wallCoord) <= tol
+          : side === 'south'
+            ? Math.abs(other.z - wallCoord) <= tol
+            : side === 'west'
+              ? Math.abs(other.x + other.width - wallCoord) <= tol
+              : Math.abs(other.x - wallCoord) <= tol;
+      if (!touches) continue;
+      const oStart = (isHoriz ? other.x : other.z) - baseCoord;
+      const oEnd = (isHoriz ? other.x + other.width : other.z + other.depth) - baseCoord;
+      const s = Math.max(0, oStart);
+      const e = Math.min(edgeLen, oEnd);
+      if (e - s > 0.04) blocked.push([s, e]);
+    }
+
+    blocked.sort((u, v) => u[0] - v[0]);
+    let cursor = 0;
+    for (const [bStart, bEnd] of blocked) {
+      if (bStart - cursor >= 0.72) {
+        result.push({
+          room,
+          side,
+          start: round2(cursor),
+          end: round2(bStart),
+          length: round2(bStart - cursor),
+        });
+      }
+      cursor = Math.max(cursor, bEnd);
+    }
+    if (edgeLen - cursor >= 0.72) {
+      result.push({
+        room,
+        side,
+        start: round2(cursor),
+        end: round2(edgeLen),
+        length: round2(edgeLen - cursor),
+      });
+    }
+  }
+
+  return result;
+}
+
 export function generateDefaultOpenings(rooms: RoomSpec[], floorIndex = 0): OpeningSpec[] {
   const openings: OpeningSpec[] = [];
   if (rooms.length === 0) return openings;
 
-  const minX = Math.min(...rooms.map((r) => r.x));
-  const maxX = Math.max(...rooms.map((r) => r.x + r.width));
   const minZ = Math.min(...rooms.map((r) => r.z));
   const maxZ = Math.max(...rooms.map((r) => r.z + r.depth));
-  const eps = 0.25;
+  const sharedWalls = findSharedWalls(rooms);
+  const extByRoom = new Map<string, ExteriorWallSegment[]>(
+    rooms.map((r) => [r.id, findExteriorWallSegments(r, rooms)]),
+  );
 
-  rooms.forEach((room, idx) => {
-    const isOnNorth = Math.abs(room.z - minZ) < eps;
-    const isOnSouth = Math.abs(room.z + room.depth - maxZ) < eps;
-    const isOnWest = Math.abs(room.x - minX) < eps;
-    const isOnEast = Math.abs(room.x + room.width - maxX) < eps;
+  // Track occupied intervals per room+wall (in world coordinates along that wall) to prevent overlapping openings
+  const occupiedOnWall = new Map<string, Array<[number, number]>>();
+  const wallKey = (roomId: string, side: WallSide) => `${roomId}|${side}`;
 
-    if (room.kind === 'corridor') {
-      return;
-    }
+  const canFitOnRoomWall = (room: RoomSpec, side: WallSide, localStart: number, width: number, pad = 0.14): boolean => {
+    const isHoriz = side === 'north' || side === 'south';
+    const edgeLen = isHoriz ? room.width : room.depth;
+    if (localStart < 0.06 || localStart + width > edgeLen - 0.06) return false;
+    const wStart = (isHoriz ? room.x : room.z) + localStart;
+    const wEnd = wStart + width;
+    const existing = occupiedOnWall.get(wallKey(room.id, side)) ?? [];
+    return !existing.some(([es, ee]) => wStart < ee + pad && wEnd > es - pad);
+  };
 
-    // Main door placement (prefer short offset near edge so room center labels remain unobstructed)
-    const doorW =
-      room.kind === 'garage'
-        ? Math.min(2.6, Math.max(1.8, room.width * 0.6))
-        : room.kind === 'retail' || room.kind === 'nave'
-          ? Math.min(1.4, Math.max(0.9, room.width * 0.25))
-          : room.kind === 'bath' || room.kind === 'closet'
-            ? 0.7
-            : 0.8;
+  const reserveOnRoomWall = (room: RoomSpec, side: WallSide, localStart: number, width: number) => {
+    const isHoriz = side === 'north' || side === 'south';
+    const wStart = (isHoriz ? room.x : room.z) + localStart;
+    const wEnd = wStart + width;
+    const key = wallKey(room.id, side);
+    const list = occupiedOnWall.get(key) ?? [];
+    list.push([wStart, wEnd]);
+    occupiedOnWall.set(key, list);
+  };
 
-    const doorWall: WallSide =
-      room.kind === 'garage' || (room.kind === 'retail' && isOnNorth)
-        ? 'north'
-        : isOnSouth && room.kind === 'terrace'
-          ? 'south'
-          : isOnNorth && room.kind === 'living'
-            ? 'north'
-            : room.kind === 'bath' || room.kind === 'closet'
-              ? isOnWest
-                ? 'east'
-                : 'west'
-              : 'south';
+  let opCounter = 0;
 
-    const doorEdgeLen = doorWall === 'north' || doorWall === 'south' ? room.width : room.depth;
-    if (doorEdgeLen >= doorW + 0.35) {
-      const preferredOffset = doorWall === 'north' || doorWall === 'south' ? 0.25 : 0.25;
-      openings.push({
-        id: `op-door-${floorIndex}-${room.id}-${idx}`,
-        roomId: room.id,
-        kind: 'door',
-        style: room.kind === 'garage' ? 'correr' : room.kind === 'nave' ? 'dupla' : 'simples',
-        wall: doorWall,
-        offset: round2(clamp(preferredOffset, 0.15, doorEdgeLen - doorW - 0.15)),
-        width: round2(doorW),
-        flip: room.kind === 'bath' ? true : false,
-        floorIndex,
-      });
-    }
+  const placeExteriorOpening = (
+    room: RoomSpec,
+    seg: ExteriorWallSegment,
+    kind: OpeningKind,
+    style: OpeningStyle,
+    preferredW: number,
+    preferSide: 'start' | 'center' | 'end' = 'center',
+  ): boolean => {
+    const minW = kind === 'window' ? 0.55 : 0.7;
+    const maxW = seg.length - 0.18;
+    if (maxW < minW) return false;
+    const width = round2(Math.min(preferredW, maxW));
 
-    // Windows on exterior walls (not garage or corridor or closet)
-    if (room.kind === 'garage' || room.kind === 'closet' || room.kind === 'terrace') {
-      return;
-    }
+    const candidates: number[] =
+      preferSide === 'start'
+        ? [seg.start + 0.16, seg.start + (seg.length - width) / 2, seg.end - width - 0.16]
+        : preferSide === 'end'
+          ? [seg.end - width - 0.16, seg.start + (seg.length - width) / 2, seg.start + 0.16]
+          : [seg.start + (seg.length - width) / 2, seg.start + 0.16, seg.end - width - 0.16];
 
-    let winWall: WallSide | null = null;
-    if (isOnNorth && room.kind !== 'bath') winWall = 'north';
-    else if (isOnWest) winWall = 'west';
-    else if (isOnEast) winWall = 'east';
-    else if (isOnSouth && room.kind !== 'living') winWall = 'south';
-
-    if (winWall) {
-      const edgeLen = winWall === 'north' || winWall === 'south' ? room.width : room.depth;
-      const maxWin = room.kind === 'retail' ? 2.6 : room.kind === 'bath' ? 0.8 : 1.6;
-      const winW = round2(Math.min(maxWin, Math.max(0.6, edgeLen * 0.42)));
-      if (edgeLen >= winW + 0.4) {
-        const winOffset = round2(
-          winWall === doorWall
-            ? clamp(edgeLen - winW - 0.25, 0.2, edgeLen - winW - 0.15)
-            : clamp((edgeLen - winW) / 2, 0.2, edgeLen - winW - 0.15),
-        );
+    for (const rawOff of candidates) {
+      const off = round2(clamp(rawOff, seg.start + 0.08, seg.end - width - 0.08));
+      if (canFitOnRoomWall(room, seg.side, off, width, 0.18)) {
+        reserveOnRoomWall(room, seg.side, off, width);
         openings.push({
-          id: `op-win-${floorIndex}-${room.id}-${idx}`,
+          id: `op-${kind === 'door' ? 'door' : 'win'}-${floorIndex}-${room.id}-${opCounter++}`,
           roomId: room.id,
-          kind: 'window',
-          style: room.kind === 'retail' ? 'vitrine' : room.kind === 'bath' ? 'basculante' : 'correr',
-          wall: winWall,
-          offset: winOffset,
-          width: winW,
+          kind,
+          style,
+          wall: seg.side,
+          offset: off,
+          width,
+          flip: false,
           floorIndex,
         });
+        return true;
       }
     }
-  });
+    return false;
+  };
+
+  // Interior door graph tracking
+  const connectedPairs = new Set<string>();
+  const adjacency = new Map<string, Set<string>>(rooms.map((r) => [r.id, new Set()]));
+  const pairKey = (id1: string, id2: string) => (id1 < id2 ? `${id1}::${id2}` : `${id2}::${id1}`);
+
+  const pickDoorOwner = (a: RoomSpec, b: RoomSpec): { owner: RoomSpec; other: RoomSpec } => {
+    // Architectural convention: door swings INTO the destination/private room (bath, closet, bedroom, storage, office)
+    const rank = (r: RoomSpec): number => {
+      if (r.kind === 'bath') return 10;
+      if (r.kind === 'closet') return 9;
+      if (r.kind === 'bedroom') return 8;
+      if (r.kind === 'storage') return 7;
+      if (r.kind === 'office') return 6;
+      if (r.kind === 'kitchen') return 5;
+      if (r.kind === 'living' || r.kind === 'dining' || r.kind === 'nave') return 4;
+      if (r.kind === 'corridor') return 2;
+      if (r.kind === 'terrace') return 1;
+      return 3;
+    };
+    return rank(a) >= rank(b) ? { owner: a, other: b } : { owner: b, other: a };
+  };
+
+  const placeInteriorDoor = (
+    sw: SharedWall,
+    preferredW?: number,
+    style: OpeningStyle = 'simples',
+  ): boolean => {
+    const pk = pairKey(sw.a.id, sw.b.id);
+    if (connectedPairs.has(pk)) return true;
+
+    const { owner, other } = pickDoorOwner(sw.a, sw.b);
+    const ownerSide = owner.id === sw.a.id ? sw.sideOnA : sw.sideOnB;
+    const otherSide = owner.id === sw.a.id ? sw.sideOnB : sw.sideOnA;
+    const isHoriz = ownerSide === 'north' || ownerSide === 'south';
+
+    const defaultW =
+      owner.kind === 'bath' || owner.kind === 'closet'
+        ? 0.7
+        : (owner.kind === 'corridor' && other.kind === 'corridor') ||
+            (owner.kind === 'kitchen' && other.kind === 'living') ||
+            (owner.kind === 'living' && other.kind === 'kitchen') ||
+            (owner.kind === 'corridor' && other.kind === 'living') ||
+            (owner.kind === 'living' && other.kind === 'corridor')
+          ? 0.95
+          : owner.kind === 'nave' || other.kind === 'nave'
+            ? 1.15
+            : 0.8;
+
+    const targetW = preferredW ?? defaultW;
+    const maxAvail = sw.length - 0.14;
+    if (maxAvail < 0.62) return false;
+    const width = round2(Math.min(targetW, maxAvail));
+
+    const ownerBase = isHoriz ? owner.x : owner.z;
+    const otherBase = isHoriz ? other.x : other.z;
+    const segStartOwner = sw.overlapStart - ownerBase;
+    const segEndOwner = sw.overlapEnd - ownerBase;
+
+    const margin = Math.min(0.22, Math.max(0.08, (sw.length - width) / 2));
+    const candidates = [
+      segStartOwner + margin,
+      segStartOwner + (sw.length - width) / 2,
+      segEndOwner - width - margin,
+    ];
+
+    for (const rawOff of candidates) {
+      const offOwner = round2(clamp(rawOff, segStartOwner + 0.06, segEndOwner - width - 0.06));
+      const worldStart = ownerBase + offOwner;
+      const offOther = round2(worldStart - otherBase);
+      if (
+        canFitOnRoomWall(owner, ownerSide, offOwner, width, 0.14) &&
+        canFitOnRoomWall(other, otherSide, offOther, width, 0.14)
+      ) {
+        reserveOnRoomWall(owner, ownerSide, offOwner, width);
+        reserveOnRoomWall(other, otherSide, offOther, width);
+        connectedPairs.add(pk);
+        adjacency.get(sw.a.id)?.add(sw.b.id);
+        adjacency.get(sw.b.id)?.add(sw.a.id);
+        openings.push({
+          id: `op-door-${floorIndex}-${owner.id}-${opCounter++}`,
+          roomId: owner.id,
+          kind: 'door',
+          style,
+          wall: ownerSide,
+          offset: offOwner,
+          width,
+          flip: false,
+          floorIndex,
+        });
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // 1. Group rooms into connected footprint components (separating detached backyard annex / pavilion)
+  const rawAdj = new Map<string, Set<string>>(rooms.map((r) => [r.id, new Set()]));
+  for (const sw of sharedWalls) {
+    // Do not merge independent street shop with house interior if it has a street entrance
+    if (sw.a.kind === 'retail' || sw.b.kind === 'retail') continue;
+    rawAdj.get(sw.a.id)?.add(sw.b.id);
+    rawAdj.get(sw.b.id)?.add(sw.a.id);
+  }
+
+  const visitedComp = new Set<string>();
+  const components: RoomSpec[][] = [];
+  const roomById = new Map(rooms.map((r) => [r.id, r]));
+
+  for (const r of rooms) {
+    if (visitedComp.has(r.id)) continue;
+    const comp: RoomSpec[] = [];
+    const queue = [r.id];
+    visitedComp.add(r.id);
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      const roomObj = roomById.get(curr);
+      if (roomObj) comp.push(roomObj);
+      for (const nxt of rawAdj.get(curr) ?? []) {
+        if (!visitedComp.has(nxt)) {
+          visitedComp.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    components.push(comp);
+  }
+
+  // 2. Place Exterior Entrance Doors (STRICTLY on entry/service/garage/shop rooms — NEVER on bedrooms/baths/closets!)
+  const pickPrimaryEntryRoom = (comp: RoomSpec[]): RoomSpec | null => {
+    const scoreEntry = (r: RoomSpec): number => {
+      const segs = extByRoom.get(r.id) ?? [];
+      if (segs.length === 0) return -1000;
+      const hasNorth = segs.some((s) => s.side === 'north' && Math.abs(r.z - minZ) <= 0.35);
+      const isFrontTerrace = r.kind === 'terrace' && (hasNorth || /varanda|recep|átrio|acesso/i.test(r.name));
+      if (r.kind === 'retail') return 120 + (hasNorth ? 20 : 0);
+      if (isFrontTerrace) return 110 + (hasNorth ? 20 : 0);
+      if (r.kind === 'living') return 100 + (hasNorth ? 25 : 0);
+      if (r.kind === 'dining') return 95 + (hasNorth ? 20 : 0);
+      if (r.kind === 'office' && /open|recep/i.test(r.name)) return 95 + (hasNorth ? 20 : 0);
+      if (r.kind === 'nave') return 90 + (hasNorth ? 15 : 0);
+      if (r.kind === 'annex') return 85;
+      if (r.kind === 'terrace') return 70;
+      if (r.kind === 'office') return 60;
+      if (r.kind === 'corridor') return 50;
+      if (r.kind === 'kitchen') return 30;
+      return -100;
+    };
+    const sorted = [...comp].sort((a, b) => scoreEntry(b) - scoreEntry(a));
+    return sorted[0] && scoreEntry(sorted[0]) > 0 ? sorted[0] : null;
+  };
+
+  const primaryEntries = new Map<RoomSpec[], RoomSpec>();
+  for (const comp of components) {
+    const entry = pickPrimaryEntryRoom(comp);
+    if (entry) {
+      primaryEntries.set(comp, entry);
+      const segs = extByRoom.get(entry.id) ?? [];
+      const sideOrder: WallSide[] =
+        entry.kind === 'annex' || entry.id === 'area_gourmet'
+          ? ['north', 'west', 'east', 'south']
+          : ['north', 'west', 'east', 'south'];
+      const bestSeg = [...segs].sort((a, b) => {
+        const ai = sideOrder.indexOf(a.side);
+        const bi = sideOrder.indexOf(b.side);
+        if (ai !== bi) return ai - bi;
+        return b.length - a.length;
+      })[0];
+
+      if (bestSeg) {
+        const entryW =
+          entry.kind === 'nave' || entry.id === 'recepcao'
+            ? 1.3
+            : entry.kind === 'retail' || entry.kind === 'dining' || entry.kind === 'office'
+              ? 1.1
+              : 0.9;
+        const entryStyle: OpeningStyle =
+          entry.kind === 'nave' || entry.id === 'recepcao' ? 'dupla' : 'simples';
+        placeExteriorOpening(entry, bestSeg, 'door', entryStyle, entryW, entry.kind === 'living' ? 'start' : 'center');
+      }
+    }
+
+    // Garage vehicle gates & rear laundry/marquise service doors
+    for (const room of comp) {
+      const segs = extByRoom.get(room.id) ?? [];
+      if (room.kind === 'garage') {
+        const gateSeg = segs.find((s) => s.side === 'north') ?? segs.sort((a, b) => b.length - a.length)[0];
+        if (gateSeg) {
+          const gateW = round2(Math.min(2.8, Math.max(2.0, gateSeg.length * 0.62)));
+          placeExteriorOpening(room, gateSeg, 'door', 'correr', gateW, 'center');
+        }
+      } else if (
+        room.id !== entry?.id &&
+        ((room.kind === 'terrace' && Math.abs(room.z + room.depth - maxZ) <= 0.35) ||
+          room.id === 'lavandaria' ||
+          room.id === 'lavandaria_extra')
+      ) {
+        const backSeg = segs.find((s) => s.side === 'south') ?? segs.find((s) => s.side === 'west' || s.side === 'east');
+        if (backSeg) {
+          placeExteriorOpening(room, backSeg, 'door', 'simples', 0.8, 'start');
+        }
+      }
+    }
+  }
+
+  // 3. Place Architecturally Priority Interior Doors
+  const hasCorridorInPlan = rooms.some((r) => r.kind === 'corridor');
+  const roomsWithSuiteDoor = new Set<string>();
+  const garageHasInteriorDoor = new Set<string>();
+
+  const pairMatchesKinds = (sw: SharedWall, k1: RoomKind, k2: RoomKind) =>
+    (sw.a.kind === k1 && sw.b.kind === k2) || (sw.a.kind === k2 && sw.b.kind === k1);
+
+  const suiteBathMatchesBedroom = (bath: RoomSpec, bed: RoomSpec): boolean => {
+    const bn = bath.name.toLowerCase();
+    const rn = bed.name.toLowerCase();
+    if (bn.includes('master') || bath.id === 'wc_suite') {
+      return rn.includes('master') || rn.includes('suíte') || rn.includes('suite') || bed.id === 'suite' || rn.includes('principal') || rn.includes('casal');
+    }
+    const numMatch = bn.match(/(\d+)/);
+    if (numMatch) {
+      return rn.includes(numMatch[1]) || bed.id.includes(numMatch[1]);
+    }
+    return true;
+  };
+
+  // Pass 3A: Spine & primary functional connections
+  for (const sw of sharedWalls) {
+    if (sw.a.kind === 'retail' || sw.b.kind === 'retail') continue;
+
+    // Corridor <-> Corridor (e.g., central Corredor <-> Hall Íntimo)
+    if (pairMatchesKinds(sw, 'corridor', 'corridor')) {
+      placeInteriorDoor(sw, 0.95, 'correr');
+      continue;
+    }
+
+    // Front Varanda / Átrio <-> Sala / Nave / Corredor
+    if (
+      pairMatchesKinds(sw, 'terrace', 'living') ||
+      pairMatchesKinds(sw, 'terrace', 'corridor') ||
+      pairMatchesKinds(sw, 'terrace', 'nave')
+    ) {
+      const terr = sw.a.kind === 'terrace' ? sw.a : sw.b;
+      if (terr.id !== 'lavandaria') {
+        placeInteriorDoor(sw, sw.a.kind === 'nave' || sw.b.kind === 'nave' ? 1.25 : 0.9, sw.a.kind === 'nave' || sw.b.kind === 'nave' ? 'dupla' : 'simples');
+        continue;
+      }
+    }
+
+    // Sala <-> Corredor (main living-to-hallway spine!)
+    if (pairMatchesKinds(sw, 'living', 'corridor')) {
+      placeInteriorDoor(sw, 0.95, 'simples');
+      continue;
+    }
+
+    // Sala <-> Cozinha (open social-kitchen passage!)
+    if (pairMatchesKinds(sw, 'living', 'kitchen')) {
+      placeInteriorDoor(sw, 0.95, 'correr');
+      continue;
+    }
+
+    // Corredor <-> Cozinha (direct kitchen circulation in multi-wing plans)
+    if (pairMatchesKinds(sw, 'corridor', 'kitchen')) {
+      placeInteriorDoor(sw, 0.85, 'simples');
+      continue;
+    }
+
+    // Cozinha <-> Lavandaria / Marquise / Despensa
+    if (pairMatchesKinds(sw, 'kitchen', 'terrace') || pairMatchesKinds(sw, 'kitchen', 'storage')) {
+      placeInteriorDoor(sw, 0.8, 'simples');
+      continue;
+    }
+
+    // Corredor <-> Bedroom (private bedroom doors ALWAYS open off the corridor!)
+    if (pairMatchesKinds(sw, 'corridor', 'bedroom')) {
+      placeInteriorDoor(sw, 0.8, 'simples');
+      continue;
+    }
+
+    // Corredor <-> Public WC Social / WC Apoio (100% public access without entering any bedroom!)
+    if (pairMatchesKinds(sw, 'corridor', 'bath')) {
+      const bath = sw.a.kind === 'bath' ? sw.a : sw.b;
+      if (isPublicBathRoom(bath)) {
+        placeInteriorDoor(sw, 0.7, 'simples');
+      }
+      continue;
+    }
+
+    // Annex studio <-> WC Anexo
+    if (pairMatchesKinds(sw, 'annex', 'bath')) {
+      placeInteriorDoor(sw, 0.7, 'simples');
+      continue;
+    }
+
+    // Non-residential direct connections
+    if (
+      pairMatchesKinds(sw, 'nave', 'altar') ||
+      pairMatchesKinds(sw, 'nave', 'office') ||
+      pairMatchesKinds(sw, 'nave', 'bath') ||
+      pairMatchesKinds(sw, 'altar', 'office') ||
+      pairMatchesKinds(sw, 'dining', 'terrace') ||
+      pairMatchesKinds(sw, 'dining', 'kitchen') ||
+      pairMatchesKinds(sw, 'terrace', 'bath') ||
+      pairMatchesKinds(sw, 'office', 'office') ||
+      pairMatchesKinds(sw, 'office', 'kitchen') ||
+      pairMatchesKinds(sw, 'kitchen', 'bath')
+    ) {
+      // Avoid kitchen <-> bath in residential houses; allow corporate copa <-> WC Corporativo
+      const isResidentialKitchenBath =
+        pairMatchesKinds(sw, 'kitchen', 'bath') &&
+        rooms.some((r) => r.kind === 'bedroom' || r.kind === 'living');
+      if (!isResidentialKitchenBath) {
+        const w = pairMatchesKinds(sw, 'nave', 'altar') || pairMatchesKinds(sw, 'dining', 'terrace') ? 1.15 : 0.85;
+        placeInteriorDoor(sw, w, pairMatchesKinds(sw, 'nave', 'altar') ? 'dupla' : 'simples');
+      }
+    }
+  }
+
+  // Pass 3B: En-suite WCs and Closets connect ONLY to their matching Bedroom!
+  for (const sw of sharedWalls) {
+    if (pairMatchesKinds(sw, 'bedroom', 'bath')) {
+      const bath = sw.a.kind === 'bath' ? sw.a : sw.b;
+      const bed = sw.a.kind === 'bedroom' ? sw.a : sw.b;
+      if (isSuiteBathRoom(bath) && suiteBathMatchesBedroom(bath, bed) && !roomsWithSuiteDoor.has(bath.id)) {
+        if (placeInteriorDoor(sw, 0.7, 'simples')) {
+          roomsWithSuiteDoor.add(bath.id);
+        }
+      }
+    } else if (pairMatchesKinds(sw, 'bedroom', 'closet')) {
+      const closet = sw.a.kind === 'closet' ? sw.a : sw.b;
+      const bed = sw.a.kind === 'bedroom' ? sw.a : sw.b;
+      const isMasterCloset = /master|su[ií]te/i.test(closet.name);
+      const isMasterBed = /master|su[ií]te|casal|principal/i.test(bed.name) || bed.id === 'suite';
+      if ((!isMasterCloset || isMasterBed) && !roomsWithSuiteDoor.has(closet.id)) {
+        if (placeInteriorDoor(sw, 0.7, 'simples')) {
+          roomsWithSuiteDoor.add(closet.id);
+        }
+      }
+    }
+  }
+
+  // Pass 3C: Garage convenient interior door (into varanda, sala, or corridor — NEVER into a bedroom!)
+  for (const sw of sharedWalls) {
+    if (sw.a.kind !== 'garage' && sw.b.kind !== 'garage') continue;
+    const garage = sw.a.kind === 'garage' ? sw.a : sw.b;
+    const other = sw.a.kind === 'garage' ? sw.b : sw.a;
+    if (garageHasInteriorDoor.has(garage.id)) continue;
+    if (other.kind === 'terrace' || other.kind === 'living' || other.kind === 'corridor' || other.kind === 'kitchen') {
+      if (placeInteriorDoor(sw, 0.8, 'simples')) {
+        garageHasInteriorDoor.add(garage.id);
+      }
+    }
+  }
+
+  // Pass 3D: Open-concept plans (no corridor) — connect bedrooms & WC Social directly to Sala (or Cozinha as last resort for WC Social)
+  if (!hasCorridorInPlan) {
+    for (const sw of sharedWalls) {
+      if (pairMatchesKinds(sw, 'living', 'bedroom')) {
+        placeInteriorDoor(sw, 0.8, 'simples');
+      } else if (pairMatchesKinds(sw, 'living', 'bath')) {
+        const bath = sw.a.kind === 'bath' ? sw.a : sw.b;
+        if (isPublicBathRoom(bath)) placeInteriorDoor(sw, 0.7, 'simples');
+      }
+    }
+  }
+
+  // 4. Guaranteed BFS Interior Reachability Repair (ZERO isolated rooms in any component!)
+  const hubScore = (from: RoomSpec, to: RoomSpec): number => {
+    if (from.kind === 'retail' || to.kind === 'retail') return -1000;
+    // Public WC should strongly prefer corridor/living/hall/kitchen over bedroom!
+    if (isPublicBathRoom(to)) {
+      if (from.kind === 'corridor') return 120;
+      if (from.kind === 'living') return 100;
+      if (from.kind === 'terrace') return 85;
+      if (from.kind === 'kitchen') return 70;
+      if (from.kind === 'office' || from.kind === 'dining') return 80;
+      if (from.kind === 'bedroom') return 10;
+      return 5;
+    }
+    // Suite WC / Closet prefers its bedroom
+    if (isSuiteBathRoom(to) || to.kind === 'closet') {
+      if (from.kind === 'bedroom') return 110;
+      if (from.kind === 'corridor') return 75;
+      return 20;
+    }
+    // Bedrooms strongly prefer corridor > living > terrace > office > kitchen > another bedroom
+    if (to.kind === 'bedroom') {
+      if (from.kind === 'corridor') return 120;
+      if (from.kind === 'living') return 95;
+      if (from.kind === 'terrace') return 65;
+      if (from.kind === 'kitchen') return 35;
+      if (from.kind === 'bedroom') return 15;
+      return 5;
+    }
+    if (from.kind === 'corridor') return 110;
+    if (from.kind === 'living') return 100;
+    if (from.kind === 'terrace') return 85;
+    if (from.kind === 'kitchen') return 75;
+    if (from.kind === 'office' || from.kind === 'dining' || from.kind === 'nave') return 85;
+    if (from.kind === 'storage') return 45;
+    if (from.kind === 'bedroom') return 25;
+    if (from.kind === 'garage') return 20;
+    return 5;
+  };
+
+  for (const comp of components) {
+    if (comp.length <= 1) continue;
+    const entry = primaryEntries.get(comp) ?? comp[0];
+    if (!entry) continue;
+
+    const getReachable = (): Set<string> => {
+      const seen = new Set<string>([entry.id]);
+      const q = [entry.id];
+      while (q.length > 0) {
+        const cur = q.shift()!;
+        for (const nxt of adjacency.get(cur) ?? []) {
+          if (!seen.has(nxt)) {
+            seen.add(nxt);
+            q.push(nxt);
+          }
+        }
+      }
+      return seen;
+    };
+
+    const compIds = new Set(comp.map((r) => r.id));
+    for (let guard = 0; guard < comp.length * 2; guard++) {
+      const reached = getReachable();
+      const unreached = comp.filter((r) => !reached.has(r.id));
+      if (unreached.length === 0) break;
+
+      let bestEdge: { sw: SharedWall; score: number } | null = null;
+      for (const sw of sharedWalls) {
+        if (!compIds.has(sw.a.id) || !compIds.has(sw.b.id)) continue;
+        const aReached = reached.has(sw.a.id);
+        const bReached = reached.has(sw.b.id);
+        if (aReached === bReached) continue;
+        const from = aReached ? sw.a : sw.b;
+        const to = aReached ? sw.b : sw.a;
+        const sc = hubScore(from, to) + Math.min(10, sw.length);
+        if (!bestEdge || sc > bestEdge.score) {
+          bestEdge = { sw, score: sc };
+        }
+      }
+
+      if (!bestEdge) break;
+      const placed = placeInteriorDoor(bestEdge.sw);
+      if (!placed) {
+        // If wall was tight, relax margin slightly via fallback width 0.65
+        if (!placeInteriorDoor(bestEdge.sw, 0.65)) break;
+      }
+    }
+  }
+
+  // 5. Place Exterior Windows strictly on TRUE exterior wall segments (zero interior-wall windows, zero door overlaps!)
+  for (const room of rooms) {
+    if (room.kind === 'garage' || room.kind === 'closet' || room.kind === 'terrace' || room.kind === 'corridor') {
+      continue;
+    }
+    const segs = extByRoom.get(room.id) ?? [];
+    if (segs.length === 0) continue;
+
+    const sidePriority: WallSide[] =
+      room.kind === 'living' || room.kind === 'retail' || room.kind === 'dining'
+        ? ['north', 'west', 'east', 'south']
+        : room.kind === 'bath'
+          ? ['east', 'west', 'south', 'north']
+          : ['west', 'east', 'south', 'north'];
+
+    const sortedSegs = [...segs].sort((a, b) => {
+      const ai = sidePriority.indexOf(a.side);
+      const bi = sidePriority.indexOf(b.side);
+      if (ai !== bi) return ai - bi;
+      return b.length - a.length;
+    });
+
+    const maxWin = room.kind === 'retail' ? 2.4 : room.kind === 'bath' ? 0.75 : room.kind === 'kitchen' ? 1.3 : 1.5;
+    const winStyle: OpeningStyle =
+      room.kind === 'retail' ? 'vitrine' : room.kind === 'bath' ? 'basculante' : 'correr';
+
+    let placedCount = 0;
+    const maxWinsForRoom = room.kind === 'living' || room.kind === 'nave' || room.kind === 'dining' ? 2 : 1;
+    const usedSides = new Set<WallSide>();
+
+    for (const seg of sortedSegs) {
+      if (placedCount >= maxWinsForRoom) break;
+      if (usedSides.has(seg.side)) continue;
+      if (placedCount === 1 && seg.length < 2.4) continue;
+      const winW = round2(Math.min(maxWin, Math.max(0.6, seg.length * 0.42)));
+      if (placeExteriorOpening(room, seg, 'window', winStyle, winW, 'end')) {
+        placedCount += 1;
+        usedSides.add(seg.side);
+      }
+    }
+  }
 
   return openings;
 }
@@ -770,164 +1446,299 @@ export function generateModularFloorPlan(params: {
   const d = clamp(Math.round(params.plotDepth * 10) / 10, 8, 80);
   const stories = clamp(Math.round(params.stories || 1), 1, 10);
 
-  // Realistic setback margins (smaller plots use tighter urban setbacks)
-  const mx = round2(w <= 9 ? 0.6 : clamp(w * 0.08, 1.0, 2.0));
-  const mzTop = round2(d <= 12 ? 1.0 : clamp(d * 0.1, 1.5, 3.0));
-  const mzBottom = round2(d <= 12 ? 1.0 : clamp(d * 0.12, 1.5, 3.5));
+  const fitNotes: string[] = [];
+  const wantShop = (modules.has('loja_anexa') || archetype === 'casa_loja') && buildingType === 'casa';
+  const wantAnnex = (modules.has('anexo_alugar') || archetype === 'casa_anexo') && buildingType === 'casa';
+  const wantFrontBand =
+    buildingType === 'casa' &&
+    !wantShop &&
+    (modules.has('varanda') ||
+      modules.has('garagem') ||
+      archetype === 'vivenda_t2' ||
+      archetype === 'vivenda_t3' ||
+      archetype === 'vivenda_t4');
+
+  // Rigorous architectural footprint bounds (minimum habitable & maximum realistic proportions — NEVER fictitious!)
+  const archBounds: Record<
+    BuildingArchetype,
+    { minW: number; minD: number; maxW: number; maxD: number }
+  > = {
+    casa_compacta: { minW: 5.0, minD: 7.4, maxW: 9.8, maxD: 12.6 },
+    vivenda_t2: { minW: 7.8, minD: 9.0, maxW: 14.0, maxD: 15.6 },
+    casa_loja: { minW: 7.8, minD: 8.8, maxW: 14.0, maxD: 15.0 },
+    casa_anexo: { minW: 7.6, minD: 8.8, maxW: 14.0, maxD: 15.0 },
+    vivenda_t3: { minW: 8.4, minD: 10.6, maxW: 16.0, maxD: 18.2 },
+    vivenda_t4: { minW: 9.0, minD: 12.2, maxW: 18.0, maxD: 20.8 },
+    escritorio: { minW: 8.0, minD: 9.0, maxW: 26.0, maxD: 26.0 },
+    restaurante: { minW: 8.0, minD: 9.0, maxW: 24.0, maxD: 22.0 },
+    igreja: { minW: 10.0, minD: 13.5, maxW: 34.0, maxD: 46.0 },
+  };
+  const bounds = archBounds[archetype];
+
+  let extraMinD = 0;
+  let extraMaxD = 0;
+  if (wantShop) {
+    extraMinD += 2.6;
+    extraMaxD += 4.0;
+  } else if (wantFrontBand) {
+    extraMinD += 2.4;
+    extraMaxD += 3.8;
+  }
+  if (wantAnnex) {
+    extraMinD += 3.5;
+    extraMaxD += 5.2;
+  }
+  if (modules.has('area_gourmet') && buildingType === 'casa') {
+    extraMinD += 2.4;
+    extraMaxD += 3.6;
+  }
+  if (modules.has('patio_interno') && buildingType === 'casa') {
+    extraMinD += 1.8;
+    extraMaxD += 2.8;
+  }
+  if ((modules.has('escritorio_casa') || modules.has('lavandaria')) && buildingType === 'casa') {
+    extraMinD += 1.8;
+    extraMaxD += 2.8;
+  }
+
+  const totalMinD = round2(bounds.minD + extraMinD);
+  const totalMaxD = round2(bounds.maxD + extraMaxD);
+
+  // Real lateral setbacks: preserve generous passages on spacious lots, build wall-to-wall (0m) when lot width is tight!
+  let mx: number;
+  if (w > bounds.maxW + 2.4) {
+    mx = round2((w - bounds.maxW) / 2);
+  } else if (w - bounds.minW >= 2.4) {
+    mx = round2(clamp(w * 0.08, 0.9, 1.8));
+  } else if (w - bounds.minW >= 1.0) {
+    mx = round2(clamp((w - bounds.minW) / 2, 0.45, 0.8));
+  } else {
+    mx = 0;
+  }
+
+  // Real front setback & dynamic rear Quintal: ONLY create a backyard when the lot actually has surplus depth!
+  const surplusD = round2(d - totalMinD);
+  let mzTop: number;
+  let mzBottom: number;
+
+  if (d > totalMaxD + 3.0) {
+    // Spacious lot: cap construction at realistic architectural size so surplus becomes a REAL measured Quintal!
+    const freeD = round2(d - totalMaxD);
+    mzTop = round2(clamp(freeD * 0.3, 1.8, 4.0));
+    mzBottom = round2(Math.max(1.8, freeD - mzTop));
+  } else if (surplusD >= 3.2) {
+    // Comfortable lot: real front setback + real backyard Quintal
+    mzTop = round2(clamp(surplusD * 0.34, 1.0, 2.5));
+    const minRearForPool = modules.has('piscina') ? 2.6 : 1.6;
+    const rawBot = round2(clamp(surplusD * 0.44, minRearForPool, 4.8));
+    mzBottom = round2(Math.min(rawBot, Math.max(0, d - mzTop - totalMinD)));
+    if (mzBottom < 0.6) mzBottom = 0;
+  } else if (surplusD >= 1.8) {
+    if (modules.has('piscina') && surplusD >= 2.5) {
+      mzTop = round2(clamp(surplusD - 2.3, 0.2, 0.8));
+      mzBottom = round2(surplusD - mzTop);
+    } else {
+      mzTop = round2(clamp(surplusD * 0.48, 0.8, 1.2));
+      const remBot = round2(surplusD - mzTop);
+      // Only keep rear setback if at least 0.8m; otherwise give the full space to the rooms (no fake tiny quintal!)
+      mzBottom = remBot >= 0.8 ? remBot : 0;
+    }
+  } else if (surplusD >= 0.8) {
+    mzTop = round2(clamp(surplusD, 0.6, 1.0));
+    mzBottom = 0;
+  } else {
+    // Very tight lot for requested compartments: ZERO fake Quintal — use 100% of real lot depth honestly!
+    mzTop = surplusD > 0.25 ? round2(surplusD) : 0;
+    mzBottom = 0;
+  }
 
   const innerW = round2(w - mx * 2);
   let availD = round2(d - mzTop - mzBottom);
   let curZ = mzTop;
   const rooms: RoomSpec[] = [];
 
-  // Optional rear gourmet / leisure backyard zone
-  if (modules.has('area_gourmet') && buildingType === 'casa' && availD >= 10) {
-    const gourmetD = round2(clamp(availD * 0.2, 2.2, 3.4));
-    const gourmetGap = 0.6;
-    availD = round2(availD - gourmetD - gourmetGap);
-    rooms.push({
-      id: 'area_gourmet',
-      name: 'Área Gourmet / Quintal',
-      x: mx,
-      z: round2(curZ + availD + gourmetGap),
-      width: innerW,
-      depth: gourmetD,
-      kind: 'terrace',
-      floorColor: '#E5DEC9',
-    });
+  if (mzBottom < 1.5 && buildingType === 'casa') {
+    fitNotes.push(
+      mzBottom === 0
+        ? `Terreno compacto (${w}×${d}m): construção aproveita o lote até ao fundo (sem quintal) para preservar medidas reais nos compartimentos.`
+        : `Recuo de fundo reduzido (${mzBottom.toFixed(2)}m) devido às medidas reais do lote (${w}×${d}m) — sem quintal amplo.`,
+    );
   }
 
-  // Optional internal garden / patio lightwell band
-  if (modules.has('patio_interno') && buildingType === 'casa' && availD >= 10) {
-    const patioD = round2(clamp(availD * 0.16, 1.8, 2.8));
-    const patioW = round2(clamp(innerW * 0.45, 2.5, innerW));
-    rooms.push({
-      id: 'patio_interno',
-      name: 'Pátio / Jardim Interno',
-      x: round2(mx + (innerW - patioW) / 2),
-      z: round2(curZ + availD - patioD),
-      width: patioW,
-      depth: patioD,
-      kind: 'terrace',
-      floorColor: '#DDE7D5',
-    });
-    availD = round2(availD - patioD);
+  // Minimum core depth required to keep main rooms + front band habitable before allocating optional rear strips
+  const frontReserveD = wantShop ? 2.5 : wantFrontBand ? 2.4 : 0;
+  const minMainHouseD = round2(bounds.minD * 0.8 + frontReserveD);
+
+  // Optional rear gourmet / leisure backyard zone — ONLY place if real remaining depth supports it!
+  if (modules.has('area_gourmet') && buildingType === 'casa') {
+    if (availD - 2.8 >= minMainHouseD) {
+      const gourmetD = round2(clamp(availD * 0.19, 2.2, 3.4));
+      const gourmetGap = availD - gourmetD - 0.6 >= minMainHouseD ? 0.6 : 0;
+      availD = round2(availD - gourmetD - gourmetGap);
+      rooms.push({
+        id: 'area_gourmet',
+        name: 'Área Gourmet / Quintal',
+        x: mx,
+        z: round2(curZ + availD + gourmetGap),
+        width: innerW,
+        depth: gourmetD,
+        kind: 'terrace',
+        floorColor: '#E5DEC9',
+      });
+    } else {
+      fitNotes.push(
+        `Área Gourmet / Quintal omitida: o lote de ${w}×${d}m não comporta este extra sem comprometer as medidas mínimas da casa.`,
+      );
+    }
   }
 
-  // Optional home office / laundry strip when requested on residential plots
-  if ((modules.has('escritorio_casa') || modules.has('lavandaria')) && buildingType === 'casa' && availD >= 9.5) {
-    const stripD = round2(clamp(availD * 0.16, 1.8, 2.8));
-    const stripZ = round2(curZ + availD - stripD);
-    if (modules.has('escritorio_casa') && modules.has('lavandaria') && innerW >= 5.6) {
-      const offW = round2(innerW * 0.58);
-      rooms.push(
-        {
+  // Optional internal garden / patio lightwell band — ONLY place if real remaining depth supports it!
+  if (modules.has('patio_interno') && buildingType === 'casa') {
+    if (availD - 1.8 >= minMainHouseD) {
+      const patioD = round2(clamp(availD * 0.15, 1.8, 2.6));
+      const patioW = round2(clamp(innerW * 0.45, 2.4, innerW));
+      rooms.push({
+        id: 'patio_interno',
+        name: 'Pátio / Jardim Interno',
+        x: round2(mx + (innerW - patioW) / 2),
+        z: round2(curZ + availD - patioD),
+        width: patioW,
+        depth: patioD,
+        kind: 'terrace',
+        floorColor: '#DDE7D5',
+      });
+      availD = round2(availD - patioD);
+    } else {
+      fitNotes.push(
+        `Pátio interno omitido: comprimento do lote (${d}m) insuficiente após os compartimentos principais.`,
+      );
+    }
+  }
+
+  // Optional home office / laundry strip — ONLY place if real remaining depth supports it!
+  if ((modules.has('escritorio_casa') || modules.has('lavandaria')) && buildingType === 'casa') {
+    if (availD - 1.8 >= minMainHouseD) {
+      const stripD = round2(clamp(availD * 0.15, 1.8, 2.6));
+      const stripZ = round2(curZ + availD - stripD);
+      if (modules.has('escritorio_casa') && modules.has('lavandaria') && innerW >= 5.2) {
+        const offW = round2(innerW * 0.58);
+        rooms.push(
+          {
+            id: 'escritorio_casa',
+            name: 'Escritório / Estudo',
+            x: mx,
+            z: stripZ,
+            width: offW,
+            depth: stripD,
+            kind: 'office',
+            floorColor: '#E3EAEB',
+          },
+          {
+            id: 'lavandaria_extra',
+            name: 'Lavandaria',
+            x: round2(mx + offW),
+            z: stripZ,
+            width: round2(innerW - offW),
+            depth: stripD,
+            kind: 'storage',
+            floorColor: '#E9E6DE',
+          },
+        );
+      } else if (modules.has('escritorio_casa')) {
+        rooms.push({
           id: 'escritorio_casa',
           name: 'Escritório / Estudo',
           x: mx,
           z: stripZ,
-          width: offW,
+          width: innerW,
           depth: stripD,
           kind: 'office',
           floorColor: '#E3EAEB',
-        },
-        {
+        });
+      } else {
+        rooms.push({
           id: 'lavandaria_extra',
           name: 'Lavandaria',
-          x: round2(mx + offW),
+          x: mx,
           z: stripZ,
-          width: round2(innerW - offW),
+          width: innerW,
           depth: stripD,
           kind: 'storage',
           floorColor: '#E9E6DE',
+        });
+      }
+      availD = round2(availD - stripD);
+    } else {
+      fitNotes.push(
+        `Extra de Escritório/Lavandaria omitido: sem profundidade real disponível neste lote (${w}×${d}m).`,
+      );
+    }
+  }
+
+  // Optional rear backyard rental annex — ONLY place if real remaining depth supports it!
+  let annexDepth = 0;
+  if (wantAnnex) {
+    if (availD - 3.3 >= minMainHouseD || archetype === 'casa_anexo') {
+      annexDepth = round2(clamp(availD * 0.24, 2.6, 4.0));
+      const courtyardGap = availD - annexDepth >= minMainHouseD + 1.1 ? 1.1 : availD - annexDepth >= minMainHouseD + 0.6 ? 0.6 : 0;
+      availD = round2(availD - annexDepth - courtyardGap);
+      const annexZ = round2(curZ + availD + courtyardGap);
+      const annexWcW = round2(clamp(innerW * 0.24, 1.25, 2.0));
+      const annexMainW = round2(innerW - annexWcW);
+      rooms.push(
+        {
+          id: 'anexo_studio',
+          name: 'Anexo T0 (Alugar)',
+          x: mx,
+          z: annexZ,
+          width: annexMainW,
+          depth: annexDepth,
+          kind: 'annex',
+          floorColor: '#ECE4D6',
+        },
+        {
+          id: 'anexo_wc',
+          name: 'WC Anexo',
+          x: round2(mx + annexMainW),
+          z: annexZ,
+          width: annexWcW,
+          depth: annexDepth,
+          kind: 'bath',
+          floorColor: '#D6E2E3',
         },
       );
-    } else if (modules.has('escritorio_casa')) {
-      rooms.push({
-        id: 'escritorio_casa',
-        name: 'Escritório / Estudo',
-        x: mx,
-        z: stripZ,
-        width: innerW,
-        depth: stripD,
-        kind: 'office',
-        floorColor: '#E3EAEB',
-      });
     } else {
-      rooms.push({
-        id: 'lavandaria_extra',
-        name: 'Lavandaria',
-        x: mx,
-        z: stripZ,
-        width: innerW,
-        depth: stripD,
-        kind: 'storage',
-        floorColor: '#E9E6DE',
-      });
+      fitNotes.push(
+        `Anexo no fundo omitido: o lote (${w}×${d}m) não tem fundo suficiente para separar a casa principal e o anexo.`,
+      );
     }
-    availD = round2(availD - stripD);
   }
 
-  // Optional rear backyard rental annex
-  const wantAnnex = modules.has('anexo_alugar') || archetype === 'casa_anexo';
-  let annexDepth = 0;
-  if (wantAnnex && buildingType === 'casa') {
-    annexDepth = round2(clamp(availD * 0.24, 2.8, 4.2));
-    const courtyardGap = availD >= 11 ? 1.2 : 0.7;
-    availD = round2(availD - annexDepth - courtyardGap);
-    const annexZ = round2(curZ + availD + courtyardGap);
-    const annexWcW = round2(clamp(innerW * 0.24, 1.3, 2.1));
-    const annexMainW = round2(innerW - annexWcW);
+  // Optional front street shop / pharmacy module (Varanda/Garagem on LEFT directly in front of Sala + Corredor; Lojinha independent on RIGHT!)
+  if (wantShop) {
+    const shopD = round2(clamp(availD * 0.24, 2.5, 3.8));
+    const hallW = round2(clamp(innerW * 0.48, 2.4, innerW - 2.4));
+    const shopW = round2(innerW - hallW);
     rooms.push(
-      {
-        id: 'anexo_studio',
-        name: 'Anexo T0 (Alugar)',
-        x: mx,
-        z: annexZ,
-        width: annexMainW,
-        depth: annexDepth,
-        kind: 'annex',
-        floorColor: '#ECE4D6',
-      },
-      {
-        id: 'anexo_wc',
-        name: 'WC Anexo',
-        x: round2(mx + annexMainW),
-        z: annexZ,
-        width: annexWcW,
-        depth: annexDepth,
-        kind: 'bath',
-        floorColor: '#D6E2E3',
-      },
-    );
-  }
-
-  // Optional front street shop / pharmacy module
-  const wantShop = modules.has('loja_anexa') || archetype === 'casa_loja';
-  if (wantShop && buildingType === 'casa') {
-    const shopD = round2(clamp(availD * 0.26, 2.8, 4.2));
-    const shopW = round2(clamp(innerW * 0.56, 3.2, innerW - 2.6));
-    const hallW = round2(innerW - shopW);
-    rooms.push(
-      {
-        id: 'loja_frente',
-        name: 'Lojinha / Farmácia',
-        x: mx,
-        z: curZ,
-        width: shopW,
-        depth: shopD,
-        kind: 'retail',
-        floorColor: '#EAE1D2',
-      },
       {
         id: modules.has('garagem') ? 'garagem' : 'varanda_acesso',
         name: modules.has('garagem') ? 'Garagem' : 'Varanda Acesso',
-        x: round2(mx + shopW),
+        x: mx,
         z: curZ,
         width: hallW,
         depth: shopD,
         kind: modules.has('garagem') ? 'garage' : 'terrace',
         floorColor: modules.has('garagem') ? '#E5E7E9' : '#E2D4C0',
+      },
+      {
+        id: 'loja_frente',
+        name: 'Lojinha / Farmácia',
+        x: round2(mx + hallW),
+        z: curZ,
+        width: shopW,
+        depth: shopD,
+        kind: 'retail',
+        floorColor: '#EAE1D2',
       },
     );
     curZ = round2(curZ + shopD);
@@ -936,18 +1747,18 @@ export function generateModularFloorPlan(params: {
 
   // Non-residential archetypes
   if (archetype === 'igreja') {
-    const altarD = round2(availD * 0.22);
+    const foyerD = round2(availD * 0.18);
     const naveD = round2(availD * 0.58);
-    const foyerD = round2(availD - altarD - naveD);
+    const altarD = round2(availD - foyerD - naveD);
     const sideW = round2(innerW * 0.24);
     const mainW = round2(innerW - sideW);
     rooms.push(
-      { id: 'altar', name: 'Altar & Púlpito', x: mx, z: curZ, width: mainW, depth: altarD, kind: 'altar', floorColor: '#E8DFCF' },
-      { id: 'sacristia', name: 'Sacristia', x: round2(mx + mainW), z: curZ, width: sideW, depth: altarD, kind: 'office', floorColor: '#E1DDD3' },
-      { id: 'nave', name: 'Nave Principal', x: mx, z: round2(curZ + altarD), width: mainW, depth: naveD, kind: 'nave', floorColor: '#EFEAE0' },
-      { id: 'apoio', name: 'Salas de Apoio', x: round2(mx + mainW), z: round2(curZ + altarD), width: sideW, depth: round2(naveD * 0.65), kind: 'office', floorColor: '#E4DFD4' },
-      { id: 'wc', name: 'WC Fiéis', x: round2(mx + mainW), z: round2(curZ + altarD + naveD * 0.65), width: sideW, depth: round2(naveD * 0.35), kind: 'bath', floorColor: '#D6E2E3' },
-      { id: 'recepcao', name: 'Átrio & Recepção', x: mx, z: round2(curZ + altarD + naveD), width: innerW, depth: foyerD, kind: 'terrace', floorColor: '#DED4C3' },
+      { id: 'recepcao', name: 'Átrio & Recepção', x: mx, z: curZ, width: innerW, depth: foyerD, kind: 'terrace', floorColor: '#DED4C3' },
+      { id: 'nave', name: 'Nave Principal', x: mx, z: round2(curZ + foyerD), width: mainW, depth: naveD, kind: 'nave', floorColor: '#EFEAE0' },
+      { id: 'wc', name: 'WC Fiéis', x: round2(mx + mainW), z: round2(curZ + foyerD), width: sideW, depth: round2(naveD * 0.35), kind: 'bath', floorColor: '#D6E2E3' },
+      { id: 'apoio', name: 'Salas de Apoio', x: round2(mx + mainW), z: round2(curZ + foyerD + naveD * 0.35), width: sideW, depth: round2(naveD * 0.65), kind: 'office', floorColor: '#E4DFD4' },
+      { id: 'altar', name: 'Altar & Púlpito', x: mx, z: round2(curZ + foyerD + naveD), width: mainW, depth: altarD, kind: 'altar', floorColor: '#E8DFCF' },
+      { id: 'sacristia', name: 'Sacristia', x: round2(mx + mainW), z: round2(curZ + foyerD + naveD), width: sideW, depth: altarD, kind: 'office', floorColor: '#E1DDD3' },
     );
   } else if (archetype === 'escritorio') {
     const frontD = round2(availD * 0.48);
@@ -1047,26 +1858,62 @@ export function generateModularFloorPlan(params: {
         : archetype === 'casa_compacta' || innerW < 7.2;
 
     if (isCompact) {
-      const socialD = round2(availD * 0.48);
-      const privD = round2(availD - socialD);
-      const salaW = round2(innerW * 0.6);
+      const useCompactCorridor = wantCorridor !== false && availD >= 6.4;
+      const socialD = round2(availD * (useCompactCorridor ? 0.41 : 0.48));
+      const corrD = useCompactCorridor ? round2(clamp(availD * 0.135, 1.0, 1.15)) : 0;
+      const privD = round2(availD - socialD - corrD);
+      const salaW = round2(innerW * 0.58);
       const cozW = round2(innerW - salaW);
       rooms.push(
         { id: 'sala', name: 'Sala Estar & Jantar', x: mx, z: curZ, width: salaW, depth: socialD, kind: 'living', floorColor: '#F3EEE4' },
         { id: 'cozinha', name: 'Cozinha Americana', x: round2(mx + salaW), z: curZ, width: cozW, depth: socialD, kind: 'kitchen', floorColor: '#E9E5DC' },
       );
 
-      // Realistic bathroom sizing (width 1.35–1.85m, depth 1.65–2.35m) — never oversized!
-      const wcW = round2(clamp(innerW * 0.24, 1.35, 1.85));
-      const wcRealD = round2(clamp(privD * 0.54, 1.65, 2.35));
-      const remD = round2(Math.max(0, privD - wcRealD));
+      // Realistic bathroom sizing (width 1.35–1.85m, depth 1.65–2.25m) — never oversized!
+      const wcW = round2(clamp(innerW * 0.27, 1.35, 1.85));
 
       if (innerW < 6.0) {
-        // True T0 / T1 narrow lot: 1 spacious bedroom + compact public WC Social + Hall/Closet (no crushed 1.6m sliver bedroom!)
+        // True T0 / T1 narrow lot (e.g. Estúdio T0 Duplex 6.5×10m):
+        // Sala + Cozinha (top) -> Corredor separating private Quarto Principal & giving public access to WC Social -> Closet/WC Suíte attached to Quarto!
         const q1W = round2(innerW - wcW);
+        const totalRightD = round2(corrD + privD);
+        const wcRealD = round2(clamp(totalRightD * 0.46, 1.75, 2.25));
+        const remD = round2(Math.max(0, totalRightD - wcRealD));
+
+        if (useCompactCorridor) {
+          rooms.push({
+            id: 'corredor',
+            name: 'Corredor',
+            x: mx,
+            z: round2(curZ + socialD),
+            width: q1W,
+            depth: corrD,
+            kind: 'corridor',
+            floorColor: '#F7F5F0',
+          });
+        }
+
         rooms.push(
-          { id: 'quarto1', name: 'Quarto Principal', x: mx, z: round2(curZ + socialD), width: q1W, depth: privD, kind: 'bedroom', floorColor: '#EFE7D4' },
-          { id: 'wc_social', name: 'WC Social', x: round2(mx + q1W), z: round2(curZ + socialD), width: wcW, depth: wcRealD, kind: 'bath', floorColor: '#D6E2E3' },
+          {
+            id: 'quarto1',
+            name: 'Quarto Principal',
+            x: mx,
+            z: round2(curZ + socialD + corrD),
+            width: q1W,
+            depth: privD,
+            kind: 'bedroom',
+            floorColor: '#EFE7D4',
+          },
+          {
+            id: 'wc_social',
+            name: 'WC Social',
+            x: round2(mx + q1W),
+            z: round2(curZ + socialD),
+            width: wcW,
+            depth: wcRealD,
+            kind: 'bath',
+            floorColor: '#D6E2E3',
+          },
         );
         if (remD >= 0.9) {
           if ((desiredBathrooms ?? 1) >= 2 && !isSocialOnly) {
@@ -1082,8 +1929,8 @@ export function generateModularFloorPlan(params: {
             });
           } else {
             rooms.push({
-              id: 'hall_compacto',
-              name: 'Hall / Closet',
+              id: 'closet',
+              name: 'Closet',
               x: round2(mx + q1W),
               z: round2(curZ + socialD + wcRealD),
               width: wcW,
@@ -1094,13 +1941,30 @@ export function generateModularFloorPlan(params: {
           }
         }
       } else {
-        // Compact 2-bedroom layout with realistic WC Social between rooms (or WC Social + WC Suíte touching Suíte Master)
-        const q1W = round2((innerW - wcW) * 0.54);
+        // Compact 2-bedroom layout with full horizontal Corredor separating Social from Bedrooms + Public WC Social!
+        const q1W = round2((innerW - wcW) * 0.53);
         const q2W = round2(innerW - q1W - wcW);
         const wcCount = desiredBathrooms ?? (wantsExtraSuites ? 2 : 1);
+        const wcRealD = round2(clamp(privD * 0.56, 1.65, 2.25));
+        const remD = round2(Math.max(0, privD - wcRealD));
+
+        if (useCompactCorridor) {
+          rooms.push({
+            id: 'corredor',
+            name: 'Corredor',
+            x: mx,
+            z: round2(curZ + socialD),
+            width: innerW,
+            depth: corrD,
+            kind: 'corridor',
+            floorColor: '#F7F5F0',
+          });
+        }
+
+        const privZ = round2(curZ + socialD + corrD);
         rooms.push(
-          { id: 'quarto1', name: wcCount >= 2 && !isSocialOnly ? 'Suíte Casal' : 'Quarto Casal', x: mx, z: round2(curZ + socialD), width: q1W, depth: privD, kind: 'bedroom', floorColor: '#EFE7D4' },
-          { id: 'wc_social', name: 'WC Social', x: round2(mx + q1W), z: round2(curZ + socialD), width: wcW, depth: wcRealD, kind: 'bath', floorColor: '#D6E2E3' },
+          { id: 'quarto1', name: wcCount >= 2 && !isSocialOnly ? 'Suíte Casal' : 'Quarto Casal', x: mx, z: privZ, width: q1W, depth: privD, kind: 'bedroom', floorColor: '#EFE7D4' },
+          { id: 'wc_social', name: 'WC Social', x: round2(mx + q1W), z: privZ, width: wcW, depth: wcRealD, kind: 'bath', floorColor: '#D6E2E3' },
         );
         if (remD >= 0.85) {
           if (wcCount >= 2 && !isSocialOnly) {
@@ -1108,7 +1972,7 @@ export function generateModularFloorPlan(params: {
               id: 'wc_suite',
               name: 'WC Suíte',
               x: round2(mx + q1W),
-              z: round2(curZ + socialD + wcRealD),
+              z: round2(privZ + wcRealD),
               width: wcW,
               depth: remD,
               kind: 'bath',
@@ -1116,29 +1980,29 @@ export function generateModularFloorPlan(params: {
             });
           } else {
             rooms.push({
-              id: 'hall_compacto',
-              name: 'Circulação / Hall',
+              id: 'closet',
+              name: 'Roupeiro',
               x: round2(mx + q1W),
-              z: round2(curZ + socialD + wcRealD),
+              z: round2(privZ + wcRealD),
               width: wcW,
               depth: remD,
-              kind: 'corridor',
-              floorColor: '#F7F5F0',
+              kind: 'closet',
+              floorColor: '#EFE9DD',
             });
           }
         }
         rooms.push(
-          { id: 'quarto2', name: 'Quarto 2', x: round2(mx + q1W + wcW), z: round2(curZ + socialD), width: q2W, depth: privD, kind: 'bedroom', floorColor: '#EFE7D4' },
+          { id: 'quarto2', name: 'Quarto 2', x: round2(mx + q1W + wcW), z: privZ, width: q2W, depth: privD, kind: 'bedroom', floorColor: '#EFE7D4' },
         );
       }
     } else {
       const hasCentralCorridor = wantCorridor !== false;
-      const corrW = hasCentralCorridor ? round2(clamp(innerW * 0.13, 1.15, 1.5)) : 0;
+      const corrW = hasCentralCorridor ? round2(clamp(innerW * 0.13, 1.15, 1.45)) : 0;
       const leftW = round2((innerW - corrW) * 0.5);
       const rightW = round2(innerW - corrW - leftW);
       const rightX = round2(mx + leftW + corrW);
 
-      // Left wing: Sala (top 54%), Cozinha (mid 30%), Marquise / Lavandaria (bottom 16%)
+      // Left wing: Sala (top 53%), Cozinha (mid 31%), Marquise / Lavandaria (bottom 16%)
       const salaD = round2(availD * 0.53);
       const cozD = round2(availD * 0.31);
       const lavD = round2(availD - salaD - cozD);
@@ -1149,37 +2013,26 @@ export function generateModularFloorPlan(params: {
         { id: 'lavandaria', name: 'Marquise / Lavandaria', x: mx, z: round2(curZ + salaD + cozD), width: leftW, depth: lavD, kind: 'terrace', floorColor: '#E5DFD3' },
       );
 
-      // Center wing: WC Social (público — accessible to everyone from the hall/corridor!) + Corredor
+      // Remaining bathrooms & realistic architectural dimensions (width 1.5–2.25m, depth 1.65–2.3m => ~3.0–5.2 m² max!)
       const targetWcs =
         desiredBathrooms ??
         (isSocialOnly ? 1 : wantsExtraSuites ? 4 : archetype === 'vivenda_t4' ? 3 : 2);
       const includeCenterWc = hasCentralCorridor && targetWcs >= 1;
-      if (hasCentralCorridor) {
-        if (includeCenterWc) {
-          // Compact realistic WC Social (width = corrW 1.25–1.50m, depth = 1.65–2.25m => ~2.2–3.4 m²)
-          const wcTopD = round2(clamp(availD * 0.18, 1.65, 2.25));
-          rooms.push(
-            { id: 'wc_social', name: 'WC Social', x: round2(mx + leftW), z: curZ, width: corrW, depth: wcTopD, kind: 'bath', floorColor: '#D6E2E3' },
-            { id: 'corredor', name: 'Corredor', x: round2(mx + leftW), z: round2(curZ + wcTopD), width: corrW, depth: round2(availD - wcTopD), kind: 'corridor', floorColor: '#F7F5F0' },
-          );
-        } else {
-          rooms.push(
-            { id: 'corredor', name: 'Corredor', x: round2(mx + leftW), z: curZ, width: corrW, depth: availD, kind: 'corridor', floorColor: '#F7F5F0' },
-          );
-        }
-      }
-
-      // Remaining bathrooms to place in right private wing (ALWAYS respecting realistic size & Suite Master adjacency!)
       const rightWingWcsNeeded = Math.max(includeCenterWc ? 0 : 1, targetWcs - (includeCenterWc ? 1 : 0));
-      // Realistic architectural bath dimensions: width 1.5–2.3m, depth 1.65–2.4m (approx 3.0–5.5 m² max!)
-      const realisticWcD = round2(clamp(availD * 0.16, 1.65, 2.3));
+      const realisticWcD = round2(clamp(availD * 0.16, 1.65, 2.25));
       const realisticWcW = round2(clamp(rightW * 0.42, 1.5, 2.25));
 
+      // Track bottom suite depth so central Corredor ALWAYS overlaps Suíte Master by >= 1.05m for its door!
+      let bottomSuiteDepth = round2(availD * 0.34);
+
       if (archetype === 'vivenda_t4') {
-        // 3 clear rows: Row 1 (Quarto 1 + Quarto 2), Row 2 (Quarto 3 + optional WC Apoio/Suíte 2), Row 3 (Suíte Master with attached WC Suíte Master!)
-        const row1D = round2(availD * 0.31);
-        const row2D = round2(availD * 0.31);
-        const suiteRowD = round2(availD - row1D - row2D);
+        // 3 rows + horizontal Hall Íntimo (1.10m) between Row 1 (Quarto 1 + Quarto 2) and Row 2 so Quarto 2 has independent corridor access!
+        const hallD = hasCentralCorridor ? round2(clamp(availD * 0.1, 1.0, 1.15)) : 0;
+        const usableD = round2(availD - hallD);
+        const row1D = round2(usableD * 0.31);
+        const row2D = round2(usableD * 0.32);
+        const suiteRowD = round2(usableD - row1D - row2D);
+        bottomSuiteDepth = suiteRowD;
         const halfW = round2(rightW / 2);
 
         rooms.push(
@@ -1187,144 +2040,169 @@ export function generateModularFloorPlan(params: {
           { id: 'quarto2', name: 'Quarto 2', x: round2(rightX + halfW), z: curZ, width: round2(rightW - halfW), depth: row1D, kind: 'bedroom', floorColor: '#F0E9D8' },
         );
 
+        if (hallD > 0) {
+          rooms.push({
+            id: 'hall_intimo',
+            name: 'Hall Íntimo',
+            x: rightX,
+            z: round2(curZ + row1D),
+            width: rightW,
+            depth: hallD,
+            kind: 'corridor',
+            floorColor: '#F7F5F0',
+          });
+        }
+
+        const row2Z = round2(curZ + row1D + hallD);
+        const suiteZ = round2(row2Z + row2D);
+
         if (rightWingWcsNeeded === 0) {
-          // 1 WC total (already placed as WC Social in center corridor)
           rooms.push(
-            { id: 'quarto3', name: 'Quarto 3', x: rightX, z: round2(curZ + row1D), width: rightW, depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
-            { id: 'suite', name: 'Quarto Casal', x: rightX, z: round2(curZ + row1D + row2D), width: rightW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
+            { id: 'quarto3', name: 'Quarto 3', x: rightX, z: row2Z, width: rightW, depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+            { id: 'suite', name: 'Quarto Casal', x: rightX, z: suiteZ, width: rightW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
           );
         } else if (rightWingWcsNeeded === 1) {
-          // If no center WC -> place WC Social accessible from corridor; else place WC Suíte Master DIRECTLY ATTACHED to Suíte Master!
           if (!includeCenterWc || isSocialOnly) {
             const wcW = round2(clamp(rightW * 0.36, 1.5, 2.2));
-            const wcD = round2(clamp(row2D * 0.72, 1.65, 2.3));
+            const wcD = round2(clamp(row2D * 0.72, 1.65, 2.25));
             rooms.push(
-              { id: 'wc_social', name: 'WC Social', x: rightX, z: round2(curZ + row1D), width: wcW, depth: wcD, kind: 'bath', floorColor: '#D6E2E3' },
-              { id: 'quarto3', name: 'Quarto 3', x: round2(rightX + wcW), z: round2(curZ + row1D), width: round2(rightW - wcW), depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+              { id: 'wc_social', name: 'WC Social', x: rightX, z: row2Z, width: wcW, depth: wcD, kind: 'bath', floorColor: '#D6E2E3' },
+              { id: 'quarto3', name: 'Quarto 3', x: round2(rightX + wcW), z: row2Z, width: round2(rightW - wcW), depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
             );
             if (row2D - wcD >= 0.65) {
-              rooms.push({ id: 'hall_q3', name: 'Acesso', x: rightX, z: round2(curZ + row1D + wcD), width: wcW, depth: round2(row2D - wcD), kind: 'corridor', floorColor: '#F7F5F0' });
+              rooms.push({ id: 'closet_q3', name: 'Roupeiro', x: rightX, z: round2(row2Z + wcD), width: wcW, depth: round2(row2D - wcD), kind: 'closet', floorColor: '#EFE9DD' });
             }
             rooms.push(
-              { id: 'suite', name: 'Quarto Casal', x: rightX, z: round2(curZ + row1D + row2D), width: rightW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
+              { id: 'suite', name: 'Quarto Casal', x: rightX, z: suiteZ, width: rightW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
             );
           } else {
-            // WC Social is in corridor -> WC Suíte Master is INSIDE/ATTACHED to Suíte Master (Row 3)!
             const suiteBedW = round2(rightW - realisticWcW);
-            const suiteWcD = round2(clamp(suiteRowD * 0.62, 1.7, 2.35));
+            const suiteWcD = round2(clamp(suiteRowD * 0.62, 1.7, 2.3));
             rooms.push(
-              { id: 'quarto3', name: 'Quarto 3', x: rightX, z: round2(curZ + row1D), width: rightW, depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
-              { id: 'suite', name: 'Suíte Master', x: rightX, z: round2(curZ + row1D + row2D), width: suiteBedW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
-              { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D), width: realisticWcW, depth: suiteWcD, kind: 'bath', floorColor: '#D6E2E3' },
+              { id: 'quarto3', name: 'Quarto 3', x: rightX, z: row2Z, width: rightW, depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+              { id: 'suite', name: 'Suíte Master', x: rightX, z: suiteZ, width: suiteBedW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
+              { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + suiteBedW), z: suiteZ, width: realisticWcW, depth: suiteWcD, kind: 'bath', floorColor: '#D6E2E3' },
             );
             if (suiteRowD - suiteWcD >= 0.7) {
-              rooms.push({ id: 'closet', name: 'Closet Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D + suiteWcD), width: realisticWcW, depth: round2(suiteRowD - suiteWcD), kind: 'closet', floorColor: '#EFE9DD' });
+              rooms.push({ id: 'closet', name: 'Closet Master', x: round2(rightX + suiteBedW), z: round2(suiteZ + suiteWcD), width: realisticWcW, depth: round2(suiteRowD - suiteWcD), kind: 'closet', floorColor: '#EFE9DD' });
             }
           }
         } else if (rightWingWcsNeeded === 2) {
-          // 3 WCs total: WC Social (corridor) + WC Quarto 3 / Apoio (Row 2, compact!) + WC Suíte Master (attached to Suíte Master in Row 3!)
           const wc2W = round2(clamp(rightW * 0.36, 1.5, 2.15));
           const wc2D = round2(clamp(row2D * 0.72, 1.65, 2.25));
           const suiteBedW = round2(rightW - realisticWcW);
-          const suiteWcD = round2(clamp(suiteRowD * 0.62, 1.7, 2.35));
+          const suiteWcD = round2(clamp(suiteRowD * 0.62, 1.7, 2.3));
           rooms.push(
-            { id: 'quarto3', name: 'Quarto 3', x: rightX, z: round2(curZ + row1D), width: round2(rightW - wc2W), depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
-            { id: 'wc_apoio', name: wantsExtraSuites ? 'WC Quarto 3' : 'WC Apoio', x: round2(rightX + rightW - wc2W), z: round2(curZ + row1D), width: wc2W, depth: wc2D, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'quarto3', name: 'Quarto 3', x: rightX, z: row2Z, width: round2(rightW - wc2W), depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+            { id: 'wc_apoio', name: wantsExtraSuites ? 'WC Quarto 3' : 'WC Apoio', x: round2(rightX + rightW - wc2W), z: row2Z, width: wc2W, depth: wc2D, kind: 'bath', floorColor: '#D6E2E3' },
           );
           if (row2D - wc2D >= 0.65) {
-            rooms.push({ id: 'closet_q3', name: 'Roupeiro', x: round2(rightX + rightW - wc2W), z: round2(curZ + row1D + wc2D), width: wc2W, depth: round2(row2D - wc2D), kind: 'closet', floorColor: '#EFE9DD' });
+            rooms.push({ id: 'closet_q3', name: 'Roupeiro', x: round2(rightX + rightW - wc2W), z: round2(row2Z + wc2D), width: wc2W, depth: round2(row2D - wc2D), kind: 'closet', floorColor: '#EFE9DD' });
           }
           rooms.push(
-            { id: 'suite', name: 'Suíte Master', x: rightX, z: round2(curZ + row1D + row2D), width: suiteBedW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
-            { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D), width: realisticWcW, depth: suiteWcD, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'suite', name: 'Suíte Master', x: rightX, z: suiteZ, width: suiteBedW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
+            { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + suiteBedW), z: suiteZ, width: realisticWcW, depth: suiteWcD, kind: 'bath', floorColor: '#D6E2E3' },
           );
           if (suiteRowD - suiteWcD >= 0.7) {
-            rooms.push({ id: 'closet', name: 'Closet Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D + suiteWcD), width: realisticWcW, depth: round2(suiteRowD - suiteWcD), kind: 'closet', floorColor: '#EFE9DD' });
+            rooms.push({ id: 'closet', name: 'Closet Master', x: round2(rightX + suiteBedW), z: round2(suiteZ + suiteWcD), width: realisticWcW, depth: round2(suiteRowD - suiteWcD), kind: 'closet', floorColor: '#EFE9DD' });
           }
         } else {
-          // 4 WCs total: WC Social (corridor) + WC Quarto 2 (top-right compact) + WC Quarto 3 (mid-right compact) + WC Suíte Master (attached to Suíte Master!)
           const wc2W = round2(clamp(rightW * 0.36, 1.5, 2.1));
           const wcHalfD = round2(clamp(row2D / 2, 1.45, 2.0));
           const suiteBedW = round2(rightW - realisticWcW);
-          const suiteWcD = round2(clamp(suiteRowD * 0.62, 1.7, 2.35));
+          const suiteWcD = round2(clamp(suiteRowD * 0.62, 1.7, 2.3));
           rooms.push(
-            { id: 'quarto3', name: 'Suíte 3', x: rightX, z: round2(curZ + row1D), width: round2(rightW - wc2W), depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
-            { id: 'wc_apoio', name: 'WC Suíte 2', x: round2(rightX + rightW - wc2W), z: round2(curZ + row1D), width: wc2W, depth: wcHalfD, kind: 'bath', floorColor: '#D6E2E3' },
-            { id: 'wc_suite2', name: 'WC Suíte 3', x: round2(rightX + rightW - wc2W), z: round2(curZ + row1D + wcHalfD), width: wc2W, depth: round2(row2D - wcHalfD), kind: 'bath', floorColor: '#D6E2E3' },
-            { id: 'suite', name: 'Suíte Master', x: rightX, z: round2(curZ + row1D + row2D), width: suiteBedW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
-            { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D), width: realisticWcW, depth: suiteWcD, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'quarto3', name: 'Suíte 3', x: rightX, z: row2Z, width: round2(rightW - wc2W), depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+            { id: 'wc_apoio', name: 'WC Apoio', x: round2(rightX + rightW - wc2W), z: row2Z, width: wc2W, depth: wcHalfD, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'wc_suite2', name: 'WC Suíte 3', x: round2(rightX + rightW - wc2W), z: round2(row2Z + wcHalfD), width: wc2W, depth: round2(row2D - wcHalfD), kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'suite', name: 'Suíte Master', x: rightX, z: suiteZ, width: suiteBedW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
+            { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + suiteBedW), z: suiteZ, width: realisticWcW, depth: suiteWcD, kind: 'bath', floorColor: '#D6E2E3' },
           );
           if (suiteRowD - suiteWcD >= 0.7) {
-            rooms.push({ id: 'closet', name: 'Closet Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D + suiteWcD), width: realisticWcW, depth: round2(suiteRowD - suiteWcD), kind: 'closet', floorColor: '#EFE9DD' });
+            rooms.push({ id: 'closet', name: 'Closet Master', x: round2(rightX + suiteBedW), z: round2(suiteZ + suiteWcD), width: realisticWcW, depth: round2(suiteRowD - suiteWcD), kind: 'closet', floorColor: '#EFE9DD' });
           }
         }
       } else if (archetype === 'vivenda_t3') {
-        // Right wing T3: Quarto 1 -> Quarto 2 -> Compact service/bath band (capped at realistic 1.7–2.25m!) -> Suíte Master (touching WC Suíte Master!)
-        const wcBandD = rightWingWcsNeeded === 0 ? 0 : realisticWcD;
-        const usableBedD = round2(availD - wcBandD);
-        const q1D = round2(usableBedD * 0.31);
-        const q2D = round2(usableBedD * 0.31);
-        const suiteD = round2(usableBedD - q1D - q2D);
-
-        rooms.push(
-          { id: 'quarto1', name: 'Quarto 1', x: rightX, z: curZ, width: rightW, depth: q1D, kind: 'bedroom', floorColor: '#F0E9D8' },
-          { id: 'quarto2', name: 'Quarto 2', x: rightX, z: round2(curZ + q1D), width: rightW, depth: q2D, kind: 'bedroom', floorColor: '#F0E9D8' },
-        );
-
-        const bandZ = round2(curZ + q1D + q2D);
-        if (rightWingWcsNeeded === 1) {
-          // Single WC in right wing: if no center WC -> WC Social on corridor side; otherwise Closet + WC Suíte Master directly above Suíte Master!
-          const wcW = realisticWcW;
-          const closetW = round2(rightW - wcW);
-          if (!includeCenterWc || isSocialOnly) {
-            rooms.push(
-              { id: 'wc_social', name: 'WC Social', x: rightX, z: bandZ, width: wcW, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
-              { id: 'closet', name: 'Closet / Roupeiro', x: round2(rightX + wcW), z: bandZ, width: closetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
-            );
-          } else {
-            rooms.push(
-              { id: 'closet', name: 'Closet Master', x: rightX, z: bandZ, width: closetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
-              { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + closetW), z: bandZ, width: wcW, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
-            );
-          }
-        } else if (rightWingWcsNeeded === 2) {
-          // 3 WCs total: WC Social (corridor) + WC Quarto 2/Apoio (left) + WC Suíte Master (right, directly touching Suíte Master!)
-          const wc1W = round2(clamp(rightW * 0.45, 1.45, 2.15));
-          const wc2W = round2(clamp(rightW * 0.45, 1.45, 2.15));
-          const midClosetW = round2(Math.max(0, rightW - wc1W - wc2W));
+        if (rightWingWcsNeeded >= 3) {
+          // 4 WCs total: each bedroom has its own adjacent en-suite WC + public WC Social in central corridor!
+          const q1D = round2(availD * 0.31);
+          const q2D = round2(availD * 0.31);
+          const suiteD = round2(availD - q1D - q2D);
+          bottomSuiteDepth = suiteD;
+          const bedW = round2(rightW - realisticWcW);
+          const wc1D = round2(clamp(q1D * 0.68, 1.65, 2.2));
+          const wc2D = round2(clamp(q2D * 0.68, 1.65, 2.2));
+          const wc3D = round2(clamp(suiteD * 0.62, 1.7, 2.3));
           rooms.push(
-            { id: 'wc_apoio', name: wantsExtraSuites ? 'WC Quarto 2' : 'WC Apoio', x: rightX, z: bandZ, width: wc1W, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'quarto1', name: 'Suíte 1', x: rightX, z: curZ, width: bedW, depth: q1D, kind: 'bedroom', floorColor: '#F0E9D8' },
+            { id: 'wc_apoio', name: 'WC Suíte 1', x: round2(rightX + bedW), z: curZ, width: realisticWcW, depth: wc1D, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'quarto2', name: 'Suíte 2', x: rightX, z: round2(curZ + q1D), width: bedW, depth: q2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+            { id: 'wc_suite2', name: 'WC Suíte 2', x: round2(rightX + bedW), z: round2(curZ + q1D), width: realisticWcW, depth: wc2D, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'suite', name: 'Suíte Master', x: rightX, z: round2(curZ + q1D + q2D), width: bedW, depth: suiteD, kind: 'bedroom', floorColor: '#EFE4CC' },
+            { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + bedW), z: round2(curZ + q1D + q2D), width: realisticWcW, depth: wc3D, kind: 'bath', floorColor: '#D6E2E3' },
           );
-          if (midClosetW >= 0.9) {
-            rooms.push(
-              { id: 'closet', name: 'Closet', x: round2(rightX + wc1W), z: bandZ, width: midClosetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
-              { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + wc1W + midClosetW), z: bandZ, width: wc2W, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
-            );
-          } else {
-            rooms.push(
-              { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + wc1W), z: bandZ, width: round2(rightW - wc1W), depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
-            );
+          if (suiteD - wc3D >= 0.7) {
+            rooms.push({ id: 'closet', name: 'Closet Master', x: round2(rightX + bedW), z: round2(curZ + q1D + q2D + wc3D), width: realisticWcW, depth: round2(suiteD - wc3D), kind: 'closet', floorColor: '#EFE9DD' });
           }
-        } else if (rightWingWcsNeeded >= 3) {
-          // 4 WCs total: WC Social (corridor) + WC Quarto 1 + WC Quarto 2 + WC Suíte Master (all capped realistically!)
-          const thirdW = round2(rightW / 3);
+        } else {
+          const wcBandD = rightWingWcsNeeded === 0 ? 0 : realisticWcD;
+          const usableBedD = round2(availD - wcBandD);
+          const q1D = round2(usableBedD * 0.31);
+          const q2D = round2(usableBedD * 0.31);
+          const suiteD = round2(usableBedD - q1D - q2D);
+          bottomSuiteDepth = suiteD;
+
           rooms.push(
-            { id: 'wc_apoio', name: 'WC Quarto 1', x: rightX, z: bandZ, width: thirdW, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
-            { id: 'wc_suite2', name: 'WC Quarto 2', x: round2(rightX + thirdW), z: bandZ, width: thirdW, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
-            { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + thirdW * 2), z: bandZ, width: round2(rightW - thirdW * 2), depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'quarto1', name: 'Quarto 1', x: rightX, z: curZ, width: rightW, depth: q1D, kind: 'bedroom', floorColor: '#F0E9D8' },
+            { id: 'quarto2', name: 'Quarto 2', x: rightX, z: round2(curZ + q1D), width: rightW, depth: q2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+          );
+
+          const bandZ = round2(curZ + q1D + q2D);
+          if (rightWingWcsNeeded === 1) {
+            const wcW = realisticWcW;
+            const closetW = round2(rightW - wcW);
+            if (!includeCenterWc || isSocialOnly) {
+              rooms.push(
+                { id: 'wc_social', name: 'WC Social', x: rightX, z: bandZ, width: wcW, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+                { id: 'closet', name: 'Closet / Roupeiro', x: round2(rightX + wcW), z: bandZ, width: closetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
+              );
+            } else {
+              rooms.push(
+                { id: 'closet', name: 'Closet Master', x: rightX, z: bandZ, width: closetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
+                { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + closetW), z: bandZ, width: wcW, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+              );
+            }
+          } else if (rightWingWcsNeeded === 2) {
+            const wc1W = round2(clamp(rightW * 0.45, 1.45, 2.15));
+            const wc2W = round2(clamp(rightW * 0.45, 1.45, 2.15));
+            const midClosetW = round2(Math.max(0, rightW - wc1W - wc2W));
+            rooms.push(
+              { id: 'wc_apoio', name: wantsExtraSuites ? 'WC Quarto 2' : 'WC Apoio', x: rightX, z: bandZ, width: wc1W, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+            );
+            if (midClosetW >= 0.9) {
+              rooms.push(
+                { id: 'closet', name: 'Closet', x: round2(rightX + wc1W), z: bandZ, width: midClosetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
+                { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + wc1W + midClosetW), z: bandZ, width: wc2W, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+              );
+            } else {
+              rooms.push(
+                { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + wc1W), z: bandZ, width: round2(rightW - wc1W), depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+              );
+            }
+          }
+
+          rooms.push(
+            { id: 'suite', name: isSocialOnly ? 'Quarto Casal' : 'Suíte Master', x: rightX, z: round2(bandZ + wcBandD), width: rightW, depth: suiteD, kind: 'bedroom', floorColor: '#EFE4CC' },
           );
         }
-
-        rooms.push(
-          { id: 'suite', name: isSocialOnly ? 'Quarto Casal' : 'Suíte Master', x: rightX, z: round2(bandZ + wcBandD), width: rightW, depth: suiteD, kind: 'bedroom', floorColor: '#EFE4CC' },
-        );
       } else {
-        // Vivenda T2: Quarto 1 + Compact Realistic Bath/Closet Band + Suíte Master (WC Suíte ALWAYS touches Suíte Master, NEVER full-width ballroom!)
+        // Vivenda T2: Quarto 1 + Compact Realistic Bath/Closet Band + Suíte Master
         const wcBandD = rightWingWcsNeeded === 0 ? 0 : realisticWcD;
         const extraBandD = rightWingWcsNeeded >= 2 ? round2(clamp(availD * 0.15, 1.55, 2.05)) : 0;
         const usableBedD = round2(availD - wcBandD - extraBandD);
         const q1D = round2(usableBedD * 0.46);
         const suiteD = round2(usableBedD - q1D);
+        bottomSuiteDepth = suiteD;
 
         rooms.push(
           { id: 'quarto1', name: 'Quarto 1', x: rightX, z: curZ, width: rightW, depth: q1D, kind: 'bedroom', floorColor: '#F2ECE0' },
@@ -1332,7 +2210,6 @@ export function generateModularFloorPlan(params: {
 
         let bandZ = round2(curZ + q1D);
         if (rightWingWcsNeeded === 1) {
-          // 2 WCs total (WC Social in corridor + WC Suíte Master beside Closet, directly touching Suíte Master!)
           const wcW = realisticWcW;
           const closetW = round2(rightW - wcW);
           if (!includeCenterWc || isSocialOnly) {
@@ -1348,12 +2225,11 @@ export function generateModularFloorPlan(params: {
           }
           bandZ = round2(bandZ + wcBandD);
         } else if (rightWingWcsNeeded === 2) {
-          // 3 WCs total: WC Social (corridor) + WC Quarto 1 (compact, next to Quarto 1 + Roupeiro) + WC Suíte Master (next to Closet, touching Suíte Master!)
           const wcW = realisticWcW;
           const otherW = round2(rightW - wcW);
           rooms.push(
             { id: 'wc_apoio', name: wantsExtraSuites ? 'WC Quarto 1' : 'WC Apoio', x: rightX, z: bandZ, width: wcW, depth: extraBandD, kind: 'bath', floorColor: '#DCE6E8' },
-            { id: 'roupeiro_q1', name: 'Roupeiro / Hall', x: round2(rightX + wcW), z: bandZ, width: otherW, depth: extraBandD, kind: 'closet', floorColor: '#EFE9DD' },
+            { id: 'roupeiro_q1', name: 'Roupeiro', x: round2(rightX + wcW), z: bandZ, width: otherW, depth: extraBandD, kind: 'closet', floorColor: '#EFE9DD' },
           );
           bandZ = round2(bandZ + extraBandD);
           rooms.push(
@@ -1362,7 +2238,6 @@ export function generateModularFloorPlan(params: {
           );
           bandZ = round2(bandZ + wcBandD);
         } else if (rightWingWcsNeeded >= 3) {
-          // 4 WCs total: WC Social (corridor) + WC Apoio + WC Quarto 1 + WC Suíte Master (touching Suíte Master!)
           const halfW = round2(rightW / 2);
           const wcW = realisticWcW;
           const closetW = round2(rightW - wcW);
@@ -1381,6 +2256,23 @@ export function generateModularFloorPlan(params: {
         rooms.push(
           { id: 'suite', name: isSocialOnly ? 'Quarto Casal' : 'Suíte Master', x: rightX, z: bandZ, width: rightW, depth: suiteD, kind: 'bedroom', floorColor: '#EFE4CC' },
         );
+      }
+
+      // Center wing: Corredor starts at TOP (touching Sala, Cozinha, Quarto 1, Quarto 2, Suíte Master!) + compact public WC Social at bottom!
+      if (hasCentralCorridor) {
+        if (includeCenterWc) {
+          const maxSafeWcD = Math.max(1.5, round2(bottomSuiteDepth - 1.05));
+          const wcBotD = round2(clamp(Math.min(availD * 0.17, maxSafeWcD), 1.5, 2.15));
+          const corrD = round2(availD - wcBotD);
+          rooms.push(
+            { id: 'corredor', name: 'Corredor', x: round2(mx + leftW), z: curZ, width: corrW, depth: corrD, kind: 'corridor', floorColor: '#F7F5F0' },
+            { id: 'wc_social', name: 'WC Social', x: round2(mx + leftW), z: round2(curZ + corrD), width: corrW, depth: wcBotD, kind: 'bath', floorColor: '#D6E2E3' },
+          );
+        } else {
+          rooms.push(
+            { id: 'corredor', name: 'Corredor', x: round2(mx + leftW), z: curZ, width: corrW, depth: availD, kind: 'corridor', floorColor: '#F7F5F0' },
+          );
+        }
       }
     }
   }
@@ -1409,6 +2301,26 @@ export function generateModularFloorPlan(params: {
         room.floorColor = '#E7DAC2';
       }
     }
+  } else if (architecturalStyle === 'africa_sul' && buildingType === 'casa') {
+    for (const room of rooms) {
+      if (room.kind === 'terrace' && /gourmet|varanda/i.test(room.name)) {
+        room.name = 'Stoep / Área Braai';
+      }
+    }
+  }
+
+  // Verify pool physically fits inside real unoccupied rear or lateral yard (NEVER fake a pool overlapping rooms!)
+  const maxPlacedZ = rooms.length > 0 ? Math.max(...rooms.map((r) => r.z + r.depth)) : d;
+  const maxPlacedX = rooms.length > 0 ? Math.max(...rooms.map((r) => r.x + r.width)) : w;
+  const minPlacedX = rooms.length > 0 ? Math.min(...rooms.map((r) => r.x)) : 0;
+  const realRearYardD = round2(Math.max(0, d - maxPlacedZ));
+  const realSideYardW = round2(Math.max(minPlacedX, w - maxPlacedX));
+  let realHasPool = modules.has('piscina');
+  if (realHasPool && realRearYardD < 2.0 && realSideYardW < 2.2) {
+    realHasPool = false;
+    fitNotes.push(
+      `Piscina não incluída: não há quintal livre suficiente (mín. 2,0m) neste lote de ${w}×${d}m após os compartimentos.`,
+    );
   }
 
   const spec: FloorPlanSpec = {
@@ -1430,7 +2342,7 @@ export function generateModularFloorPlan(params: {
     wallThicknessExt: WALL_EXT_DEFAULT,
     wallThicknessInt: WALL_INT_DEFAULT,
     stories,
-    hasPool: modules.has('piscina'),
+    hasPool: realHasPool,
     hasPergola: buildingType === 'casa' || buildingType === 'restaurante',
     wallColor:
       buildingType === 'igreja'
@@ -1444,7 +2356,8 @@ export function generateModularFloorPlan(params: {
       buildingType === 'igreja'
         ? '#9A5A16'
         : ARCHITECTURAL_STYLE_PALETTES[architecturalStyle].accentColor,
-    memorial: `Estudo preliminar arquitetônico para lote de ${w.toFixed(2)}m × ${d.toFixed(2)}m (${getStoryLabel(stories)})${styleSuffix}${moduleSummary}. Paredes externas 20 cm, internas 15 cm, pé-direito livre de ${(buildingType === 'igreja' ? 4.0 : 3.0).toFixed(2)} m.`,
+    memorial: `Estudo preliminar arquitetônico para lote real de ${w.toFixed(2)}m × ${d.toFixed(2)}m (${getStoryLabel(stories)})${styleSuffix}${moduleSummary}. ${realRearYardD >= 1.5 ? `Quintal real livre de ${realRearYardD.toFixed(2)}m no fundo.` : 'Lote compacto sem quintal traseiro.'} Paredes externas 20 cm, internas 15 cm, pé-direito livre de ${(buildingType === 'igreja' ? 4.0 : 3.0).toFixed(2)} m.`,
+    fitNotes: fitNotes.length > 0 ? fitNotes : undefined,
     rooms,
   };
 
@@ -1720,6 +2633,12 @@ export function computeAreaBreakdown(spec: FloorPlanSpec, floorIndex = 0): AreaB
       usefulRoomsArea: 0,
       totalBuiltArea: 0,
       occupancyPercent: 0,
+      frontSetback: 0,
+      rearYardDepth: spec.plotDepth,
+      rearYardArea: terrainArea,
+      hasQuintal: spec.plotDepth >= 1.5,
+      sideLeftSetback: 0,
+      sideRightSetback: 0,
       groundRooms,
     };
   }
@@ -1736,9 +2655,27 @@ export function computeAreaBreakdown(spec: FloorPlanSpec, floorIndex = 0): AreaB
   );
   const footprintArea = round2(footprintWidth * footprintDepth);
   const safeStories = clamp(Math.round(spec.stories), 1, 10);
-  const totalBuiltArea = round2(
-    usefulRoomsArea * (safeStories === 1 ? 1 : 1 + (safeStories - 1) * 0.72),
-  );
+
+  // Exact real sum across ALL floors (zero fictitious multipliers!)
+  let totalBuiltSum = 0;
+  for (let f = 0; f < safeStories; f++) {
+    const fRooms = f === floorIndex ? groundRooms : getFloorRooms(spec, f);
+    totalBuiltSum += fRooms.reduce((sum, r) => sum + Math.max(0, r.width) * Math.max(0, r.depth), 0);
+  }
+  const totalBuiltArea = round2(totalBuiltSum);
+
+  // Ground-floor real yard & setback measurements
+  const baseRooms = floorIndex === 0 ? groundRooms : getFloorRooms(spec, 0);
+  const baseMinX = baseRooms.length > 0 ? Math.min(...baseRooms.map((r) => r.x)) : 0;
+  const baseMaxX = baseRooms.length > 0 ? Math.max(...baseRooms.map((r) => r.x + r.width)) : 0;
+  const baseMinZ = baseRooms.length > 0 ? Math.min(...baseRooms.map((r) => r.z)) : 0;
+  const baseMaxZ = baseRooms.length > 0 ? Math.max(...baseRooms.map((r) => r.z + r.depth)) : 0;
+  const frontSetback = round2(Math.max(0, baseMinZ));
+  const rearYardDepth = round2(Math.max(0, spec.plotDepth - baseMaxZ));
+  const rearYardArea = round2(spec.plotWidth * rearYardDepth);
+  const hasQuintal = rearYardDepth >= 1.5;
+  const sideLeftSetback = round2(Math.max(0, baseMinX));
+  const sideRightSetback = round2(Math.max(0, spec.plotWidth - baseMaxX));
   const occupancyPercent = round2(Math.min(100, (footprintArea / terrainArea) * 100));
 
   return {
@@ -1749,6 +2686,12 @@ export function computeAreaBreakdown(spec: FloorPlanSpec, floorIndex = 0): AreaB
     usefulRoomsArea,
     totalBuiltArea,
     occupancyPercent,
+    frontSetback,
+    rearYardDepth,
+    rearYardArea,
+    hasQuintal,
+    sideLeftSetback,
+    sideRightSetback,
     groundRooms,
   };
 }
@@ -1756,8 +2699,7 @@ export function computeAreaBreakdown(spec: FloorPlanSpec, floorIndex = 0): AreaB
 export function calculateTotalArea(rooms: RoomSpec[], stories: number = 1): number {
   const groundArea = rooms.reduce((sum, r) => sum + Math.max(0, r.width) * Math.max(0, r.depth), 0);
   const safeStories = Math.max(1, Math.min(10, Math.round(stories)));
-  const multiplier = safeStories === 1 ? 1 : 1 + (safeStories - 1) * 0.72;
-  return Math.round(groundArea * multiplier * 10) / 10;
+  return Math.round(groundArea * safeStories * 10) / 10;
 }
 
 export function estimateConstructionCost(spec: FloorPlanSpec): {
@@ -1765,7 +2707,7 @@ export function estimateConstructionCost(spec: FloorPlanSpec): {
   minKz: number;
   maxKz: number;
 } {
-  const areaM2 = calculateTotalArea(spec.rooms, spec.stories);
+  const areaM2 = Math.round(computeAreaBreakdown(spec, 0).totalBuiltArea * 10) / 10;
   const poolAddon = spec.hasPool ? 6_500_000 : 0;
   const typeFactor =
     spec.buildingType === 'igreja'
@@ -1943,6 +2885,147 @@ function renderFurnitureItemSvg(
   </g>`;
 }
 
+function wrapRoomTitle(name: string, maxCharsPerLine: number): string[] {
+  const clean = name.trim();
+  if (clean.length <= maxCharsPerLine || maxCharsPerLine < 6) return [clean];
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length <= 1) return [clean];
+
+  // Find the split index that balances line lengths best
+  let bestIdx = 1;
+  let bestMax = Infinity;
+  for (let i = 1; i < words.length; i++) {
+    const l1 = words.slice(0, i).join(' ');
+    const l2 = words.slice(i).join(' ');
+    const m = Math.max(l1.length, l2.length);
+    if (m < bestMax) {
+      bestMax = m;
+      bestIdx = i;
+    }
+  }
+  const line1 = words.slice(0, bestIdx).join(' ');
+  const line2 = words.slice(bestIdx).join(' ');
+  return line2 ? [line1, line2] : [line1];
+}
+
+/**
+ * Renders a room name + dimensions + area strictly fitted inside its wall boundaries.
+ * Automatically wraps long titles onto 2 lines, rotates narrow vertical corridors -90°,
+ * and proportionally scales typography so NO character ever crosses a wall!
+ */
+function renderFittedRoomLabelSvg(
+  room: RoomSpec,
+  opts: { cx: number; cy: number; rw: number; rh: number; variant: 'editor' | 'a3' },
+): string {
+  const { cx, cy, rw, rh, variant } = opts;
+  const isVerticalNarrow =
+    (room.kind === 'corridor' || room.kind === 'bath' || room.kind === 'closet') &&
+    rh > rw * 1.55 &&
+    rw < (variant === 'a3' ? 88 : 74);
+
+  const availW = Math.max(18, (isVerticalNarrow ? rh : rw) - 10);
+  const availH = Math.max(14, (isVerticalNarrow ? rw : rh) - 8);
+
+  const areaStr = `${(room.width * room.depth).toFixed(1)} m²`;
+  const dimsStr = `${room.width.toFixed(2)}×${room.depth.toFixed(2)}m`;
+
+  const maxTitleBase = variant === 'a3' ? 12.2 : 10.6;
+  const maxSubBase = variant === 'a3' ? 9.6 : 8.4;
+  const charW = 0.64;
+
+  // Choose single-line vs 2-line wrap to maximize legibility inside availW × availH
+  const rawName = room.name.trim();
+  const singleLineFont = Math.min(maxTitleBase, availW / Math.max(1, rawName.length * charW));
+  const wrapped = wrapRoomTitle(rawName, Math.max(8, Math.floor(availW / (maxTitleBase * charW))));
+  const longestWrapped = Math.max(...wrapped.map((l) => l.length));
+  const twoLineFont =
+    wrapped.length === 2
+      ? Math.min(maxTitleBase, availW / Math.max(1, longestWrapped * charW))
+      : singleLineFont;
+
+  const useTwoLines =
+    wrapped.length === 2 &&
+    availH >= 34 &&
+    twoLineFont > singleLineFont * 1.16 &&
+    singleLineFont < (variant === 'a3' ? 10.5 : 9.0);
+
+  const titleLines = useTwoLines ? wrapped : [rawName];
+  const longestTitleChars = Math.max(...titleLines.map((l) => l.length));
+
+  // Decide which detail lines fit vertically without cramping
+  const showDims = availH >= (useTwoLines ? 38 : 28) && availW >= 36;
+  const showArea = availH >= (useTwoLines ? 48 : 36) && availW >= 30;
+  const totalLines = titleLines.length + (showDims ? 1 : 0) + (showArea ? 1 : 0);
+
+  // Strict width & height proportional fit
+  const titleByW = availW / Math.max(1, longestTitleChars * charW);
+  const titleByH = availH / (totalLines * 1.28 + 0.35);
+  const titleSize = clamp(Math.min(maxTitleBase, titleByW, titleByH), 4.8, maxTitleBase);
+
+  const subLongest = showDims ? dimsStr.length : areaStr.length;
+  const subByW = availW / Math.max(1, subLongest * 0.6);
+  const subSize = clamp(Math.min(maxSubBase, titleSize * 0.84, subByW), 4.4, maxSubBase);
+
+  const lineStepTitle = titleSize * 1.18;
+  const lineStepSub = subSize * 1.24;
+  const blockH =
+    titleLines.length * lineStepTitle +
+    (showDims ? lineStepSub : 0) +
+    (showArea ? lineStepSub : 0);
+
+  const longestTextPx = Math.max(
+    longestTitleChars * titleSize * charW,
+    showDims ? dimsStr.length * subSize * 0.6 : 0,
+    showArea ? areaStr.length * subSize * 0.6 : 0,
+  );
+  const pillW = Math.min(availW + 4, longestTextPx + 8);
+  const pillH = Math.min(availH + 2, blockH + 5);
+
+  const fontTitle = variant === 'a3' ? 'Helvetica, Arial, sans-serif' : 'Plus Jakarta Sans, sans-serif';
+  const fontMono = variant === 'a3' ? 'Helvetica, Arial, sans-serif' : 'JetBrains Mono, monospace';
+
+  let cursorY = -blockH / 2 + lineStepTitle * 0.78;
+  const textEls: string[] = [];
+
+  titleLines.forEach((line, idx) => {
+    const editAttrs =
+      variant === 'editor' && idx === 0
+        ? `data-editable-text="true" data-room-id="${escapeXml(room.id)}" `
+        : '';
+    textEls.push(
+      `<text ${editAttrs}x="0" y="${cursorY.toFixed(1)}" text-anchor="middle" font-family="${fontTitle}" font-size="${titleSize.toFixed(1)}" font-weight="700" fill="#182026">${escapeXml(line)}</text>`,
+    );
+    cursorY += lineStepTitle;
+  });
+
+  if (showDims) {
+    textEls.push(
+      `<text x="0" y="${(cursorY - (lineStepTitle - lineStepSub) * 0.35).toFixed(1)}" text-anchor="middle" font-family="${fontMono}" font-size="${subSize.toFixed(1)}" fill="${variant === 'a3' ? '#475569' : '#55606B'}">${dimsStr}</text>`,
+    );
+    cursorY += lineStepSub;
+  }
+
+  if (showArea) {
+    textEls.push(
+      `<text x="0" y="${(cursorY - (lineStepTitle - lineStepSub) * 0.35).toFixed(1)}" text-anchor="middle" font-family="${fontMono}" font-size="${subSize.toFixed(1)}" font-weight="700" fill="#165B68">${areaStr}</text>`,
+    );
+  }
+
+  const transform = isVerticalNarrow
+    ? `translate(${cx.toFixed(1)},${cy.toFixed(1)}) rotate(-90)`
+    : `translate(${cx.toFixed(1)},${cy.toFixed(1)})`;
+
+  const pillBg =
+    variant === 'a3'
+      ? ''
+      : `<rect x="${(-pillW / 2).toFixed(1)}" y="${(-pillH / 2).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH.toFixed(1)}" rx="3.5" fill="#FFFFFF" fill-opacity="0.80" pointer-events="none" />`;
+
+  return `<g transform="${transform}" pointer-events="${variant === 'editor' ? 'auto' : 'none'}">
+      ${pillBg}
+      ${textEls.join('\n      ')}
+    </g>`;
+}
+
 export function buildEditableLayeredSvg(
   spec: FloorPlanSpec,
   floorIndex = 0,
@@ -2044,40 +3127,58 @@ export function buildEditableLayeredSvg(
     )
     .join('\n    ');
 
+  const maxRoomZ = rooms.length > 0 ? Math.max(...rooms.map((r) => r.z + r.depth)) : 0;
+  const maxRoomX = rooms.length > 0 ? Math.max(...rooms.map((r) => r.x + r.width)) : 0;
+  const realRearYardM = round2(Math.max(0, spec.plotDepth - maxRoomZ));
+  const realRightYardM = round2(Math.max(0, spec.plotWidth - maxRoomX));
+
   const poolMarkup =
-    spec.hasPool && safeFloor === 0
+    spec.hasPool && safeFloor === 0 && (realRearYardM >= 1.9 || realRightYardM >= 2.1)
       ? (() => {
-          const pw = Math.min(plotPxW * 0.22, 68);
-          const ph = Math.min(plotPxH * 0.26, 90);
-          const px = padX + plotPxW - pw - 10;
-          const py = topPad + plotPxH - ph - 10;
+          if (realRearYardM >= 1.9) {
+            const poolM_W = round2(clamp(spec.plotWidth * 0.42, 2.6, 6.0));
+            const poolM_D = round2(clamp(realRearYardM - 0.65, 1.35, 3.4));
+            const pw = poolM_W * scale;
+            const ph = poolM_D * scale;
+            const px = padX + (spec.plotWidth - poolM_W - 0.45) * scale;
+            const py = topPad + (maxRoomZ + (realRearYardM - poolM_D) / 2) * scale;
+            return `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${ph.toFixed(1)}" rx="5" fill="#4BA3B5" fill-opacity="0.72" stroke="#165B68" stroke-width="1.8" />
+            <text x="${(px + pw / 2).toFixed(1)}" y="${(py + ph / 2 + 3).toFixed(1)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="${clamp(ph * 0.22, 6.5, 9).toFixed(1)}" font-weight="700" fill="#0F3A44">PISCINA ${poolM_W.toFixed(1)}×${poolM_D.toFixed(1)}m</text>`;
+          }
+          const poolM_W = round2(clamp(realRightYardM - 0.6, 1.5, 3.0));
+          const poolM_D = round2(clamp(spec.plotDepth * 0.28, 3.0, 6.0));
+          const pw = poolM_W * scale;
+          const ph = poolM_D * scale;
+          const px = padX + (maxRoomX + (realRightYardM - poolM_W) / 2) * scale;
+          const py = topPad + (spec.plotDepth - poolM_D - 0.6) * scale;
           return `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${ph.toFixed(1)}" rx="5" fill="#4BA3B5" fill-opacity="0.72" stroke="#165B68" stroke-width="1.8" />
-          <text x="${(px + pw / 2).toFixed(1)}" y="${(py + ph / 2 + 3).toFixed(1)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="9" font-weight="700" fill="#0F3A44">PISCINA</text>`;
+          <text x="${(px + pw / 2).toFixed(1)}" y="${(py + ph / 2 + 3).toFixed(1)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="8" font-weight="700" fill="#0F3A44">PISCINA</text>`;
         })()
       : '';
 
-  // Clean non-overlapping labels (auto-scale based on room width/depth)
-  const labels = rooms
-    .map((room) => {
-      const rw = room.width * scale;
-      const rh = room.depth * scale;
-      const cx = padX + (room.x + room.width / 2) * scale;
-      const cy = topPad + (room.z + room.depth / 2) * scale;
-      const roomArea = (room.width * room.depth).toFixed(1);
-      const dimsLine = `${room.width.toFixed(2)}×${room.depth.toFixed(2)}m`;
-      const minSide = Math.min(rw, rh);
-      const titleSize = clamp(minSide * 0.14, 7.5, 12.2);
-      const subSize = clamp(titleSize * 0.78, 6.5, 9.5);
-      const displayName =
-        room.name.length > 18 && rw < 110 ? `${room.name.slice(0, 16)}…` : room.name;
+  const rearYardBanner =
+    realRearYardM >= 1.5 && safeFloor === 0
+      ? `<text x="${(padX + (spec.hasPool ? plotPxW * 0.28 : plotPxW / 2)).toFixed(1)}" y="${(topPad + (maxRoomZ + realRearYardM / 2) * scale + 3).toFixed(1)}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="${clamp(realRearYardM * scale * 0.22, 7.2, 9.2).toFixed(1)}" font-weight="600" fill="#4B6656">QUINTAL ${spec.plotWidth.toFixed(1)}×${realRearYardM.toFixed(1)}m (${(spec.plotWidth * realRearYardM).toFixed(1)} m²)</text>`
+      : '';
 
-      return `<g pointer-events="none">
-        <rect x="${(cx - Math.min(rw * 0.44, 62)).toFixed(1)}" y="${(cy - titleSize - 2).toFixed(1)}" width="${Math.min(rw * 0.88, 124).toFixed(1)}" height="${(titleSize * 2.55).toFixed(1)}" rx="3" fill="#FFFFFF" fill-opacity="0.72" />
-        <text data-editable-text="true" data-room-id="${escapeXml(room.id)}" x="${cx.toFixed(1)}" y="${(cy - 1).toFixed(1)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="${titleSize.toFixed(1)}" font-weight="700" fill="#1D232A">${escapeXml(displayName)}</text>
-        <text x="${cx.toFixed(1)}" y="${(cy + subSize + 1).toFixed(1)}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="${subSize.toFixed(1)}" fill="#4A5560">${dimsLine}</text>
-        <text x="${cx.toFixed(1)}" y="${(cy + subSize * 2.25).toFixed(1)}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="${subSize.toFixed(1)}" font-weight="600" fill="#165B68">${roomArea} m²</text>
-      </g>`;
-    })
+  const rearBoundaryLabel =
+    realRearYardM >= 1.5
+      ? 'QUINTAL / LIMITE DO FUNDO'
+      : realRearYardM >= 0.45
+        ? `RECUO DE FUNDO (${realRearYardM.toFixed(2)}m · SEM QUINTAL)`
+        : 'LIMITE DO FUNDO (SEM QUINTAL)';
+
+  // Clean non-overlapping labels (auto-wrap + strict proportional fitting so text NEVER crosses walls!)
+  const labels = rooms
+    .map((room) =>
+      renderFittedRoomLabelSvg(room, {
+        cx: padX + (room.x + room.width / 2) * scale,
+        cy: topPad + (room.z + room.depth / 2) * scale,
+        rw: room.width * scale,
+        rh: room.depth * scale,
+        variant: 'editor',
+      }),
+    )
     .join('\n    ');
 
   const dimLineY = topPad - 22;
@@ -2093,7 +3194,8 @@ export function buildEditableLayeredSvg(
     <rect x="0" y="0" width="${svgW}" height="${svgH}" fill="#FAF8F3" />
     <rect x="${padX}" y="${topPad}" width="${plotPxW}" height="${plotPxH}" fill="url(#arch-grid)" stroke="#9AA3AD" stroke-width="1.3" stroke-dasharray="6 4" />
     <text x="${(padX + plotPxW / 2).toFixed(1)}" y="${topPad - 6}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#64707C">FRENTE DO LOTE / RUA</text>
-    <text x="${(padX + plotPxW / 2).toFixed(1)}" y="${topPad + plotPxH + 14}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#64707C">QUINTAL / FUNDO</text>
+    ${rearYardBanner}
+    <text x="${(padX + plotPxW / 2).toFixed(1)}" y="${topPad + plotPxH + 14}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#64707C">${rearBoundaryLabel}</text>
   </g>
   <g id="layer-estrutura" data-layer-name="Paredes &amp; Ambientes">
     ${floorRects}
@@ -2214,38 +3316,44 @@ export function buildTechnicalA3Svg(
     })
     .join('\n    ');
 
-  // Crisp non-overlapping technical labels centered inside each room
+  // Crisp non-overlapping technical labels centered strictly inside each room
   const labelsSvg = rooms
-    .map((room) => {
-      const rw = room.width * scale;
-      const rh = room.depth * scale;
-      const cx = originX + (room.x + room.width / 2) * scale;
-      const cy = originY + (room.z + room.depth / 2) * scale;
-      const area = (room.width * room.depth).toFixed(1);
-      const minSide = Math.min(rw, rh);
-      const titlePx = clamp(minSide * 0.145, 8.5, 14);
-      const dimPx = clamp(titlePx * 0.78, 7.2, 11);
-      const boxW = Math.min(rw * 0.88, Math.max(66, room.name.length * titlePx * 0.62));
-      const boxH = titlePx * 2.55;
-      const displayName =
-        room.name.length > 20 && rw < 120 ? `${room.name.slice(0, 18)}…` : room.name;
-
-      return `<g>
-        <rect x="${(cx - boxW / 2).toFixed(1)}" y="${(cy - boxH / 2).toFixed(1)}" width="${boxW.toFixed(1)}" height="${boxH.toFixed(1)}" rx="2" fill="#FFFFFF" fill-opacity="0.92" />
-        <text x="${cx.toFixed(1)}" y="${(cy - dimPx * 0.35).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="${titlePx.toFixed(1)}" font-weight="700" fill="#182026">${escapeXml(displayName)}</text>
-        <text x="${cx.toFixed(1)}" y="${(cy + dimPx * 0.95).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="${dimPx.toFixed(1)}" fill="#475569">${room.width.toFixed(2)}×${room.depth.toFixed(2)}m (${area} m²)</text>
-      </g>`;
-    })
+    .map((room) =>
+      renderFittedRoomLabelSvg(room, {
+        cx: originX + (room.x + room.width / 2) * scale,
+        cy: originY + (room.z + room.depth / 2) * scale,
+        rw: room.width * scale,
+        rh: room.depth * scale,
+        variant: 'a3',
+      }),
+    )
     .join('\n    ');
 
-  // Pool outline (technical, clean hatching)
+  // Pool outline strictly inside REAL unoccupied yard (never overlaps rooms!)
+  const recuoFrontal = Math.max(0, round2(minZ));
+  const recuoFundo = Math.max(0, round2(spec.plotDepth - maxZ));
+  const recuoEsq = Math.max(0, round2(minX));
+  const recuoDir = Math.max(0, round2(spec.plotWidth - maxX));
+
   const poolSvg =
-    spec.hasPool && safeFloor === 0
+    spec.hasPool && safeFloor === 0 && (recuoFundo >= 1.9 || recuoDir >= 2.1)
       ? (() => {
-          const pw = Math.min(plotPxW * 0.18, 86);
-          const ph = Math.min(plotPxH * 0.24, 128);
-          const px = originX + plotPxW - pw - 12;
-          const py = originY + plotPxH - ph - 12;
+          if (recuoFundo >= 1.9) {
+            const poolM_W = round2(clamp(spec.plotWidth * 0.42, 2.6, 6.0));
+            const poolM_D = round2(clamp(recuoFundo - 0.65, 1.35, 3.4));
+            const pw = poolM_W * scale;
+            const ph = poolM_D * scale;
+            const px = originX + (spec.plotWidth - poolM_W - 0.45) * scale;
+            const py = originY + (maxZ + (recuoFundo - poolM_D) / 2) * scale;
+            return `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${ph.toFixed(1)}" fill="#E1F0F4" stroke="#165B68" stroke-width="2" />
+              <text x="${(px + pw / 2).toFixed(1)}" y="${(py + ph / 2 + 4).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#165B68">PISCINA ${poolM_W.toFixed(1)}×${poolM_D.toFixed(1)}m</text>`;
+          }
+          const poolM_W = round2(clamp(recuoDir - 0.6, 1.5, 3.0));
+          const poolM_D = round2(clamp(spec.plotDepth * 0.28, 3.0, 6.0));
+          const pw = poolM_W * scale;
+          const ph = poolM_D * scale;
+          const px = originX + (maxX + (recuoDir - poolM_W) / 2) * scale;
+          const py = originY + (spec.plotDepth - poolM_D - 0.6) * scale;
           return `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${ph.toFixed(1)}" fill="#E1F0F4" stroke="#165B68" stroke-width="2" />
             <text x="${(px + pw / 2).toFixed(1)}" y="${(py + ph / 2 + 4).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#165B68">PISCINA</text>`;
         })()
@@ -2256,11 +3364,6 @@ export function buildTechnicalA3Svg(
   const dimLeftX = originX - 46;
   const dimRightX = originX + plotPxW + 38;
   const dimBotY = originY + plotPxH + 42;
-
-  const recuoFrontal = Math.max(0, round2(minZ));
-  const recuoFundo = Math.max(0, round2(spec.plotDepth - maxZ));
-  const recuoEsq = Math.max(0, round2(minX));
-  const recuoDir = Math.max(0, round2(spec.plotWidth - maxX));
 
   const slabThickness = 0.18;
   const floorToFloorH = round2(spec.wallHeight + slabThickness);
@@ -2400,7 +3503,7 @@ export function buildTechnicalA3Svg(
   <!-- Plot Boundary (dashed setbacks) -->
   <rect x="${originX.toFixed(1)}" y="${originY.toFixed(1)}" width="${plotPxW.toFixed(1)}" height="${plotPxH.toFixed(1)}" fill="none" stroke="#64748B" stroke-width="1.5" stroke-dasharray="8 5" />
   <text x="${(originX + plotPxW / 2).toFixed(1)}" y="${(originY - 12).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#334155">FRENTE DO LOTE / ACESSO PRINCIPAL (RUA)</text>
-  <text x="${(originX + plotPxW / 2).toFixed(1)}" y="${(originY + plotPxH + 18).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#334155">QUINTAL / FUNDO DO LOTE</text>
+  <text x="${(originX + plotPxW / 2).toFixed(1)}" y="${(originY + plotPxH + 18).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#334155">${recuoFundo >= 1.5 ? `QUINTAL LIVRE (${spec.plotWidth.toFixed(1)}×${recuoFundo.toFixed(1)}m = ${(spec.plotWidth * recuoFundo).toFixed(1)} m²) / FUNDO DO LOTE` : recuoFundo >= 0.45 ? `RECUO DE FUNDO (${recuoFundo.toFixed(2)}m · SEM QUINTAL)` : 'LIMITE DO FUNDO DO LOTE (SEM QUINTAL)'}</text>
 
   <!-- Dimension Lines: Lote Top -->
   <line x1="${originX.toFixed(1)}" y1="${dimTopY.toFixed(1)}" x2="${(originX + plotPxW).toFixed(1)}" y2="${dimTopY.toFixed(1)}" stroke="#165B68" stroke-width="1.4" />

@@ -14,6 +14,8 @@ import type { AccessGate } from '../logic/validation.ts';
 import { IsoPreviewCanvas } from './isoPreviewCanvas.ts';
 import {
   DEFAULT_PROJECT_TEMPLATES,
+  getFeaturedHomeTemplates,
+  instantiateProjectTemplate,
   type CatalogProjectTemplate,
 } from '../logic/projectCatalog.ts';
 import { createAutoHideScrollTopButton } from './scrollTopButton.ts';
@@ -31,6 +33,7 @@ export interface HomeViewCallbacks {
   onOpenUserArea: (
     subTab?: 'maquette' | 'floorplan' | 'drive' | 'account',
     presetKey?: HomeDemoPresetKey,
+    template?: CatalogProjectTemplate,
   ) => void;
   onOpenAuthModal: (mode: 'login' | 'register') => void;
   onOpenPaymentsPage: () => void;
@@ -60,23 +63,37 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
   const savingTemplateIds = new Set<string>();
   let refreshCatalogFn: (() => void) | null = null;
 
-  const pickFeaturedTemplates = (): CatalogProjectTemplate[] => {
-    const pickedCategories = ['vivenda_t2', 'vivenda_t3', 'anexo_renda', 'casa_loja'];
-    const result: CatalogProjectTemplate[] = [];
-    for (const cat of pickedCategories) {
-      const match = DEFAULT_PROJECT_TEMPLATES.find((t) => t.category === cat);
-      if (match) result.push(match);
-    }
-    return result.length > 0 ? result : DEFAULT_PROJECT_TEMPLATES.slice(0, 4);
+  const featuredPreviewCache = new Map<string, { svg: string; areaM2: number }>();
+
+  const getFeaturedPreview = (tpl: CatalogProjectTemplate): { svg: string; areaM2: number } => {
+    const cached = featuredPreviewCache.get(tpl.id);
+    if (cached) return cached;
+    const spec = instantiateProjectTemplate(tpl);
+    const cost = estimateConstructionCost(spec);
+    const rawSvg = buildEditableLayeredSvg(spec, 0);
+    const cleanSvg = DOMPurify.sanitize(rawSvg, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      ADD_ATTR: [
+        'data-habita-svg',
+        'data-layer-name',
+        'data-editable-text',
+        'data-room-id',
+        'data-room-floor',
+      ],
+    });
+    const entry = { svg: cleanSvg, areaM2: cost.areaM2 };
+    featuredPreviewCache.set(tpl.id, entry);
+    return entry;
   };
 
   const canEnterStudio = () => accessGate === 'approved' || accessGate === 'admin';
 
   const handleRestrictedAction = (
     subTab: 'maquette' | 'floorplan' = 'maquette',
+    template?: CatalogProjectTemplate,
   ) => {
     if (canEnterStudio()) {
-      callbacks.onOpenUserArea(subTab, activePreset);
+      callbacks.onOpenUserArea(subTab, template ? undefined : activePreset, template);
       return;
     }
     if (accessGate === 'needs_profile') {
@@ -278,7 +295,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
               </h1>
 
               <p class="text-[13px] sm:text-[15px] leading-relaxed text-[#E4EBF2]">
-                <strong class="font-semibold text-white">Esqueça pacotes de PDFs fixos que não servem no seu terreno.</strong> Escolha entre <strong class="font-semibold text-white">${DEFAULT_PROJECT_TEMPLATES.length} projetos prontos (T0 a T4, anexos, lojas e mais)</strong> ou personalize tudo: <strong class="font-semibold text-white">medidas exatas do lote, sala aberta ou corredor, varanda, garagem, até 10 pisos</strong>, estilos <strong class="font-semibold text-white">Moderno, Europeu, Americano e Tropical</strong> e <strong class="font-semibold text-white">PDF A3 oficial com o seu nome</strong>.
+                <strong class="font-semibold text-white">Esqueça pacotes de PDFs fixos que não servem no seu terreno.</strong> Escolha entre <strong class="font-semibold text-white">${DEFAULT_PROJECT_TEMPLATES.length} projetos prontos (T0 a T4, 15×15m, 20×20m, anexos, lojas e mais)</strong> ou personalize tudo: <strong class="font-semibold text-white">medidas exatas do lote, sala aberta ou corredor, varanda, garagem, até 10 pisos</strong>, estilos <strong class="font-semibold text-white">África do Sul, Brasil, Dubai, Americano e Europeu</strong> e <strong class="font-semibold text-white">PDF A3 oficial com o seu nome</strong>.
               </p>
 
               ${
@@ -309,9 +326,11 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
                 <div data-home-style-bar class="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full pb-0.5" role="group" aria-label="Estilos de arquitetura da maquete 3D">
                   <span class="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-[#6A7580] mr-0.5">Estilo:</span>
                   <button type="button" data-home-style="livre">Moderno</button>
-                  <button type="button" data-home-style="europeu">Europeu</button>
-                  <button type="button" data-home-style="americano">Americano</button>
+                  <button type="button" data-home-style="africa_sul">África do Sul</button>
+                  <button type="button" data-home-style="brasil">Brasil</button>
                   <button type="button" data-home-style="dubai">Dubai</button>
+                  <button type="button" data-home-style="americano">Americano</button>
+                  <button type="button" data-home-style="europeu">Europeu</button>
                   <button type="button" data-home-style="tropical">Tropical</button>
                   <button type="button" data-home-style="mediterraneo">Mediterrâneo</button>
                   <button type="button" data-home-style="japones">Japonês</button>
@@ -400,15 +419,15 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
 
       <div class="relative z-10 bg-[#F6F4EF] overflow-x-hidden">
         <div class="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 sm:py-10 md:px-10 md:py-14 space-y-10 md:space-y-14">
-          <!-- Compact Curated Highlights (only 4 cards so Home stays calm and focused) -->
+          <!-- Curated International Highlights (6 diverse cards with live 2D floorplan previews) -->
           <div class="space-y-4">
             <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
-              <div class="space-y-1 max-w-xl">
+              <div class="space-y-1 max-w-2xl">
                 <p class="text-xs font-semibold text-[#165B68]">
-                  +${DEFAULT_PROJECT_TEMPLATES.length} Projetos Prontos na Vitrine
+                  +${DEFAULT_PROJECT_TEMPLATES.length} Projetos Prontos na Vitrine · Lotes 15×15m, 20×20m e mais
                 </p>
                 <h2 class="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#1D232A]" style="text-wrap: balance;">
-                  Destaques prontos para adaptar ao seu terreno
+                  Destaques com planta 2D prontos para adaptar ao seu terreno
                 </h2>
               </div>
               <button
@@ -420,7 +439,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
               </button>
             </div>
 
-            <div data-home-catalog-grid class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"></div>
+            <div data-home-catalog-grid class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
           </div>
 
           <!-- 3 Calm Steps -->
@@ -503,28 +522,47 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
       const grid = wrapper.querySelector('[data-home-catalog-grid]') as HTMLElement | null;
       if (!grid) return;
 
-      const visible = pickFeaturedTemplates();
+      const visible = getFeaturedHomeTemplates();
 
       grid.innerHTML = visible
         .map((tpl) => {
           const styleShort = ARCHITECTURAL_STYLE_PALETTES[tpl.architecturalStyle].shortLabel;
           const isSaved = savedTemplateIds.has(tpl.id);
           const isSaving = savingTemplateIds.has(tpl.id);
-          return `<div class="flex flex-col justify-between gap-3 rounded-xl border border-[#DED9CF] bg-white p-3.5">
-            <div class="space-y-1 min-w-0">
-              <div class="text-[11px] font-medium text-[#165B68]">${tpl.typologyTag} · ${styleShort}</div>
-              <h3 class="font-display text-sm font-bold text-[#1D232A] leading-snug">${tpl.title}</h3>
-              <div class="font-mono-tech text-[11px] text-[#606B76] tabular-nums">
-                ${tpl.plotWidth}×${tpl.plotDepth}m · ${getStoryLabel(tpl.stories)}
-              </div>
-            </div>
-            <div class="flex items-center gap-2">
+          const preview = getFeaturedPreview(tpl);
+          return `<div class="flex flex-col justify-between gap-3 rounded-xl border border-[#DED9CF] bg-white p-3.5 transition-shadow hover:shadow-sm">
+            <div class="space-y-2.5 min-w-0">
               <button
                 type="button"
-                data-home-open-tpl
+                data-home-open-tpl="${tpl.id}"
+                aria-label="Abrir planta 2D de ${tpl.title}"
+                class="group relative flex h-44 sm:h-48 w-full items-center justify-center overflow-hidden rounded-lg border border-[#EAE5DC] bg-[#FAF8F3] p-2 text-left transition-colors hover:border-[#165B68]"
+              >
+                <div class="flex h-full w-full items-center justify-center [&_svg]:max-h-full [&_svg]:max-w-full [&_svg]:h-full [&_svg]:w-auto [&_#layer-mobiliario]:hidden">
+                  ${preview.svg}
+                </div>
+                <span class="pointer-events-none absolute right-2 top-2 rounded bg-white/90 px-1.5 py-0.5 font-mono-tech text-[10px] font-semibold text-[#165B68] border border-[#DED9CF]">
+                  Planta 2D
+                </span>
+              </button>
+
+              <div class="space-y-1 min-w-0">
+                <div class="text-[11px] font-semibold text-[#165B68]">${tpl.typologyTag} · ${styleShort}</div>
+                <h3 class="font-display text-sm font-bold text-[#1D232A] leading-snug">${tpl.title}</h3>
+                <div class="font-mono-tech text-[11px] text-[#606B76] tabular-nums">
+                  Lote ${tpl.plotWidth}×${tpl.plotDepth}m · ${getStoryLabel(tpl.stories)} · ${preview.areaM2} m²
+                </div>
+                <p class="text-[11px] leading-relaxed text-[#55606B] line-clamp-2">${tpl.shortDesc}</p>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                data-home-open-tpl="${tpl.id}"
                 class="min-h-[40px] flex-1 rounded-lg border border-[#165B68] bg-[#FAF8F3] px-3 py-1.5 text-xs font-semibold text-[#165B68] hover:bg-[#165B68] hover:text-white transition-colors normal-case whitespace-nowrap"
               >
-                ${canEnterStudio() ? 'Abrir' : 'Personalizar'}
+                ${canEnterStudio() ? 'Abrir planta' : 'Personalizar'}
               </button>
               <button
                 type="button"
@@ -547,7 +585,11 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
         .join('');
 
       grid.querySelectorAll<HTMLButtonElement>('[data-home-open-tpl]').forEach((btn) => {
-        btn.addEventListener('click', () => handleRestrictedAction('floorplan'));
+        btn.addEventListener('click', () => {
+          const tplId = btn.dataset.homeOpenTpl ?? '';
+          const tpl = DEFAULT_PROJECT_TEMPLATES.find((t) => t.id === tplId);
+          handleRestrictedAction('floorplan', tpl);
+        });
       });
 
       grid.querySelectorAll<HTMLButtonElement>('[data-home-save-tpl]').forEach((btn) => {
@@ -556,7 +598,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
           const tpl = DEFAULT_PROJECT_TEMPLATES.find((t) => t.id === tplId);
           if (!tpl) return;
           if (!canEnterStudio()) {
-            handleRestrictedAction('floorplan');
+            handleRestrictedAction('floorplan', tpl);
             return;
           }
           if (!callbacks.onSaveTemplate || savingTemplateIds.has(tpl.id)) return;
