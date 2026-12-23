@@ -68,9 +68,11 @@ import { createPaymentsView, type ConfirmPaymentResult } from './paymentsView.ts
 import {
   createAdminView,
   type AdminBillingSummary,
+  type AdminPwaMetrics,
   type AdminUserRow,
 } from './adminView.ts';
 import { openAuthModal } from './authModal.ts';
+import { pwaManager, type PwaSyncPayload } from '../lib/pwa.ts';
 
 type PortalArea = 'home' | 'complete_profile' | 'payments' | 'user' | 'admin';
 type UserSubTab = 'maquette' | 'floorplan' | 'drive' | 'account';
@@ -158,8 +160,15 @@ export class HabitaUI {
 
   private managedUsers: AdminUserRow[] = [];
   private billingSummary: AdminBillingSummary | null = null;
+  private pwaMetrics: AdminPwaMetrics | null = null;
   private totalProjectsCount = 0;
   private paymentSettings: PaymentSettings = { ...DEFAULT_PAYMENT_SETTINGS };
+
+  private pwaGuideTab: 'android' | 'ios' = 'android';
+  private pwaUpdateBannerDismissed = false;
+  private pwaStandaloneSynced = false;
+  private pwaBannerEl!: HTMLElement;
+  private pwaOfflineBannerEl!: HTMLElement;
 
   private toastMessage = '';
   private renderPreviewUrl: string | null = null;
@@ -190,7 +199,19 @@ export class HabitaUI {
   constructor(root: HTMLElement, scene: HabitaXRScene) {
     this.root = root;
     this.scene = scene;
+    pwaManager.start((payload) => {
+      void this.syncPwaStatusToServer(payload);
+    });
+    const detected = pwaManager.getSnapshot().platform;
+    this.pwaGuideTab = detected === 'ios' ? 'ios' : 'android';
     this.mount();
+    pwaManager.subscribe(() => {
+      this.renderPwaBanners();
+      if (this.mobileMenuOpen) this.renderMobileDrawer();
+      if (this.activePortal === 'user' && this.userSubTab === 'account') {
+        this.renderAccountView();
+      }
+    });
     this.initAuthSubscription();
     void this.loadPublicPlan();
   }
@@ -243,12 +264,15 @@ export class HabitaUI {
     this.serverPaymentConfirmedAt = null;
     this.managedUsers = [];
     this.billingSummary = null;
+    this.pwaMetrics = null;
+    this.pwaStandaloneSynced = false;
     this.totalProjectsCount = 0;
     this.savedProjects = [];
     this.savingTemplateIds.clear();
     this.projectsPanelOpen = false;
     this.renamingProjectId = null;
     this.homeView?.setSavedTemplateIds([]);
+    pwaManager.hydrateFromServer({ pwaInstalled: false, pwaNotificationsEnabled: false });
   }
 
   private mount() {
@@ -489,7 +513,94 @@ export class HabitaUI {
       'pointer-auto fixed top-16 left-1/2 z-50 -translate-x-1/2 max-w-[92vw] rounded-lg border border-[#165B68] bg-[#1D232A] px-4 py-2 text-xs font-medium text-white shadow-lg hidden';
     this.root.append(this.toastEl);
 
+    // 12. Discreet In-App PWA Update Banner
+    this.pwaBannerEl = document.createElement('div');
+    this.pwaBannerEl.setAttribute('role', 'status');
+    this.pwaBannerEl.className =
+      'pointer-auto fixed bottom-4 left-1/2 z-50 -translate-x-1/2 w-[min(440px,94vw)] rounded-xl border border-[#165B68] bg-[#1D232A] px-4 py-3 text-white shadow-xl hidden';
+    this.root.append(this.pwaBannerEl);
+
+    // 13. Subtle Offline Indicator
+    this.pwaOfflineBannerEl = document.createElement('div');
+    this.pwaOfflineBannerEl.setAttribute('role', 'status');
+    this.pwaOfflineBannerEl.className =
+      'pointer-auto fixed bottom-4 right-4 z-40 rounded-lg border border-[#C9A063] bg-[#FFF8EB] px-3 py-1.5 text-[11px] font-semibold text-[#7A4B11] shadow-md hidden';
+    this.pwaOfflineBannerEl.textContent = 'Sem ligação — a usar versão guardada';
+    this.root.append(this.pwaOfflineBannerEl);
+
+    this.renderPwaBanners();
     this.renderAll();
+  }
+
+  private renderPwaBanners() {
+    if (!this.pwaBannerEl || !this.pwaOfflineBannerEl) return;
+    const snap = pwaManager.getSnapshot();
+    this.pwaOfflineBannerEl.classList.toggle('hidden', !snap.isOffline);
+
+    const showUpdate = snap.updateReady && !this.pwaUpdateBannerDismissed;
+    this.pwaBannerEl.classList.toggle('hidden', !showUpdate);
+    if (!showUpdate) {
+      this.pwaBannerEl.innerHTML = '';
+      return;
+    }
+
+    this.pwaBannerEl.innerHTML = `
+      <div class="flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="text-xs font-semibold text-white">Nova atualização disponível</div>
+          <div class="text-[11px] text-[#C8D1D9]">Recarregue para aplicar as novidades do app.</div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            data-pwa-apply-update
+            class="min-h-[34px] rounded-lg bg-[#165B68] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1E7586] normal-case whitespace-nowrap"
+          >
+            Atualizar agora
+          </button>
+          <button
+            type="button"
+            data-pwa-dismiss-update
+            aria-label="Fechar aviso"
+            class="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#C8D1D9] hover:bg-white/10 hover:text-white"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+    `;
+    this.pwaBannerEl.querySelector('[data-pwa-apply-update]')?.addEventListener('click', () => {
+      pwaManager.applyUpdate();
+    });
+    this.pwaBannerEl.querySelector('[data-pwa-dismiss-update]')?.addEventListener('click', () => {
+      this.pwaUpdateBannerDismissed = true;
+      this.renderPwaBanners();
+    });
+  }
+
+  private async syncPwaStatusToServer(payload: PwaSyncPayload) {
+    if (!this.isSignedIn()) return;
+    try {
+      const res = await authFetch('/api/me/pwa-status', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        user?: { pwaInstalled?: boolean; pwaNotificationsEnabled?: boolean };
+      };
+      if (data.user) {
+        pwaManager.hydrateFromServer({
+          pwaInstalled: data.user.pwaInstalled,
+          pwaNotificationsEnabled: data.user.pwaNotificationsEnabled,
+        });
+      }
+      if (this.getAccessGate() === 'admin') {
+        void this.loadDbAdminOverview();
+      }
+    } catch {
+      // Non-fatal offline sync error
+    }
   }
 
   private async loadPublicPlan() {
@@ -618,6 +729,8 @@ export class HabitaUI {
           approvalStatus: 'pendente' | 'aprovado';
           selectedPaymentMethod?: PaymentMethod | null;
           paymentConfirmedAt?: string | null;
+          pwaInstalled?: boolean;
+          pwaNotificationsEnabled?: boolean;
         };
       };
       if (data.user) {
@@ -627,6 +740,21 @@ export class HabitaUI {
         this.serverApprovalStatus = data.user.approvalStatus;
         this.serverSelectedPaymentMethod = data.user.selectedPaymentMethod ?? null;
         this.serverPaymentConfirmedAt = data.user.paymentConfirmedAt ?? null;
+        pwaManager.hydrateFromServer({
+          pwaInstalled: data.user.pwaInstalled,
+          pwaNotificationsEnabled: data.user.pwaNotificationsEnabled,
+        });
+
+        // Report standalone app launches once per session for accurate Admin metrics
+        const snap = pwaManager.getSnapshot();
+        if (!this.pwaStandaloneSynced && snap.isStandalone) {
+          this.pwaStandaloneSynced = true;
+          void this.syncPwaStatusToServer({
+            installed: true,
+            platform: snap.platform,
+            eventType: 'standalone_open',
+          });
+        }
       }
     } catch {
       // Non-fatal before sign-in
@@ -643,6 +771,7 @@ export class HabitaUI {
         totalProjects?: number;
         paymentSettings?: PaymentSettings;
         billingSummary?: AdminBillingSummary;
+        pwaMetrics?: AdminPwaMetrics;
       };
       if (data.users) {
         this.managedUsers = data.users;
@@ -656,6 +785,9 @@ export class HabitaUI {
       }
       if (data.billingSummary) {
         this.billingSummary = data.billingSummary;
+      }
+      if (data.pwaMetrics) {
+        this.pwaMetrics = data.pwaMetrics;
       }
       this.refreshAdminView();
     } catch {
@@ -870,6 +1002,7 @@ export class HabitaUI {
       totalProjects: this.totalProjectsCount,
       paymentSettings: this.paymentSettings,
       billingSummary: this.billingSummary,
+      pwaMetrics: this.pwaMetrics,
       signedInEmail: this.getSignedInEmail(),
     });
   }
@@ -937,6 +1070,37 @@ export class HabitaUI {
       const divider = document.createElement('div');
       divider.className = 'my-2 border-t border-[#DED9CF]';
       stack.append(divider);
+    }
+
+    // Subtle mobile menu item for App Install / Status
+    const gate = this.getAccessGate();
+    if (gate === 'approved' || gate === 'admin') {
+      const snap = pwaManager.getSnapshot();
+      const installRow = document.createElement('button');
+      installRow.type = 'button';
+      installRow.className =
+        'min-h-[40px] w-full flex items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-[#2E3740] hover:bg-[#ECE8DF] normal-case';
+      const labelWrap = document.createElement('span');
+      labelWrap.className = 'flex items-center gap-2';
+      const dot = document.createElement('span');
+      dot.className = 'inline-block h-2 w-2 rounded-full shrink-0';
+      dot.style.backgroundColor = snap.isInstalled ? '#15803D' : '#DC2626';
+      const txt = document.createElement('span');
+      txt.textContent = snap.isInstalled ? 'App instalado' : 'Instalar App';
+      labelWrap.append(dot, txt);
+      const actionHint = document.createElement('span');
+      actionHint.className = 'text-[11px] font-semibold text-[#165B68]';
+      actionHint.textContent = snap.isInstalled ? 'Ver' : 'Como instalar';
+      installRow.append(labelWrap, actionHint);
+      installRow.addEventListener('click', () => {
+        this.mobileMenuOpen = false;
+        this.setPortal('user', 'account');
+        window.setTimeout(() => {
+          const card = this.accountViewEl.querySelector('[data-pwa-install-card]');
+          card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 80);
+      });
+      stack.append(installRow);
     }
 
     const signedRow = document.createElement('div');
@@ -3406,9 +3570,21 @@ export class HabitaUI {
     const signedName = this.getSignedInDisplayName();
     const signedEmail = this.getSignedInEmail() ?? '';
     const phone = this.serverPhone || this.emailUser?.phone || '—';
+    const pwa = pwaManager.getSnapshot();
+    const statusDotColor = pwa.isInstalled ? '#15803D' : '#DC2626';
+    const statusLabel = pwa.isInstalled
+      ? 'App instalado neste dispositivo'
+      : 'App ainda não instalado';
+    const notifStatusText = !pwa.notificationsSupported
+      ? 'Não suportadas neste navegador'
+      : pwa.notificationPermission === 'denied'
+        ? 'Bloqueadas nas definições do navegador'
+        : pwa.notificationsEnabled
+          ? 'Ativadas'
+          : 'Desativadas';
 
     this.accountViewEl.innerHTML = `
-      <div class="mx-auto max-w-3xl px-5 py-7 md:px-10 space-y-6">
+      <div class="mx-auto max-w-3xl px-4 py-6 sm:px-5 md:px-10 space-y-6">
         <div class="flex flex-wrap items-center justify-between gap-4 border-b border-[#DED9CF] pb-4">
           <div>
             <p class="font-mono-tech text-[11px] uppercase tracking-[0.14em] text-[#165B68]">
@@ -3421,7 +3597,7 @@ export class HabitaUI {
           </span>
         </div>
 
-        <div class="rounded-2xl border border-[#DED9CF] bg-white p-6 space-y-4">
+        <div class="rounded-2xl border border-[#DED9CF] bg-white p-5 sm:p-6 space-y-4">
           <h2 class="font-display text-base font-bold text-[#1D232A]">Seus Dados</h2>
           <div class="grid gap-3 sm:grid-cols-2 text-xs">
             <div class="rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-3.5 space-y-1">
@@ -3453,7 +3629,130 @@ export class HabitaUI {
             </button>
           </div>
         </div>
-        <div class="rounded-2xl border border-[#DED9CF] bg-white p-6 space-y-4">
+
+        <div data-pwa-install-card class="rounded-2xl border border-[#DED9CF] bg-white p-5 sm:p-6 space-y-4">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="space-y-1">
+              <h2 class="font-display text-base font-bold text-[#1D232A]">Instalar App (Habita Studio)</h2>
+              <p class="text-xs text-[#5A6570]">
+                Adicione o Habita Studio ao ecrã inicial para abrir mais rápido, em ecrã inteiro.
+              </p>
+            </div>
+            <div class="flex items-center gap-2 text-xs font-semibold ${pwa.isInstalled ? 'text-[#15803D]' : 'text-[#DC2626]'}">
+              <span class="inline-block h-2.5 w-2.5 rounded-full shrink-0" style="background-color: ${statusDotColor};"></span>
+              <span>${statusLabel}</span>
+            </div>
+          </div>
+
+          ${
+            pwa.canPromptInstall && !pwa.isInstalled
+              ? `<button
+                  type="button"
+                  data-pwa-prompt-install
+                  class="min-h-[44px] w-full sm:w-auto rounded-lg bg-[#165B68] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case"
+                >
+                  Instalar App Agora
+                </button>`
+              : ''
+          }
+
+          <div class="space-y-3 rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-4">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-[#2E3740]">Instruções de instalação</span>
+              <div class="flex items-center gap-1 rounded-lg bg-[#EAE5DA] p-1">
+                <button
+                  type="button"
+                  data-pwa-guide-tab="android"
+                  class="${
+                    this.pwaGuideTab === 'android'
+                      ? 'min-h-[30px] rounded-md bg-white px-3 py-1 text-[11px] font-semibold text-[#1D232A] normal-case'
+                      : 'min-h-[30px] rounded-md px-3 py-1 text-[11px] font-medium text-[#5A6570] normal-case'
+                  }"
+                >
+                  Android
+                </button>
+                <button
+                  type="button"
+                  data-pwa-guide-tab="ios"
+                  class="${
+                    this.pwaGuideTab === 'ios'
+                      ? 'min-h-[30px] rounded-md bg-white px-3 py-1 text-[11px] font-semibold text-[#1D232A] normal-case'
+                      : 'min-h-[30px] rounded-md px-3 py-1 text-[11px] font-medium text-[#5A6570] normal-case'
+                  }"
+                >
+                  iPhone / iOS
+                </button>
+              </div>
+            </div>
+
+            ${
+              this.pwaGuideTab === 'android'
+                ? `<ol class="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-[#3E4954]">
+                    <li>Abra esta página no navegador <strong>Chrome</strong>.</li>
+                    <li>Toque no menu <strong>⋮</strong> (três pontos no canto superior direito).</li>
+                    <li>Escolha <strong>Instalar aplicação</strong> ou <strong>Adicionar ao ecrã inicial</strong>.</li>
+                    <li>Confirme em <strong>Instalar</strong> e o ícone aparecerá junto às suas aplicações.</li>
+                  </ol>`
+                : `<ol class="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-[#3E4954]">
+                    <li>Abra esta página no navegador <strong>Safari</strong>.</li>
+                    <li>Toque no botão <strong>Partilhar</strong> (quadrado com seta para cima).</li>
+                    <li>Deslize para baixo e toque em <strong>Adicionar ao ecrã inicial</strong>.</li>
+                    <li>Toque em <strong>Adicionar</strong> no canto superior direito.</li>
+                  </ol>`
+            }
+
+            ${
+              !pwa.isInstalled
+                ? `<div class="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[#E5DFD2]">
+                    <span class="text-[11px] text-[#606B76]">Já adicionou manualmente pelo Safari ou Chrome?</span>
+                    <button
+                      type="button"
+                      data-pwa-manual-confirm
+                      class="min-h-[34px] rounded-lg border border-[#165B68] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#165B68] hover:bg-[#EEF6F8] normal-case"
+                    >
+                      Já adicionei ao ecrã inicial
+                    </button>
+                  </div>`
+                : ''
+            }
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-3 border-t border-[#EAE5DA] pt-4">
+            <div class="space-y-0.5 min-w-0">
+              <div class="text-xs font-semibold text-[#1D232A]">Notificações de atualização</div>
+              <div class="text-[11px] text-[#606B76]">
+                Estado: <strong class="${pwa.notificationsEnabled ? 'text-[#15803D]' : 'text-[#5A6570]'}">${notifStatusText}</strong>
+                · Avisos discretos quando sair uma nova versão.
+              </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              ${
+                pwa.notificationsSupported && pwa.notificationPermission !== 'denied'
+                  ? `<button
+                      type="button"
+                      data-pwa-toggle-notif
+                      class="min-h-[36px] rounded-lg border border-[#D4CFC4] ${
+                        pwa.notificationsEnabled
+                          ? 'bg-[#EEF6F8] border-[#165B68] text-[#165B68]'
+                          : 'bg-white text-[#1D232A] hover:bg-[#F5F2EB]'
+                      } px-3.5 py-1.5 text-xs font-semibold normal-case whitespace-nowrap"
+                    >
+                      ${pwa.notificationsEnabled ? 'Desativar' : 'Ativar'}
+                    </button>`
+                  : ''
+              }
+              <button
+                type="button"
+                data-pwa-check-update
+                class="min-h-[36px] rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-[#165B68] hover:bg-[#EEF6F8] normal-case whitespace-nowrap"
+              >
+                Procurar atualização
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="rounded-2xl border border-[#DED9CF] bg-white p-5 sm:p-6 space-y-4">
           <div>
             <h2 class="font-display text-base font-bold text-[#1D232A]">Segurança e Senha</h2>
             <p class="mt-1 text-xs leading-relaxed text-[#5A6570]">
@@ -3506,6 +3805,58 @@ export class HabitaUI {
         </div>
       </div>
     `;
+
+    // PWA Install & Notification bindings
+    this.accountViewEl.querySelectorAll<HTMLButtonElement>('[data-pwa-guide-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.pwaGuideTab;
+        if (next === 'android' || next === 'ios') {
+          this.pwaGuideTab = next;
+          this.renderAccountView();
+        }
+      });
+    });
+
+    this.accountViewEl.querySelector('[data-pwa-prompt-install]')?.addEventListener('click', async () => {
+      const outcome = await pwaManager.promptInstall();
+      if (outcome === 'accepted') {
+        this.showToast('Habita Studio instalado! A bolinha ficará verde.');
+      } else if (outcome === 'unavailable') {
+        this.showToast('Siga as instruções abaixo para instalar no seu dispositivo.');
+      }
+    });
+
+    this.accountViewEl.querySelector('[data-pwa-manual-confirm]')?.addEventListener('click', () => {
+      pwaManager.markManualInstalled();
+      this.showToast('Instalação confirmada neste dispositivo.');
+    });
+
+    this.accountViewEl.querySelector('[data-pwa-toggle-notif]')?.addEventListener('click', async () => {
+      if (pwaManager.getSnapshot().notificationsEnabled) {
+        pwaManager.disableUpdateNotifications();
+        this.showToast('Notificações de atualização desativadas.');
+      } else {
+        const result = await pwaManager.enableUpdateNotifications();
+        if (result === 'granted') {
+          this.showToast('Notificações de atualização ativadas!');
+        } else if (result === 'denied') {
+          this.showToast('Permissão bloqueada. Ative nas definições do navegador.');
+        } else {
+          this.showToast('Este navegador não suporta notificações.');
+        }
+      }
+    });
+
+    this.accountViewEl.querySelector('[data-pwa-check-update]')?.addEventListener('click', async () => {
+      await pwaManager.checkForUpdate();
+      if (pwaManager.getSnapshot().updateReady) {
+        this.pwaUpdateBannerDismissed = false;
+        this.renderPwaBanners();
+        this.showToast('Nova atualização pronta! Toque em "Atualizar agora".');
+      } else {
+        this.showToast('Já está a utilizar a versão mais recente.');
+      }
+    });
 
     const eyeOpenSvg = `<svg viewBox="0 0 24 24" class="h-4.5 w-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
     const eyeOffSvg = `<svg viewBox="0 0 24 24" class="h-4.5 w-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.52 13.52 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>`;

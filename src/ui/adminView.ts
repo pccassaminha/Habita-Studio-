@@ -61,6 +61,46 @@ export interface AdminBillingSummary {
   entries: AdminBillingEntryRow[];
 }
 
+export interface AdminPwaUserRow {
+  id: number;
+  email: string;
+  displayName: string;
+  phone: string;
+  role: string;
+  approvalStatus: string;
+  pwaInstalled: boolean;
+  pwaPlatform: string;
+  pwaInstalledAt: string | null;
+  pwaLastSeenAt: string | null;
+  pwaNotificationsEnabled: boolean;
+}
+
+export interface AdminPwaEventRow {
+  id: number;
+  userId: number;
+  userName: string;
+  userEmail: string;
+  eventType: string;
+  platform: string;
+  createdAt: string;
+}
+
+export interface AdminPwaMetrics {
+  totalUsers: number;
+  installedCount: number;
+  notInstalledCount: number;
+  installRate: number;
+  notificationsEnabledCount: number;
+  byPlatform: {
+    android: number;
+    ios: number;
+    desktop: number;
+    desconhecido: number;
+  };
+  users: AdminPwaUserRow[];
+  recentEvents: AdminPwaEventRow[];
+}
+
 export interface AdminViewCallbacks {
   onToggleUserApproval: (
     user: AdminUserRow,
@@ -86,7 +126,18 @@ export interface AdminViewCallbacks {
   onOpenUserArea: () => void;
 }
 
-type AdminTab = 'billing' | 'pending' | 'archived' | 'active' | 'settings';
+type AdminTab = 'billing' | 'pending' | 'archived' | 'active' | 'pwa' | 'settings';
+
+const EMPTY_PWA_METRICS: AdminPwaMetrics = {
+  totalUsers: 0,
+  installedCount: 0,
+  notInstalledCount: 0,
+  installRate: 0,
+  notificationsEnabledCount: 0,
+  byPlatform: { android: 0, ios: 0, desktop: 0, desconhecido: 0 },
+  users: [],
+  recentEvents: [],
+};
 
 const EMPTY_BILLING: AdminBillingSummary = {
   totalBilledKz: 0,
@@ -113,6 +164,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     totalProjects: number;
     paymentSettings: PaymentSettings;
     billingSummary?: AdminBillingSummary | null;
+    pwaMetrics?: AdminPwaMetrics | null;
     signedInEmail: string | null;
   }) => void;
 } {
@@ -124,6 +176,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   let activeTab: AdminTab = 'billing';
   let billingPeriod: 'month' | 'all' = 'month';
   let searchQuery = '';
+  let pwaFilter: 'all' | 'installed' | 'not_installed' = 'all';
 
   let modalMode: 'none' | 'create_user' | 'reset_password' | 'approve_user' | 'delete_archived' =
     'none';
@@ -134,6 +187,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     totalProjects: 0,
     paymentSettings: { ...DEFAULT_PAYMENT_SETTINGS } as PaymentSettings,
     billingSummary: EMPTY_BILLING as AdminBillingSummary,
+    pwaMetrics: EMPTY_PWA_METRICS as AdminPwaMetrics,
     signedInEmail: null as string | null,
   };
 
@@ -1089,15 +1143,17 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     topBar.append(titleBox, actions);
     container.append(topBar);
 
-    // 4 well-separated Tabs
+    // Tabs
     const tabBar = document.createElement('div');
     tabBar.className = 'flex items-center gap-2 overflow-x-auto pb-1';
     tabBar.setAttribute('role', 'tablist');
+    const pwaInstalledTotal = currentState.pwaMetrics.installedCount;
     const tabs: { id: AdminTab; label: string }[] = [
       { id: 'billing', label: 'Faturamento' },
       { id: 'pending', label: `Aprovações Pendentes (${pendingUsers.length})` },
       { id: 'archived', label: `Arquivados (${archivedUsers.length})` },
       { id: 'active', label: `Clientes Ativos (${activeUsers.length})` },
+      { id: 'pwa', label: `App & Instalações (${pwaInstalledTotal})` },
       { id: 'settings', label: 'Configurações' },
     ];
     for (const t of tabs) {
@@ -1118,6 +1174,265 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     }
     container.append(tabBar);
 
+    const renderPwaTab = (host: HTMLElement) => {
+      const m = currentState.pwaMetrics;
+      const platformLabel = (p: string): string => {
+        if (p === 'android') return 'Android';
+        if (p === 'ios') return 'iOS (iPhone/iPad)';
+        if (p === 'desktop') return 'Computador';
+        return 'Não identificado';
+      };
+      const eventLabel = (ev: string): string => {
+        if (ev === 'installed') return 'Instalou o app';
+        if (ev === 'standalone_open') return 'Abriu pelo app instalado';
+        if (ev === 'manual_install_confirm') return 'Confirmou instalação (iOS/ecrã inicial)';
+        if (ev === 'notifications_enabled') return 'Ativou notificações';
+        if (ev === 'notifications_disabled') return 'Desativou notificações';
+        return ev;
+      };
+
+      const intro = document.createElement('div');
+      intro.innerHTML = `
+        <h2 class="font-display text-base font-bold text-[#1D232A]">Instalações do Aplicativo (PWA)</h2>
+        <p class="text-xs text-[#606B76]">Acompanhe quem já instalou o Habita Studio no telemóvel ou computador, dispositivo e histórico.</p>
+      `;
+      host.append(intro);
+
+      // Summary KPI Cards
+      const kpiGrid = document.createElement('div');
+      kpiGrid.className = 'grid gap-4 sm:grid-cols-2 lg:grid-cols-4';
+      const kpis: Array<{
+        label: string;
+        value: string;
+        hint: string;
+        dotColor?: string;
+        accent: string;
+      }> = [
+        {
+          label: 'Total de Utilizadores',
+          value: String(m.totalUsers),
+          hint: `${m.notificationsEnabledCount} com notificações ativas`,
+          accent: 'text-[#1D232A]',
+        },
+        {
+          label: 'App Instalado',
+          value: String(m.installedCount),
+          hint: 'Clientes que instalaram',
+          dotColor: '#15803D',
+          accent: 'text-[#15803D]',
+        },
+        {
+          label: 'Ainda Não Instalado',
+          value: String(m.notInstalledCount),
+          hint: 'Apenas no navegador',
+          dotColor: '#DC2626',
+          accent: 'text-[#DC2626]',
+        },
+        {
+          label: 'Taxa de Instalação',
+          value: `${m.installRate}%`,
+          hint: 'Conversão para o app',
+          accent: 'text-[#165B68]',
+        },
+      ];
+      for (const kpi of kpis) {
+        const card = document.createElement('div');
+        card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5';
+        const l = document.createElement('div');
+        l.className = 'flex items-center gap-2 font-mono-tech text-[11px] uppercase text-[#606B76]';
+        if (kpi.dotColor) {
+          const dot = document.createElement('span');
+          dot.className = 'inline-block h-2.5 w-2.5 rounded-full shrink-0';
+          dot.style.backgroundColor = kpi.dotColor;
+          l.append(dot);
+        }
+        const lt = document.createElement('span');
+        lt.textContent = kpi.label;
+        l.append(lt);
+        const v = document.createElement('div');
+        v.className = `mt-2 font-display text-2xl font-bold tabular-nums ${kpi.accent}`;
+        v.textContent = kpi.value;
+        const h = document.createElement('div');
+        h.className = 'mt-1 text-[11px] text-[#6A7580]';
+        h.textContent = kpi.hint;
+        card.append(l, v, h);
+        kpiGrid.append(card);
+      }
+      host.append(kpiGrid);
+
+      // Device breakdown + Filters
+      const grid = document.createElement('div');
+      grid.className = 'grid gap-6 lg:grid-cols-12 items-start';
+
+      const listCard = document.createElement('div');
+      listCard.className =
+        'lg:col-span-8 rounded-2xl border border-[#DED9CF] bg-white p-4 sm:p-6 space-y-4 min-w-0';
+
+      const listHeader = document.createElement('div');
+      listHeader.className = 'flex flex-col sm:flex-row sm:items-center justify-between gap-3';
+      const lhTitle = document.createElement('div');
+      lhTitle.innerHTML = `
+        <h3 class="font-display text-base font-bold text-[#1D232A]">Estado por Utilizador</h3>
+        <p class="text-xs text-[#606B76]">Bolinha verde = instalado · Bolinha vermelha = ainda não instalado.</p>
+      `;
+
+      const filterBar = document.createElement('div');
+      filterBar.className = 'flex flex-wrap items-center gap-1.5 rounded-lg bg-[#EFECE5] p-1';
+      for (const opt of [
+        { id: 'all' as const, label: `Todos (${m.users.length})` },
+        { id: 'installed' as const, label: `Instalados (${m.installedCount})` },
+        { id: 'not_installed' as const, label: `Não instalados (${m.notInstalledCount})` },
+      ]) {
+        const fb = document.createElement('button');
+        fb.type = 'button';
+        fb.className =
+          pwaFilter === opt.id
+            ? 'min-h-[34px] rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1D232A] normal-case whitespace-nowrap'
+            : 'min-h-[34px] rounded-md px-2.5 py-1 text-[11px] font-medium text-[#55606B] normal-case whitespace-nowrap';
+        fb.textContent = opt.label;
+        fb.addEventListener('click', () => {
+          pwaFilter = opt.id;
+          render();
+        });
+        filterBar.append(fb);
+      }
+      listHeader.append(lhTitle, filterBar);
+      listCard.append(listHeader);
+
+      const filtered = m.users.filter((u) => {
+        if (pwaFilter === 'installed' && !u.pwaInstalled) return false;
+        if (pwaFilter === 'not_installed' && u.pwaInstalled) return false;
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'py-8 text-center text-xs text-[#606B76] border-t border-[#EAE5DA]';
+        empty.textContent = 'Nenhum utilizador encontrado neste filtro.';
+        listCard.append(empty);
+      } else {
+        // Mobile cards + Desktop table layout
+        const mobileList = document.createElement('ul');
+        mobileList.className = 'divide-y divide-[#EAE5DA] border-t border-[#EAE5DA]';
+        for (const u of filtered) {
+          const li = document.createElement('li');
+          li.className = 'py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5';
+
+          const left = document.createElement('div');
+          left.className = 'flex items-start gap-2.5 min-w-0';
+          const dot = document.createElement('span');
+          dot.className = 'mt-1.5 inline-block h-2.5 w-2.5 rounded-full shrink-0';
+          dot.style.backgroundColor = u.pwaInstalled ? '#15803D' : '#DC2626';
+          dot.setAttribute('aria-label', u.pwaInstalled ? 'App instalado' : 'App não instalado');
+
+          const info = document.createElement('div');
+          info.className = 'min-w-0 space-y-0.5';
+          const name = document.createElement('div');
+          name.className = 'text-sm font-semibold text-[#1D232A] truncate';
+          name.textContent = u.displayName || u.email;
+          const contact = document.createElement('div');
+          contact.className = 'text-xs text-[#606B76] truncate';
+          contact.textContent = u.phone ? `${u.email} · ${u.phone}` : u.email;
+          const meta = document.createElement('div');
+          meta.className = 'flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#5A6570]';
+          const stateTxt = u.pwaInstalled ? 'Instalado' : 'Não instalado';
+          const instDate = u.pwaInstalledAt ? formatTimestamp(u.pwaInstalledAt) : '—';
+          const lastSeen = u.pwaLastSeenAt ? formatTimestamp(u.pwaLastSeenAt) : '—';
+          meta.textContent = `${stateTxt} · ${platformLabel(u.pwaPlatform)} · Instalação: ${instDate} · Último acesso: ${lastSeen}`;
+          info.append(name, contact, meta);
+          left.append(dot, info);
+
+          const right = document.createElement('div');
+          right.className = 'flex items-center gap-2 pl-5 sm:pl-0 shrink-0 text-[11px]';
+          const notifBadge = document.createElement('span');
+          notifBadge.className = u.pwaNotificationsEnabled
+            ? 'font-mono-tech font-semibold text-[#165B68] whitespace-nowrap'
+            : 'font-mono-tech text-[#828B94] whitespace-nowrap';
+          notifBadge.textContent = u.pwaNotificationsEnabled ? 'Notif. ativas' : 'Sem notif.';
+          right.append(notifBadge);
+
+          li.append(left, right);
+          mobileList.append(li);
+        }
+        listCard.append(mobileList);
+      }
+
+      // Right column: Device breakdown + Event history
+      const side = document.createElement('aside');
+      side.className = 'lg:col-span-4 space-y-5 min-w-0';
+
+      const breakCard = document.createElement('div');
+      breakCard.className = 'rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 space-y-3.5';
+      const bh = document.createElement('div');
+      bh.className = 'font-mono-tech text-[11px] uppercase text-[#165B68]';
+      bh.textContent = 'Por Dispositivo (Instalados)';
+      breakCard.append(bh);
+
+      const platforms = [
+        { label: 'Android', count: m.byPlatform.android },
+        { label: 'iOS (iPhone / iPad)', count: m.byPlatform.ios },
+        { label: 'Computador (Desktop)', count: m.byPlatform.desktop },
+        { label: 'Outro', count: m.byPlatform.desconhecido },
+      ];
+      for (const p of platforms) {
+        const pct = m.installedCount > 0 ? Math.round((p.count / m.installedCount) * 100) : 0;
+        const row = document.createElement('div');
+        row.className = 'space-y-1';
+        const top = document.createElement('div');
+        top.className = 'flex items-center justify-between text-xs';
+        const lbl = document.createElement('span');
+        lbl.className = 'font-medium text-[#2E3740]';
+        lbl.textContent = p.label;
+        const val = document.createElement('span');
+        val.className = 'font-mono-tech font-bold text-[#1D232A] tabular-nums';
+        val.textContent = `${p.count} (${pct}%)`;
+        top.append(lbl, val);
+        const bar = document.createElement('div');
+        bar.className = 'h-2 w-full rounded-full bg-[#E8E2D7] overflow-hidden';
+        const fill = document.createElement('div');
+        fill.className = 'h-full rounded-full bg-[#165B68]';
+        fill.style.width = `${pct}%`;
+        bar.append(fill);
+        row.append(top, bar);
+        breakCard.append(row);
+      }
+      side.append(breakCard);
+
+      const evCard = document.createElement('div');
+      evCard.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 space-y-3';
+      const eh = document.createElement('div');
+      eh.className = 'font-mono-tech text-[11px] uppercase text-[#165B68]';
+      eh.textContent = 'Histórico Recente';
+      evCard.append(eh);
+
+      const evList = document.createElement('ul');
+      evList.className = 'divide-y divide-[#EFECE4] max-h-80 overflow-y-auto';
+      if (m.recentEvents.length === 0) {
+        const emptyEv = document.createElement('li');
+        emptyEv.className = 'py-4 text-xs text-[#606B76]';
+        emptyEv.textContent = 'Ainda sem eventos de instalação registados.';
+        evList.append(emptyEv);
+      } else {
+        for (const ev of m.recentEvents.slice(0, 20)) {
+          const li = document.createElement('li');
+          li.className = 'py-2.5 space-y-0.5 text-xs';
+          const who = document.createElement('div');
+          who.className = 'font-semibold text-[#1D232A] truncate';
+          who.textContent = ev.userName || ev.userEmail;
+          const desc = document.createElement('div');
+          desc.className = 'text-[11px] text-[#5A6570]';
+          desc.textContent = `${eventLabel(ev.eventType)} · ${platformLabel(ev.platform)} · ${formatTimestamp(ev.createdAt)}`;
+          li.append(who, desc);
+          evList.append(li);
+        }
+      }
+      evCard.append(evList);
+      side.append(evCard);
+
+      grid.append(listCard, side);
+      host.append(grid);
+    };
+
     if (activeTab === 'billing') {
       renderBillingTab(container);
     } else if (activeTab === 'pending') {
@@ -1126,6 +1441,8 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       renderUserRows(container, archivedUsers, 'archived');
     } else if (activeTab === 'active') {
       renderUserRows(container, activeUsers, 'active');
+    } else if (activeTab === 'pwa') {
+      renderPwaTab(container);
     } else {
       renderSettingsTab(container);
     }
@@ -1144,6 +1461,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       currentState = {
         ...next,
         billingSummary: next.billingSummary ?? EMPTY_BILLING,
+        pwaMetrics: next.pwaMetrics ?? EMPTY_PWA_METRICS,
       };
       render();
     },

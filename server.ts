@@ -12,18 +12,22 @@ import {
   deleteArchivedUserTransaction,
   deleteProjectForUid,
   findEmailUserForLogin,
+  getAdminPwaMetrics,
   getBillingSummary,
   getOrCreateUser,
   getPaymentSettings,
   listAllUsers,
   listProjectsForUid,
   recordUserPaymentConfirmation,
+  recordUserPwaStatus,
   registerEmailUser,
   savePaymentSettings,
   setUserApprovalStatus,
   updateProjectForUid,
   updateUserDriveFolder,
   updateUserPasswordHash,
+  type PwaEventType,
+  type PwaPlatform,
 } from './src/db/queries.ts';
 import {
   normalizeOneLineName,
@@ -337,6 +341,56 @@ function registerRoutes() {
     }
   });
 
+  app.post('/api/me/pwa-status', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        req.user!.name ?? '',
+      );
+
+      const allowedPlatforms = new Set<PwaPlatform>(['android', 'ios', 'desktop', 'desconhecido']);
+      const allowedEvents = new Set<PwaEventType>([
+        'installed',
+        'standalone_open',
+        'manual_install_confirm',
+        'notifications_enabled',
+        'notifications_disabled',
+      ]);
+
+      const rawPlatform = typeof req.body?.platform === 'string' ? req.body.platform.trim() : '';
+      const rawEvent = typeof req.body?.eventType === 'string' ? req.body.eventType.trim() : '';
+
+      const platform = allowedPlatforms.has(rawPlatform as PwaPlatform)
+        ? (rawPlatform as PwaPlatform)
+        : undefined;
+      const eventType = allowedEvents.has(rawEvent as PwaEventType)
+        ? (rawEvent as PwaEventType)
+        : undefined;
+      const installed =
+        typeof req.body?.installed === 'boolean' ? req.body.installed : undefined;
+      const notificationsEnabled =
+        typeof req.body?.notificationsEnabled === 'boolean'
+          ? req.body.notificationsEnabled
+          : undefined;
+
+      const updated = await recordUserPwaStatus({
+        uid: req.user!.uid,
+        installed,
+        platform,
+        notificationsEnabled,
+        eventType,
+      });
+
+      res.json({ user: updated });
+    } catch (error: unknown) {
+      console.error('POST /api/me/pwa-status failed:', error);
+      const message =
+        error instanceof Error ? error.message : 'Erro ao registrar estado do aplicativo.';
+      res.status(500).json({ error: message });
+    }
+  });
+
   // =========================================================================
   // Admin User Approval & Payment/WhatsApp Settings (Admin Role Required)
   // =========================================================================
@@ -348,15 +402,37 @@ function registerRoutes() {
         return;
       }
       const settings = await getPaymentSettings();
-      const [userRows, totalProjects, billingSummary] = await Promise.all([
+      const [userRows, totalProjects, billingSummary, pwaMetrics] = await Promise.all([
         listAllUsers(),
         countAllProjects(),
         getBillingSummary(settings.planPriceKz),
+        getAdminPwaMetrics(),
       ]);
-      res.json({ users: userRows, totalProjects, paymentSettings: settings, billingSummary });
+      res.json({
+        users: userRows,
+        totalProjects,
+        paymentSettings: settings,
+        billingSummary,
+        pwaMetrics,
+      });
     } catch (error: unknown) {
       console.error('GET /api/admin/overview failed:', error);
       res.status(500).json({ error: 'Erro ao carregar resumo administrativo.' });
+    }
+  });
+
+  app.get('/api/admin/pwa-metrics', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (me.role !== 'admin') {
+        res.status(403).json({ error: 'Acesso restrito a administradores.' });
+        return;
+      }
+      const pwaMetrics = await getAdminPwaMetrics();
+      res.json({ pwaMetrics });
+    } catch (error: unknown) {
+      console.error('GET /api/admin/pwa-metrics failed:', error);
+      res.status(500).json({ error: 'Erro ao carregar métricas de instalação.' });
     }
   });
 

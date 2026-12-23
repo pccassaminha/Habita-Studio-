@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from './index.ts';
-import { billingEntries, paymentSettings, projects, users } from './schema.ts';
+import { appInstallEvents, billingEntries, paymentSettings, projects, users } from './schema.ts';
 import {
   DEFAULT_PAYMENT_SETTINGS,
   type PaymentMethod,
@@ -23,6 +23,11 @@ const SAFE_USER_COLUMNS = {
   paymentConfirmedAt: users.paymentConfirmedAt,
   paymentReference: users.paymentReference,
   driveFolderId: users.driveFolderId,
+  pwaInstalled: users.pwaInstalled,
+  pwaPlatform: users.pwaPlatform,
+  pwaInstalledAt: users.pwaInstalledAt,
+  pwaLastSeenAt: users.pwaLastSeenAt,
+  pwaNotificationsEnabled: users.pwaNotificationsEnabled,
   createdAt: users.createdAt,
   updatedAt: users.updatedAt,
 };
@@ -772,5 +777,203 @@ export async function savePaymentSettings(next: PaymentSettings): Promise<Paymen
   } catch (error) {
     console.error('Database savePaymentSettings failed:', error);
     throw new Error('Não foi possível salvar as configurações de pagamento.', { cause: error });
+  }
+}
+
+export type PwaPlatform = 'android' | 'ios' | 'desktop' | 'desconhecido';
+export type PwaEventType =
+  | 'installed'
+  | 'standalone_open'
+  | 'manual_install_confirm'
+  | 'notifications_enabled'
+  | 'notifications_disabled';
+
+export interface AdminPwaUserRow {
+  id: number;
+  email: string;
+  displayName: string;
+  phone: string;
+  role: string;
+  approvalStatus: string;
+  pwaInstalled: boolean;
+  pwaPlatform: PwaPlatform | string;
+  pwaInstalledAt: Date | string | null;
+  pwaLastSeenAt: Date | string | null;
+  pwaNotificationsEnabled: boolean;
+}
+
+export interface AdminPwaEventRow {
+  id: number;
+  userId: number;
+  userName: string;
+  userEmail: string;
+  eventType: PwaEventType | string;
+  platform: PwaPlatform | string;
+  createdAt: Date | string;
+}
+
+export interface AdminPwaMetrics {
+  totalUsers: number;
+  installedCount: number;
+  notInstalledCount: number;
+  installRate: number;
+  notificationsEnabledCount: number;
+  byPlatform: {
+    android: number;
+    ios: number;
+    desktop: number;
+    desconhecido: number;
+  };
+  users: AdminPwaUserRow[];
+  recentEvents: AdminPwaEventRow[];
+}
+
+export async function recordUserPwaStatus(params: {
+  uid: string;
+  installed?: boolean;
+  platform?: PwaPlatform;
+  notificationsEnabled?: boolean;
+  eventType?: PwaEventType;
+}) {
+  try {
+    const existingRows = await db
+      .select(SAFE_USER_COLUMNS)
+      .from(users)
+      .where(eq(users.uid, params.uid))
+      .limit(1);
+
+    const existing = existingRows[0];
+    if (!existing) return null;
+
+    const now = new Date();
+    const nextInstalled =
+      typeof params.installed === 'boolean'
+        ? params.installed || existing.pwaInstalled
+        : existing.pwaInstalled;
+    const nextPlatform: PwaPlatform =
+      params.platform && params.platform !== 'desconhecido'
+        ? params.platform
+        : (existing.pwaPlatform as PwaPlatform) || 'desconhecido';
+    const nextNotifications =
+      typeof params.notificationsEnabled === 'boolean'
+        ? params.notificationsEnabled
+        : existing.pwaNotificationsEnabled;
+
+    const updatedRows = await db
+      .update(users)
+      .set({
+        pwaInstalled: nextInstalled,
+        pwaPlatform: nextPlatform,
+        pwaInstalledAt:
+          nextInstalled && !existing.pwaInstalledAt ? now : existing.pwaInstalledAt,
+        pwaLastSeenAt: now,
+        pwaNotificationsEnabled: nextNotifications,
+        updatedAt: now,
+      })
+      .where(eq(users.id, existing.id))
+      .returning(SAFE_USER_COLUMNS);
+
+    if (params.eventType) {
+      await db.insert(appInstallEvents).values({
+        userId: existing.id,
+        eventType: params.eventType,
+        platform: nextPlatform,
+        createdAt: now,
+      });
+    }
+
+    return updatedRows[0] ?? null;
+  } catch (error) {
+    console.error('Database recordUserPwaStatus failed:', error);
+    throw new Error('Não foi possível atualizar o estado do aplicativo.', { cause: error });
+  }
+}
+
+export async function getAdminPwaMetrics(): Promise<AdminPwaMetrics> {
+  try {
+    const [allUsers, eventRows] = await Promise.all([
+      listAllUsers(),
+      db
+        .select({
+          id: appInstallEvents.id,
+          userId: appInstallEvents.userId,
+          userName: users.displayName,
+          userEmail: users.email,
+          eventType: appInstallEvents.eventType,
+          platform: appInstallEvents.platform,
+          createdAt: appInstallEvents.createdAt,
+        })
+        .from(appInstallEvents)
+        .innerJoin(users, eq(appInstallEvents.userId, users.id))
+        .orderBy(desc(appInstallEvents.createdAt))
+        .limit(80),
+    ]);
+
+    const clientUsers = allUsers.filter((u) => u.role !== 'admin');
+    const installedUsers = clientUsers.filter((u) => u.pwaInstalled);
+    const totalUsers = clientUsers.length;
+    const installedCount = installedUsers.length;
+    const notInstalledCount = Math.max(0, totalUsers - installedCount);
+    const installRate = totalUsers > 0 ? Math.round((installedCount / totalUsers) * 100) : 0;
+    const notificationsEnabledCount = clientUsers.filter((u) => u.pwaNotificationsEnabled).length;
+
+    const byPlatform = {
+      android: 0,
+      ios: 0,
+      desktop: 0,
+      desconhecido: 0,
+    };
+
+    for (const u of installedUsers) {
+      if (u.pwaPlatform === 'android') byPlatform.android += 1;
+      else if (u.pwaPlatform === 'ios') byPlatform.ios += 1;
+      else if (u.pwaPlatform === 'desktop') byPlatform.desktop += 1;
+      else byPlatform.desconhecido += 1;
+    }
+
+    const mappedUsers: AdminPwaUserRow[] = clientUsers.map((u) => ({
+      id: u.id,
+      email: u.email,
+      displayName: u.displayName,
+      phone: u.phone,
+      role: u.role,
+      approvalStatus: u.approvalStatus,
+      pwaInstalled: Boolean(u.pwaInstalled),
+      pwaPlatform: u.pwaPlatform || 'desconhecido',
+      pwaInstalledAt: u.pwaInstalledAt,
+      pwaLastSeenAt: u.pwaLastSeenAt,
+      pwaNotificationsEnabled: Boolean(u.pwaNotificationsEnabled),
+    }));
+
+    // Sort installed users most recently active first, then not installed
+    mappedUsers.sort((a, b) => {
+      if (a.pwaInstalled !== b.pwaInstalled) return a.pwaInstalled ? -1 : 1;
+      const tA = a.pwaLastSeenAt ? new Date(a.pwaLastSeenAt).getTime() : 0;
+      const tB = b.pwaLastSeenAt ? new Date(b.pwaLastSeenAt).getTime() : 0;
+      return tB - tA;
+    });
+
+    return {
+      totalUsers,
+      installedCount,
+      notInstalledCount,
+      installRate,
+      notificationsEnabledCount,
+      byPlatform,
+      users: mappedUsers,
+      recentEvents: eventRows,
+    };
+  } catch (error) {
+    console.error('Database getAdminPwaMetrics failed:', error);
+    return {
+      totalUsers: 0,
+      installedCount: 0,
+      notInstalledCount: 0,
+      installRate: 0,
+      notificationsEnabledCount: 0,
+      byPlatform: { android: 0, ios: 0, desktop: 0, desconhecido: 0 },
+      users: [],
+      recentEvents: [],
+    };
   }
 }

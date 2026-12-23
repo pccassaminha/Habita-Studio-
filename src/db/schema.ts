@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { boolean, integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -15,6 +15,11 @@ export const users = pgTable('users', {
   paymentConfirmedAt: timestamp('payment_confirmed_at'),
   paymentReference: text('payment_reference').notNull().default(''),
   driveFolderId: text('drive_folder_id').notNull().default(''),
+  pwaInstalled: boolean('pwa_installed').notNull().default(false),
+  pwaPlatform: text('pwa_platform').notNull().default('desconhecido'),
+  pwaInstalledAt: timestamp('pwa_installed_at'),
+  pwaLastSeenAt: timestamp('pwa_last_seen_at'),
+  pwaNotificationsEnabled: boolean('pwa_notifications_enabled').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
@@ -72,9 +77,20 @@ export const billingEntries = pgTable('billing_entries', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
+export const appInstallEvents = pgTable('app_install_events', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  eventType: text('event_type').notNull(),
+  platform: text('platform').notNull().default('desconhecido'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   projects: many(projects),
   billingEntries: many(billingEntries),
+  appInstallEvents: many(appInstallEvents),
 }));
 
 export const projectsRelations = relations(projects, ({ one }) => ({
@@ -87,6 +103,13 @@ export const projectsRelations = relations(projects, ({ one }) => ({
 export const billingEntriesRelations = relations(billingEntries, ({ one }) => ({
   user: one(users, {
     fields: [billingEntries.userId],
+    references: [users.id],
+  }),
+}));
+
+export const appInstallEventsRelations = relations(appInstallEvents, ({ one }) => ({
+  user: one(users, {
+    fields: [appInstallEvents.userId],
     references: [users.id],
   }),
 }));
