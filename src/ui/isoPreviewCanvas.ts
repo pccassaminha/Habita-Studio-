@@ -1647,6 +1647,17 @@ export class IsoPreviewCanvas {
                 this.drawWindowBay(c, q, 0.08, 0.3, 0.26, 0.82, 2, 'glass');
                 this.drawFrontDoor(c, q, 0.42, 0.58, 0.24, 1.0);
                 this.drawWindowBay(c, q, 0.7, 0.92, 0.26, 0.82, 2, 'glass');
+              } else if (archStyle === 'dubai') {
+                // Dubai contemporary villa: crisp white stucco + brushed champagne-gold mashrabiya screen + panoramic Majlis glass
+                const band = [bilerpQuad(q, 0.02, 0.04), bilerpQuad(q, 0.02, 0.1), bilerpQuad(q, 0.98, 0.1), bilerpQuad(q, 0.98, 0.04)];
+                fillPoly(c, band, '#C59B52', '#8B6F43', 0.4);
+                this.drawFrontDoor(c, q, 0.1, 0.25, 0.2, 1.0);
+                this.drawWindowBay(c, q, 0.3, 0.68, 0.14, 0.96, 3, 'glass');
+                for (let sl = 0; sl < 6; sl++) {
+                  const su = 0.73 + sl * 0.038;
+                  const slat = [bilerpQuad(q, su, 0.12), bilerpQuad(q, su, 0.98), bilerpQuad(q, su + 0.016, 0.98), bilerpQuad(q, su + 0.016, 0.12)];
+                  fillPoly(c, slat, '#C59B52', '#7A5E35', 0.3);
+                }
               } else {
                 // Contemporary residential villa facade: timber feature panel + front door + wide sliding glass living wall
                 this.drawTimberPanel(c, q, 0.05, 0.34, 0.08, 1.0, true);
@@ -1900,6 +1911,47 @@ export class IsoPreviewCanvas {
           scale,
           'x',
           true,
+        );
+      } else if (archStyle === 'dubai') {
+        // Stepped white & champagne-gold Dubai luxury parapet roof with penthouse canopy
+        this.addArchBox(
+          items,
+          footCx,
+          roofY,
+          footCz,
+          rw + 0.8,
+          0.34,
+          rd + 0.8,
+          { topColor: '#EFE7D8', wallColor: '#FAF8F3' },
+          originX,
+          originY,
+          scale,
+        );
+        this.addArchBox(
+          items,
+          footCx,
+          roofY + 0.34,
+          footCz,
+          rw + 0.92,
+          0.1,
+          rd + 0.92,
+          { topColor: '#D4B06A', wallColor: '#B88D44' },
+          originX,
+          originY,
+          scale,
+        );
+        this.addArchBox(
+          items,
+          footCx + rw * 0.08,
+          roofY + 0.44,
+          footCz - rd * 0.06,
+          rw * 0.54,
+          0.26,
+          rd * 0.42,
+          { topColor: '#F5EFE2', wallColor: '#E8DFCE' },
+          originX,
+          originY,
+          scale,
         );
       } else if (archStyle === 'mediterraneo') {
         // Warm terracotta barrel-tile hip roof with overhanging eaves

@@ -343,6 +343,45 @@ export async function listAllUsers() {
   }
 }
 
+export async function listUsersLight() {
+  try {
+    return await db
+      .select({
+        id: users.id,
+        email: users.email,
+        displayName: users.displayName,
+        phone: users.phone,
+        authProvider: users.authProvider,
+        role: users.role,
+        approvalStatus: users.approvalStatus,
+        selectedPaymentMethod: users.selectedPaymentMethod,
+        paymentConfirmedAt: users.paymentConfirmedAt,
+        pwaInstalled: users.pwaInstalled,
+      })
+      .from(users)
+      .orderBy(desc(users.createdAt))
+      .limit(300);
+  } catch (error) {
+    console.error('Database listUsersLight failed:', error);
+    throw new Error('Não foi possível listar os usuários básicos.', { cause: error });
+  }
+}
+
+export async function getAdminBootstrap() {
+  const [userRows, totalProjects] = await Promise.all([
+    listUsersLight(),
+    countAllProjects(),
+  ]);
+  const pwaInstalledCount = userRows.filter(
+    (u) => u.role !== 'admin' && Boolean(u.pwaInstalled),
+  ).length;
+  return {
+    users: userRows,
+    totalProjects,
+    pwaInstalledCount,
+  };
+}
+
 export async function setUserApprovalStatus(
   userId: number,
   approvalStatus: 'pendente' | 'aprovado' | 'arquivado',

@@ -22,7 +22,18 @@ import {
   type BuildingArchetype,
   type FloorPlanSpec,
   type ProjectModule,
+  type WcDistributionMode,
 } from '../logic/floorplan.ts';
+import {
+  addElectricalPointToFloor,
+  buildElectricalA3Svg,
+  buildElectricalLayeredSvg,
+  computeElectricalLoadSchedule,
+  getEffectiveElectricalPoints,
+  resetElectricalFloorToAuto,
+  type ElectricalPointKind,
+  type ElectricalViewMode,
+} from '../logic/electrical.ts';
 import DOMPurify from 'dompurify';
 import {
   DEFAULT_PROJECT_TEMPLATES,
@@ -76,11 +87,13 @@ import {
   createAdminView,
   type AdminBillingSummary,
   type AdminPwaMetrics,
+  type AdminTab,
   type AdminUserRow,
 } from './adminView.ts';
 import { openAuthModal } from './authModal.ts';
 import { openPlanPreviewLightbox } from './planLightbox.ts';
 import { pwaManager, type PwaSyncPayload } from '../lib/pwa.ts';
+import { installGlobalDoubleClickGuard, runLockedAction } from '../lib/clickGuard.ts';
 
 type PortalArea = 'home' | 'complete_profile' | 'payments' | 'user' | 'admin';
 type UserSubTab = 'maquette' | 'floorplan' | 'drive' | 'account';
@@ -116,9 +129,13 @@ export class HabitaUI {
   private currentFloorPlan: FloorPlanSpec = FLOORPLAN_PRESETS.casa_terrea;
   private activeFloorIndex = 0;
   private showFurniture2D = false;
+  private planViewMode: ElectricalViewMode = 'arch';
   private selectedElement: SelectedElementRef | null = null;
   private selectedArchetype: BuildingArchetype = 'vivenda_t2';
   private selectedStyle: ArchitecturalStyle = 'livre';
+  private selectedBathrooms: number | null = null;
+  private selectedCorridorMode: 'auto' | 'com' | 'sem' = 'auto';
+  private selectedWcDistribution: WcDistributionMode = 'auto';
   private customExtrasText = '';
   private aiBriefText = '';
   private selectedModules = new Set<ProjectModule>(['varanda', 'garagem']);
@@ -140,6 +157,7 @@ export class HabitaUI {
   private ideaHistory: FloorPlanSpec[] = [];
   private ideaHistoryIndex = -1;
   private savedProjects: SavedProjectRow[] = [];
+  private savedTemplateIdSet = new Set<string>();
   private projectsPanelOpen = false;
   private projectsLoading = false;
   private renamingProjectId: number | null = null;
@@ -172,6 +190,15 @@ export class HabitaUI {
   private managedUsers: AdminUserRow[] = [];
   private billingSummary: AdminBillingSummary | null = null;
   private pwaMetrics: AdminPwaMetrics | null = null;
+  private adminPwaInstalledCount = 0;
+  private adminBootstrapLoaded = false;
+  private adminBootstrapLoading = false;
+  private adminBillingLoaded = false;
+  private adminBillingLoading = false;
+  private adminPwaLoaded = false;
+  private adminPwaLoading = false;
+  private paymentSettingsLoaded = false;
+  private paymentSettingsLoading = false;
   private totalProjectsCount = 0;
   private paymentSettings: PaymentSettings = { ...DEFAULT_PAYMENT_SETTINGS };
 
@@ -214,6 +241,7 @@ export class HabitaUI {
   constructor(root: HTMLElement, scene: HabitaXRScene) {
     this.root = root;
     this.scene = scene;
+    installGlobalDoubleClickGuard();
     this.currentBackground = scene.getBackgroundPreset();
     pwaManager.start((payload) => {
       void this.syncPwaStatusToServer(payload);
@@ -281,9 +309,19 @@ export class HabitaUI {
     this.managedUsers = [];
     this.billingSummary = null;
     this.pwaMetrics = null;
+    this.adminPwaInstalledCount = 0;
+    this.adminBootstrapLoaded = false;
+    this.adminBootstrapLoading = false;
+    this.adminBillingLoaded = false;
+    this.adminBillingLoading = false;
+    this.adminPwaLoaded = false;
+    this.adminPwaLoading = false;
+    this.paymentSettingsLoaded = false;
+    this.paymentSettingsLoading = false;
     this.pwaStandaloneSynced = false;
     this.totalProjectsCount = 0;
     this.savedProjects = [];
+    this.savedTemplateIdSet.clear();
     this.savingTemplateIds.clear();
     this.downloadingTemplateIds.clear();
     this.projectsPanelOpen = false;
@@ -349,120 +387,146 @@ export class HabitaUI {
     this.paymentsView.element.classList.add('hidden');
     this.root.append(this.paymentsView.element);
 
-    // 6. Admin View v2 (4 tabs: Faturamento, Aprovações, Clientes Ativos, Configurações)
+    // 6. Admin View (lightweight basic user list first; heavy tabs load strictly on demand)
     this.adminView = createAdminView({
       onToggleUserApproval: async (user, nextStatus, billing) => {
         if (this.getAccessGate() !== 'admin') return;
-        try {
-          const res = await authFetch(`/api/admin/users/${user.id}/approval`, {
-            method: 'PATCH',
-            body: JSON.stringify({
-              approvalStatus: nextStatus,
-              amountKz: billing?.amountKz,
-              paymentMethod: billing?.paymentMethod,
-            }),
-          });
-          if (!res.ok) {
-            const data = (await res.json().catch(() => ({}))) as { error?: string };
-            this.showToast(data.error ?? 'Não foi possível atualizar o status no servidor.');
-            return;
+        await runLockedAction(`admin:approval:${user.id}`, async () => {
+          try {
+            const res = await authFetch(`/api/admin/users/${user.id}/approval`, {
+              method: 'PATCH',
+              body: JSON.stringify({
+                approvalStatus: nextStatus,
+                amountKz: billing?.amountKz,
+                paymentMethod: billing?.paymentMethod,
+              }),
+            });
+            if (!res.ok) {
+              const data = (await res.json().catch(() => ({}))) as { error?: string };
+              this.showToast(data.error ?? 'Não foi possível atualizar o status no servidor.');
+              return;
+            }
+            this.adminBillingLoaded = false;
+            this.adminPwaLoaded = false;
+            await this.loadAdminBootstrap(true);
+            await this.ensureAdminTabData(this.adminView.getActiveTab());
+            this.showToast(
+              nextStatus === 'aprovado'
+                ? `${user.displayName || user.email} aprovado e lançado no Faturamento!`
+                : nextStatus === 'arquivado'
+                  ? `${user.displayName || user.email} recusado e movido para Arquivados.`
+                  : `Status de ${user.displayName || user.email} atualizado para Pendente.`,
+            );
+          } catch {
+            this.showToast('Erro de ligação ao atualizar o status do usuário.');
           }
-          await this.loadDbAdminOverview();
-          this.showToast(
-            nextStatus === 'aprovado'
-              ? `${user.displayName || user.email} aprovado e lançado no Faturamento!`
-              : nextStatus === 'arquivado'
-                ? `${user.displayName || user.email} recusado e movido para Arquivados.`
-                : `Status de ${user.displayName || user.email} atualizado para Pendente.`,
-          );
-        } catch {
-          this.showToast('Erro de ligação ao atualizar o status do usuário.');
-        }
+        });
       },
       onDeleteArchivedUser: async (user) => {
         if (this.getAccessGate() !== 'admin') return;
-        try {
-          const res = await authFetch(`/api/admin/users/${user.id}`, {
-            method: 'DELETE',
-          });
-          if (!res.ok) {
-            const data = (await res.json().catch(() => ({}))) as { error?: string };
-            this.showToast(data.error ?? 'Não foi possível eliminar a transação arquivada.');
-            return;
+        await runLockedAction(`admin:delete:${user.id}`, async () => {
+          try {
+            const res = await authFetch(`/api/admin/users/${user.id}`, {
+              method: 'DELETE',
+            });
+            if (!res.ok) {
+              const data = (await res.json().catch(() => ({}))) as { error?: string };
+              this.showToast(data.error ?? 'Não foi possível eliminar a transação arquivada.');
+              return;
+            }
+            this.adminBillingLoaded = false;
+            this.adminPwaLoaded = false;
+            await this.loadAdminBootstrap(true);
+            await this.ensureAdminTabData(this.adminView.getActiveTab());
+            this.showToast(`Transação de ${user.displayName || user.email} eliminada.`);
+          } catch {
+            this.showToast('Erro de ligação ao eliminar a transação.');
           }
-          await this.loadDbAdminOverview();
-          this.showToast(`Transação de ${user.displayName || user.email} eliminada.`);
-        } catch {
-          this.showToast('Erro de ligação ao eliminar a transação.');
-        }
+        });
       },
       onCreateManualUser: async (payload) => {
         if (this.getAccessGate() !== 'admin') {
           return { ok: false, error: 'Apenas administradores podem cadastrar usuários.' };
         }
-        try {
-          const res = await authFetch('/api/admin/users', {
-            method: 'POST',
-            body: JSON.stringify(payload),
-          });
-          const data = (await res.json().catch(() => ({}))) as { error?: string };
-          if (!res.ok) {
-            return { ok: false, error: data.error ?? 'Não foi possível cadastrar o usuário.' };
+        const resLocked = await runLockedAction('admin:create-user', async () => {
+          try {
+            const res = await authFetch('/api/admin/users', {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            });
+            const data = (await res.json().catch(() => ({}))) as { error?: string };
+            if (!res.ok) {
+              return { ok: false, error: data.error ?? 'Não foi possível cadastrar o usuário.' };
+            }
+            this.adminBillingLoaded = false;
+            this.adminPwaLoaded = false;
+            await this.loadAdminBootstrap(true);
+            await this.ensureAdminTabData(this.adminView.getActiveTab());
+            this.showToast(`Usuário ${payload.displayName} cadastrado com sucesso!`);
+            return { ok: true };
+          } catch {
+            return { ok: false, error: 'Erro de ligação ao cadastrar usuário.' };
           }
-          await this.loadDbAdminOverview();
-          this.showToast(`Usuário ${payload.displayName} cadastrado com sucesso!`);
-          return { ok: true };
-        } catch {
-          return { ok: false, error: 'Erro de ligação ao cadastrar usuário.' };
-        }
+        });
+        return resLocked ?? { ok: false, error: 'Aguarde a conclusão do cadastro anterior.' };
       },
       onResetUserPassword: async (userId, newPassword) => {
         if (this.getAccessGate() !== 'admin') {
           return { ok: false, error: 'Apenas administradores podem alterar senhas.' };
         }
-        try {
-          const res = await authFetch(`/api/admin/users/${userId}/password`, {
-            method: 'PATCH',
-            body: JSON.stringify({ newPassword }),
-          });
-          const data = (await res.json().catch(() => ({}))) as { error?: string };
-          if (!res.ok) {
-            return { ok: false, error: data.error ?? 'Erro ao atualizar a senha.' };
+        const resLocked = await runLockedAction(`admin:reset-pw:${userId}`, async () => {
+          try {
+            const res = await authFetch(`/api/admin/users/${userId}/password`, {
+              method: 'PATCH',
+              body: JSON.stringify({ newPassword }),
+            });
+            const data = (await res.json().catch(() => ({}))) as { error?: string };
+            if (!res.ok) {
+              return { ok: false, error: data.error ?? 'Erro ao atualizar a senha.' };
+            }
+            this.showToast('Senha atualizada com segurança!');
+            return { ok: true };
+          } catch {
+            return { ok: false, error: 'Erro de ligação ao alterar senha.' };
           }
-          this.showToast('Senha atualizada com segurança!');
-          return { ok: true };
-        } catch {
-          return { ok: false, error: 'Erro de ligação ao alterar senha.' };
-        }
+        });
+        return resLocked ?? { ok: false, error: 'Aguarde a operação anterior.' };
       },
       onSavePaymentSettings: async (nextSettings) => {
         if (this.getAccessGate() !== 'admin') return false;
-        try {
-          const res = await authFetch('/api/admin/payment-settings', {
-            method: 'PUT',
-            body: JSON.stringify(nextSettings),
-          });
-          if (!res.ok) {
-            const data = (await res.json().catch(() => ({}))) as { error?: string };
-            this.showToast(data.error ?? 'Erro ao salvar configurações no servidor.');
+        const resLocked = await runLockedAction('admin:save-settings', async () => {
+          try {
+            const res = await authFetch('/api/admin/payment-settings', {
+              method: 'PUT',
+              body: JSON.stringify(nextSettings),
+            });
+            if (!res.ok) {
+              const data = (await res.json().catch(() => ({}))) as { error?: string };
+              this.showToast(data.error ?? 'Erro ao salvar configurações no servidor.');
+              return false;
+            }
+            const data = (await res.json()) as { settings?: PaymentSettings };
+            this.paymentSettings = data.settings ?? { ...nextSettings };
+            this.paymentSettingsLoaded = true;
+            this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
+            this.refreshPaymentsView();
+            this.refreshAdminView();
+            this.showToast('Configurações de pagamento e WhatsApp salvas!');
+            return true;
+          } catch {
+            this.showToast('Erro de ligação ao salvar configurações.');
             return false;
           }
-          const data = (await res.json()) as { settings?: PaymentSettings };
-          this.paymentSettings = data.settings ?? { ...nextSettings };
-          this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
-          this.refreshPaymentsView();
-          this.refreshAdminView();
-          this.showToast('Configurações de pagamento e WhatsApp salvas!');
-          return true;
-        } catch {
-          this.showToast('Erro de ligação ao salvar configurações.');
-          return false;
-        }
+        });
+        return resLocked ?? false;
       },
-      onRefreshData: async () => {
-        await Promise.all([this.loadPaymentSettings(), this.loadDbAdminOverview()]);
-        this.refreshAdminView();
-        this.showToast('Dados administrativos atualizados.');
+      onSelectTab: (tab: AdminTab) => {
+        void this.ensureAdminTabData(tab);
+      },
+      onRefreshData: async (activeTab: AdminTab) => {
+        await this.loadAdminBootstrap(true);
+        await this.ensureAdminTabData(activeTab, true);
+        this.showToast('Dados da aba atualizados.');
       },
       onOpenUserArea: () => {
         this.setPortal('user', 'floorplan');
@@ -579,7 +643,7 @@ export class HabitaUI {
     this.root.append(this.pwaOfflineBannerEl);
 
     this.renderPwaBanners();
-    this.renderAll();
+    this.renderInitialShell();
   }
 
   private renderPwaBanners() {
@@ -646,7 +710,10 @@ export class HabitaUI {
         });
       }
       if (this.getAccessGate() === 'admin') {
-        void this.loadDbAdminOverview();
+        this.adminPwaLoaded = false;
+        if (this.activePortal === 'admin' && this.adminView.getActiveTab() === 'pwa') {
+          void this.loadAdminPwaMetrics(true);
+        }
       }
     } catch {
       // Non-fatal offline sync error
@@ -667,21 +734,30 @@ export class HabitaUI {
     }
   }
 
-  private async loadPaymentSettings() {
+  private async loadPaymentSettings(force = false) {
     if (!this.isSignedIn()) return;
-    try {
-      const res = await authFetch('/api/payment-settings');
-      if (!res.ok) return;
-      const data = (await res.json()) as { settings?: PaymentSettings };
-      if (data.settings) {
-        this.paymentSettings = data.settings;
-        this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
-        this.refreshPaymentsView();
-        this.refreshAdminView();
+    if (this.paymentSettingsLoaded && !force) return;
+    await runLockedAction('load:payment-settings', async () => {
+      this.paymentSettingsLoading = true;
+      if (this.activePortal === 'admin') this.refreshAdminView();
+      try {
+        const res = await authFetch('/api/payment-settings');
+        if (!res.ok) return;
+        const data = (await res.json()) as { settings?: PaymentSettings };
+        if (data.settings) {
+          this.paymentSettings = data.settings;
+          this.paymentSettingsLoaded = true;
+          this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
+          if (this.activePortal === 'payments') this.refreshPaymentsView();
+          if (this.activePortal === 'admin') this.refreshAdminView();
+        }
+      } catch {
+        // Keep current settings
+      } finally {
+        this.paymentSettingsLoading = false;
+        if (this.activePortal === 'admin') this.refreshAdminView();
       }
-    } catch {
-      // Keep current settings
-    }
+    });
   }
 
   private routeByGate(preferredStudioTab: UserSubTab = 'floorplan') {
@@ -698,17 +774,20 @@ export class HabitaUI {
       void this.loadPaymentSettings();
       this.refreshPaymentsView();
     } else if (gate === 'admin') {
-      this.activePortal = 'admin';
-      void this.loadPaymentSettings();
-      void this.loadDbAdminOverview();
-      this.refreshAdminView();
+      // Open studio directly without downloading heavy admin analytics until the Admin panel is opened
+      this.activePortal = 'user';
+      this.userSubTab = preferredStudioTab;
+      void this.loadSavedProjects();
+      this.renderMaquetteDock();
+      if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
+      else if (this.userSubTab === 'account') this.renderAccountView();
     } else {
       this.activePortal = 'user';
       this.userSubTab = preferredStudioTab;
-      void this.loadPaymentSettings();
       void this.loadSavedProjects();
-      this.renderFloorplanEditor();
-      this.renderAccountView();
+      this.renderMaquetteDock();
+      if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
+      else if (this.userSubTab === 'account') this.renderAccountView();
     }
 
     this.updateViewVisibility();
@@ -811,62 +890,130 @@ export class HabitaUI {
     }
   }
 
-  private async loadDbAdminOverview() {
+  private async loadAdminBootstrap(force = false) {
     if (this.getAccessGate() !== 'admin') return;
-    try {
-      const res = await authFetch('/api/admin/overview');
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        users?: AdminUserRow[];
-        totalProjects?: number;
-        paymentSettings?: PaymentSettings;
-        billingSummary?: AdminBillingSummary;
-        pwaMetrics?: AdminPwaMetrics;
-      };
-      if (data.users) {
-        this.managedUsers = data.users;
-      }
-      if (typeof data.totalProjects === 'number') {
-        this.totalProjectsCount = data.totalProjects;
-      }
-      if (data.paymentSettings) {
-        this.paymentSettings = data.paymentSettings;
-        this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
-      }
-      if (data.billingSummary) {
-        this.billingSummary = data.billingSummary;
-      }
-      if (data.pwaMetrics) {
-        this.pwaMetrics = data.pwaMetrics;
-      }
+    if (this.adminBootstrapLoaded && !force) return;
+    await runLockedAction('admin:bootstrap', async () => {
+      this.adminBootstrapLoading = true;
       this.refreshAdminView();
-    } catch {
-      // Non-fatal
+      try {
+        const res = await authFetch('/api/admin/bootstrap');
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          users?: AdminUserRow[];
+          totalProjects?: number;
+          pwaInstalledCount?: number;
+        };
+        if (data.users) {
+          this.managedUsers = data.users;
+        }
+        if (typeof data.totalProjects === 'number') {
+          this.totalProjectsCount = data.totalProjects;
+        }
+        if (typeof data.pwaInstalledCount === 'number') {
+          this.adminPwaInstalledCount = data.pwaInstalledCount;
+        }
+        this.adminBootstrapLoaded = true;
+      } catch {
+        // Non-fatal
+      } finally {
+        this.adminBootstrapLoading = false;
+        this.refreshAdminView();
+      }
+    });
+  }
+
+  private async loadAdminBilling(force = false) {
+    if (this.getAccessGate() !== 'admin') return;
+    if (this.adminBillingLoaded && !force) return;
+    await runLockedAction('admin:billing', async () => {
+      this.adminBillingLoading = true;
+      this.refreshAdminView();
+      try {
+        const res = await authFetch('/api/admin/billing-summary');
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          billingSummary?: AdminBillingSummary;
+          planPriceKz?: number;
+        };
+        if (data.billingSummary) {
+          this.billingSummary = data.billingSummary;
+        }
+        if (typeof data.planPriceKz === 'number' && Number.isFinite(data.planPriceKz)) {
+          this.paymentSettings.planPriceKz = data.planPriceKz;
+        }
+        this.adminBillingLoaded = true;
+      } catch {
+        // Non-fatal
+      } finally {
+        this.adminBillingLoading = false;
+        this.refreshAdminView();
+      }
+    });
+  }
+
+  private async loadAdminPwaMetrics(force = false) {
+    if (this.getAccessGate() !== 'admin') return;
+    if (this.adminPwaLoaded && !force) return;
+    await runLockedAction('admin:pwa-metrics', async () => {
+      this.adminPwaLoading = true;
+      this.refreshAdminView();
+      try {
+        const res = await authFetch('/api/admin/pwa-metrics');
+        if (!res.ok) return;
+        const data = (await res.json()) as { pwaMetrics?: AdminPwaMetrics };
+        if (data.pwaMetrics) {
+          this.pwaMetrics = data.pwaMetrics;
+          this.adminPwaInstalledCount = data.pwaMetrics.installedCount;
+        }
+        this.adminPwaLoaded = true;
+      } catch {
+        // Non-fatal
+      } finally {
+        this.adminPwaLoading = false;
+        this.refreshAdminView();
+      }
+    });
+  }
+
+  private async ensureAdminTabData(tab: AdminTab, force = false) {
+    if (this.getAccessGate() !== 'admin') return;
+    if (tab === 'billing') {
+      await this.loadAdminBilling(force);
+    } else if (tab === 'pwa') {
+      await this.loadAdminPwaMetrics(force);
+    } else if (tab === 'settings') {
+      await this.loadPaymentSettings(force);
+    } else if (!this.adminBootstrapLoaded || force) {
+      await this.loadAdminBootstrap(force);
     }
   }
 
   public async handleGoogleSignIn(): Promise<boolean> {
-    try {
-      const result = await signInWithGoogleWorkspace();
-      this.googleUser = result.user;
-      this.emailUser = null;
-      this.workspaceToken = result.accessToken;
-      this.driveView.setAuthState(result.user, result.accessToken);
-      await this.syncProfileFromServer();
-      this.routeByGate('floorplan');
-      const gate = this.getAccessGate();
-      if (gate === 'needs_profile') {
-        this.showToast('Complete seu nome completo e telefone para continuar.');
-      } else if (gate === 'pending_payment') {
-        this.showToast('Conta conectada! Finalize o pagamento para liberar o estúdio.');
-      } else {
-        this.showToast(`Conectado com Google como ${result.user.email ?? 'Usuário Google'}.`);
+    const locked = await runLockedAction('auth:google', async () => {
+      try {
+        const result = await signInWithGoogleWorkspace();
+        this.googleUser = result.user;
+        this.emailUser = null;
+        this.workspaceToken = result.accessToken;
+        this.driveView.setAuthState(result.user, result.accessToken);
+        await this.syncProfileFromServer();
+        this.routeByGate('floorplan');
+        const gate = this.getAccessGate();
+        if (gate === 'needs_profile') {
+          this.showToast('Complete seu nome completo e telefone para continuar.');
+        } else if (gate === 'pending_payment') {
+          this.showToast('Conta conectada! Finalize o pagamento para liberar o estúdio.');
+        } else {
+          this.showToast(`Conectado com Google como ${result.user.email ?? 'Usuário Google'}.`);
+        }
+        return true;
+      } catch {
+        this.showToast('Login com Google cancelado ou bloqueado. Permita pop-ups e tente novamente.');
+        return false;
       }
-      return true;
-    } catch {
-      this.showToast('Login com Google cancelado ou bloqueado. Permita pop-ups e tente novamente.');
-      return false;
-    }
+    });
+    return locked ?? false;
   }
 
   private async submitCompleteProfile(
@@ -971,6 +1118,8 @@ export class HabitaUI {
         this.renderAccountView();
       } else if (this.userSubTab === 'floorplan') {
         this.renderFloorplanEditor();
+      } else if (this.userSubTab === 'maquette') {
+        this.renderMaquetteDock();
       }
     } else if (targetPortal === 'complete_profile') {
       this.refreshCompleteProfileView();
@@ -978,8 +1127,9 @@ export class HabitaUI {
       void this.loadPaymentSettings();
       this.refreshPaymentsView();
     } else if (targetPortal === 'admin') {
-      void this.loadPaymentSettings();
-      void this.loadDbAdminOverview();
+      // Lightweight bootstrap ONLY (basic user names/contacts/status + counts); heavy tabs load strictly on click
+      void this.loadAdminBootstrap();
+      void this.ensureAdminTabData(this.adminView.getActiveTab());
       this.refreshAdminView();
     }
 
@@ -1141,24 +1291,31 @@ export class HabitaUI {
     this.adminView.update({
       users: this.managedUsers,
       totalProjects: this.totalProjectsCount,
+      pwaInstalledCount: this.adminPwaInstalledCount,
       paymentSettings: this.paymentSettings,
       billingSummary: this.billingSummary,
       pwaMetrics: this.pwaMetrics,
       signedInEmail: this.getSignedInEmail(),
+      loading: {
+        bootstrap: this.adminBootstrapLoading,
+        billing: this.adminBillingLoading,
+        pwa: this.adminPwaLoading,
+        settings: this.paymentSettingsLoading,
+      },
+      loaded: {
+        bootstrap: this.adminBootstrapLoaded,
+        billing: this.adminBillingLoaded,
+        pwa: this.adminPwaLoaded,
+        settings: this.paymentSettingsLoaded,
+      },
     });
   }
 
-  private renderAll() {
+  private renderInitialShell() {
     this.homeView.setAccessGate(this.getAccessGate());
     this.renderHeader();
     this.renderMobileDrawer();
     this.renderUserSubNav();
-    this.renderMaquetteDock();
-    this.renderFloorplanEditor();
-    this.renderAccountView();
-    this.refreshCompleteProfileView();
-    this.refreshPaymentsView();
-    this.refreshAdminView();
     this.updateViewVisibility();
   }
 
@@ -1655,6 +1812,28 @@ export class HabitaUI {
     });
   }
 
+  private buildActive2DSvg(selectedId: string | null = this.selectedElement?.id ?? null, interactive = true): string {
+    if (this.planViewMode === 'electrical_locacao') {
+      return buildElectricalLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
+        mode: 'locacao',
+        selectedId,
+        interactive,
+      });
+    }
+    if (this.planViewMode === 'electrical_circuitos') {
+      return buildElectricalLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
+        mode: 'circuitos',
+        selectedId,
+        interactive,
+      });
+    }
+    return buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
+      showFurniture: this.showFurniture2D,
+      selectedId,
+      interactive,
+    });
+  }
+
   private applyNewFloorPlan(spec: FloorPlanSpec, options?: { pushHistory?: boolean }) {
     this.currentFloorPlan = spec;
     if (spec.archetype) {
@@ -1665,7 +1844,16 @@ export class HabitaUI {
     }
     if (typeof spec.customExtras === 'string') {
       this.customExtrasText = spec.customExtras;
+    } else {
+      this.customExtrasText = '';
     }
+    this.selectedBathrooms =
+      typeof spec.bathrooms === 'number' && Number.isFinite(spec.bathrooms)
+        ? Math.max(1, Math.min(4, Math.round(spec.bathrooms)))
+        : null;
+    this.selectedCorridorMode =
+      spec.includeCorridor === true ? 'com' : spec.includeCorridor === false ? 'sem' : 'auto';
+    this.selectedWcDistribution = spec.wcDistribution ?? 'auto';
     if (options?.pushHistory) {
       const cloned = JSON.parse(JSON.stringify(spec)) as FloorPlanSpec;
       const truncated = this.ideaHistory.slice(0, this.ideaHistoryIndex + 1);
@@ -1676,11 +1864,7 @@ export class HabitaUI {
     this.selectedModules = new Set<ProjectModule>(spec.modules ?? []);
     this.activeFloorIndex = 0;
     this.selectedElement = null;
-    this.currentSvgMarkup = buildEditableLayeredSvg(spec, 0, {
-      showFurniture: this.showFurniture2D,
-      selectedId: null,
-      interactive: true,
-    });
+    this.currentSvgMarkup = this.buildActive2DSvg(null, true);
     this.scene.updateFloorPlan(spec);
     this.updateViewVisibility();
     this.renderMaquetteDock();
@@ -1692,24 +1876,27 @@ export class HabitaUI {
     if (!this.isSignedIn()) return;
     const gate = this.getAccessGate();
     if (gate !== 'approved' && gate !== 'admin') return;
-    this.projectsLoading = true;
-    try {
-      const res = await authFetch('/api/projects');
-      if (!res.ok) return;
-      const data = (await res.json()) as { projects?: SavedProjectRow[] };
-      this.savedProjects = Array.isArray(data.projects) ? data.projects : [];
-      this.syncHomeSavedTemplateIds();
-    } catch {
-      // Non-fatal
-    } finally {
-      this.projectsLoading = false;
-      if (this.activePortal === 'user' && this.userSubTab === 'floorplan') {
-        this.renderFloorplanEditor();
+    await runLockedAction('projects:load', async () => {
+      this.projectsLoading = true;
+      try {
+        const res = await authFetch('/api/projects');
+        if (!res.ok) return;
+        const data = (await res.json()) as { projects?: SavedProjectRow[] };
+        this.savedProjects = Array.isArray(data.projects) ? data.projects : [];
+        this.rebuildSavedTemplateIdCache();
+        this.syncHomeSavedTemplateIds();
+      } catch {
+        // Non-fatal
+      } finally {
+        this.projectsLoading = false;
+        if (this.activePortal === 'user' && this.userSubTab === 'floorplan') {
+          this.renderFloorplanEditor();
+        }
       }
-    }
+    });
   }
 
-  private getSavedTemplateIds(): string[] {
+  private rebuildSavedTemplateIdCache(): void {
     const ids = new Set<string>();
     const titleTypeSet = new Set<string>();
     for (const proj of this.savedProjects) {
@@ -1731,11 +1918,15 @@ export class HabitaUI {
         ids.add(tpl.id);
       }
     }
-    return Array.from(ids);
+    this.savedTemplateIdSet = ids;
+  }
+
+  private getSavedTemplateIds(): string[] {
+    return Array.from(this.savedTemplateIdSet);
   }
 
   private isTemplateSaved(tpl: CatalogProjectTemplate): boolean {
-    return this.getSavedTemplateIds().includes(tpl.id);
+    return this.savedTemplateIdSet.has(tpl.id);
   }
 
   private syncHomeSavedTemplateIds() {
@@ -1803,43 +1994,45 @@ export class HabitaUI {
   }
 
   private async saveCurrentProject(): Promise<void> {
-    const cleanTitle = this.currentFloorPlan.title.trim();
-    if (!cleanTitle) {
-      this.showToast('Escreva um nome para o seu projeto antes de guardar.');
-      return;
-    }
-    const payload = {
-      title: cleanTitle,
-      projectType: this.currentFloorPlan.buildingType,
-      summary: this.currentFloorPlan.memorial,
-      payloadJson: JSON.stringify({ floorplan: this.currentFloorPlan }),
-    };
-    try {
-      const existingId = this.currentFloorPlan.savedProjectId;
-      const res = existingId
-        ? await authFetch(`/api/projects/${existingId}`, {
-            method: 'PATCH',
-            body: JSON.stringify(payload),
-          })
-        : await authFetch('/api/projects', {
-            method: 'POST',
-            body: JSON.stringify(payload),
-          });
-      const data = (await res.json().catch(() => ({}))) as {
-        project?: SavedProjectRow;
-        error?: string;
-      };
-      if (!res.ok || !data.project) {
-        this.showToast(data.error ?? 'Não foi possível guardar o projeto agora.');
+    await runLockedAction('projects:save-current', async () => {
+      const cleanTitle = this.currentFloorPlan.title.trim();
+      if (!cleanTitle) {
+        this.showToast('Escreva um nome para o seu projeto antes de guardar.');
         return;
       }
-      this.currentFloorPlan.savedProjectId = data.project.id;
-      await this.loadSavedProjects();
-      this.showToast(`Projeto "${cleanTitle}" guardado em Meus Projetos!`);
-      this.renderFloorplanEditor();
-    } catch {
-      this.showToast('Erro de ligação ao guardar o projeto.');
-    }
+      const payload = {
+        title: cleanTitle,
+        projectType: this.currentFloorPlan.buildingType,
+        summary: this.currentFloorPlan.memorial,
+        payloadJson: JSON.stringify({ floorplan: this.currentFloorPlan }),
+      };
+      try {
+        const existingId = this.currentFloorPlan.savedProjectId;
+        const res = existingId
+          ? await authFetch(`/api/projects/${existingId}`, {
+              method: 'PATCH',
+              body: JSON.stringify(payload),
+            })
+          : await authFetch('/api/projects', {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            });
+        const data = (await res.json().catch(() => ({}))) as {
+          project?: SavedProjectRow;
+          error?: string;
+        };
+        if (!res.ok || !data.project) {
+          this.showToast(data.error ?? 'Não foi possível guardar o projeto agora.');
+          return;
+        }
+        this.currentFloorPlan.savedProjectId = data.project.id;
+        await this.loadSavedProjects();
+        this.showToast(`Projeto "${cleanTitle}" guardado em Meus Projetos!`);
+        this.renderFloorplanEditor();
+      } catch {
+        this.showToast('Erro de ligação ao guardar o projeto.');
+      }
+    });
   }
 
   private openSavedProject(row: SavedProjectRow) {
@@ -1882,47 +2075,55 @@ export class HabitaUI {
         const inp = form.querySelector(`[data-rename-input="${id}"]`) as HTMLInputElement | null;
         const nextTitle = inp?.value.trim() ?? '';
         if (!nextTitle) return;
-        try {
-          const res = await authFetch(`/api/projects/${id}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ title: nextTitle }),
-          });
-          if (!res.ok) {
-            this.showToast('Não foi possível renomear este projeto.');
-            return;
+        await runLockedAction(`projects:rename:${id}`, async () => {
+          try {
+            const res = await authFetch(`/api/projects/${id}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ title: nextTitle }),
+            });
+            if (!res.ok) {
+              this.showToast('Não foi possível renomear este projeto.');
+              return;
+            }
+            if (this.currentFloorPlan.savedProjectId === id) {
+              this.currentFloorPlan.title = nextTitle;
+            }
+            this.renamingProjectId = null;
+            await this.loadSavedProjects();
+            this.renderMaquetteDock();
+            this.renderFloorplanEditor();
+            this.showToast('Nome do projeto atualizado!');
+          } catch {
+            this.showToast('Erro de ligação ao renomear projeto.');
           }
-          if (this.currentFloorPlan.savedProjectId === id) {
-            this.currentFloorPlan.title = nextTitle;
-          }
-          this.renamingProjectId = null;
-          await this.loadSavedProjects();
-          this.renderMaquetteDock();
-          this.renderFloorplanEditor();
-          this.showToast('Nome do projeto atualizado!');
-        } catch {
-          this.showToast('Erro de ligação ao renomear projeto.');
-        }
+        });
       });
     });
 
     this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-delete-proj]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = Number.parseInt(btn.dataset.deleteProj ?? '', 10);
-        try {
-          const res = await authFetch(`/api/projects/${id}`, { method: 'DELETE' });
-          if (!res.ok) {
-            this.showToast('Não foi possível apagar este projeto.');
-            return;
-          }
-          if (this.currentFloorPlan.savedProjectId === id) {
-            this.currentFloorPlan.savedProjectId = undefined;
-          }
-          await this.loadSavedProjects();
-          this.renderFloorplanEditor();
-          this.showToast('Projeto removido da sua lista.');
-        } catch {
-          this.showToast('Erro de ligação ao apagar projeto.');
-        }
+        await runLockedAction(
+          `projects:delete:${id}`,
+          async () => {
+            try {
+              const res = await authFetch(`/api/projects/${id}`, { method: 'DELETE' });
+              if (!res.ok) {
+                this.showToast('Não foi possível apagar este projeto.');
+                return;
+              }
+              if (this.currentFloorPlan.savedProjectId === id) {
+                this.currentFloorPlan.savedProjectId = undefined;
+              }
+              await this.loadSavedProjects();
+              this.renderFloorplanEditor();
+              this.showToast('Projeto removido da sua lista.');
+            } catch {
+              this.showToast('Erro de ligação ao apagar projeto.');
+            }
+          },
+          btn,
+        );
       });
     });
   }
@@ -1964,7 +2165,13 @@ export class HabitaUI {
           architecturalStyle: this.selectedStyle,
           buildingType: ARCHETYPE_TO_BUILDING_TYPE[this.selectedArchetype],
           modules: Array.from(this.selectedModules),
-          customExtras: this.customExtrasText.trim() || undefined,
+          customExtras: [
+            this.customExtrasText.trim(),
+            this.selectedBathrooms ? `${this.selectedBathrooms} ${this.selectedBathrooms === 1 ? 'casa de banho' : 'casas de banho'}` : '',
+            this.selectedCorridorMode === 'com' ? 'com corredor de circulação' : this.selectedCorridorMode === 'sem' ? 'sem corredor (conceito aberto)' : '',
+          ]
+            .filter(Boolean)
+            .join(', ') || undefined,
           plotWidth,
           plotDepth,
           stories,
@@ -2066,30 +2273,16 @@ export class HabitaUI {
     const sheetEl = renderElementBottomSheet(this.currentFloorPlan, this.selectedElement, {
       onUpdateSpec: (mutator) => {
         mutator(this.currentFloorPlan);
-        this.currentSvgMarkup = buildEditableLayeredSvg(
-          this.currentFloorPlan,
-          this.activeFloorIndex,
-          {
-            showFurniture: this.showFurniture2D,
-            selectedId: this.selectedElement?.id ?? null,
-            interactive: true,
-          },
-        );
-        this.scene.updateFloorPlan(this.currentFloorPlan);
+        this.currentSvgMarkup = this.buildActive2DSvg(this.selectedElement?.id ?? null, true);
+        if (this.selectedElement?.kind !== 'electrical') {
+          this.scene.updateFloorPlan(this.currentFloorPlan);
+        }
         this.renderFloorplanEditor();
         this.renderElementSheet();
       },
       onClose: () => {
         this.selectedElement = null;
-        this.currentSvgMarkup = buildEditableLayeredSvg(
-          this.currentFloorPlan,
-          this.activeFloorIndex,
-          {
-            showFurniture: this.showFurniture2D,
-            selectedId: null,
-            interactive: true,
-          },
-        );
+        this.currentSvgMarkup = this.buildActive2DSvg(null, true);
         this.renderFloorplanEditor();
         this.renderElementSheet();
       },
@@ -2104,6 +2297,15 @@ export class HabitaUI {
     const spec = this.currentFloorPlan;
     let clientName = this.getSignedInDisplayName() || '';
     let clientPhone = this.serverPhone || this.emailUser?.phone || '';
+    let includeArch = true;
+    let includeElecLoc = this.planViewMode !== 'arch';
+    let includeElecCirc = this.planViewMode !== 'arch';
+    let previewTab: 'arch' | 'locacao' | 'circuitos' =
+      this.planViewMode === 'electrical_locacao'
+        ? 'locacao'
+        : this.planViewMode === 'electrical_circuitos'
+          ? 'circuitos'
+          : 'arch';
 
     const backdrop = document.createElement('div');
     backdrop.className =
@@ -2120,7 +2322,7 @@ export class HabitaUI {
     head.className = 'flex items-start justify-between gap-3 border-b border-[#EAE5DA] pb-3';
     head.innerHTML = `
       <div>
-        <p class="font-mono-tech text-[11px] uppercase text-[#9A5A16]">Folha A3 Paisagem · Técnica Limpa (Sem Móveis)</p>
+        <p class="font-mono-tech text-[11px] uppercase text-[#9A5A16]">Folha A3 Paisagem · Arquitetura + Projeto Complementar Elétrico</p>
         <h3 class="font-display text-lg font-bold text-[#1D232A]">Baixar PDF A3 Oficial — ${escapeHtml(spec.title)}</h3>
       </div>
     `;
@@ -2134,18 +2336,97 @@ export class HabitaUI {
     });
     head.append(closeBtn);
 
+    const previewTabsRow = document.createElement('div');
+    previewTabsRow.className = 'flex flex-wrap items-center justify-between gap-2';
+    const tabsGroup = document.createElement('div');
+    tabsGroup.className = 'flex flex-wrap items-center gap-1 rounded-lg bg-[#F4F1EA] p-1';
+    const tabBtns: Record<'arch' | 'locacao' | 'circuitos', HTMLButtonElement> = {
+      arch: document.createElement('button'),
+      locacao: document.createElement('button'),
+      circuitos: document.createElement('button'),
+    };
+    const tabLabels: Record<'arch' | 'locacao' | 'circuitos', string> = {
+      arch: 'Prévia: Arquitetura',
+      locacao: 'Prévia: Elétrico Locação',
+      circuitos: 'Prévia: Circuitos & Cargas',
+    };
+    const updateTabStyles = () => {
+      (Object.keys(tabBtns) as Array<'arch' | 'locacao' | 'circuitos'>).forEach((k) => {
+        const active = previewTab === k;
+        tabBtns[k].className = `min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap transition-colors ${
+          active ? 'bg-white text-[#165B68] shadow-xs' : 'text-[#55606B] hover:text-[#1D232A]'
+        }`;
+      });
+    };
+    (Object.keys(tabBtns) as Array<'arch' | 'locacao' | 'circuitos'>).forEach((k) => {
+      tabBtns[k].type = 'button';
+      tabBtns[k].textContent = tabLabels[k];
+      tabBtns[k].addEventListener('click', () => {
+        previewTab = k;
+        updateTabStyles();
+        refreshPreview();
+      });
+      tabsGroup.append(tabBtns[k]);
+    });
+    previewTabsRow.append(tabsGroup);
+
     const previewBox = document.createElement('div');
     previewBox.className = 'w-full overflow-hidden rounded-xl border border-[#D8D3C8] bg-white p-2';
     const previewController = new LayeredSvgController(previewBox);
     const refreshPreview = () => {
-      const a3Svg = buildTechnicalA3Svg(spec, {
-        floorIndex: this.activeFloorIndex,
-        clientName: clientName.trim() || 'Cliente Habita Studio',
-        clientPhone: clientPhone.trim() || '—',
-      });
+      const cName = clientName.trim() || 'Cliente Habita Studio';
+      const cPhone = clientPhone.trim() || '—';
+      const a3Svg =
+        previewTab === 'arch'
+          ? buildTechnicalA3Svg(spec, {
+              floorIndex: this.activeFloorIndex,
+              clientName: cName,
+              clientPhone: cPhone,
+            })
+          : buildElectricalA3Svg(spec, {
+              floorIndex: this.activeFloorIndex,
+              mode: previewTab,
+              clientName: cName,
+              clientPhone: cPhone,
+              sheetNumber: previewTab === 'locacao' ? 2 : 3,
+              totalSheets: 3,
+            });
       previewController.mountSvg(a3Svg);
     };
+    updateTabStyles();
     refreshPreview();
+
+    const sheetsBox = document.createElement('div');
+    sheetsBox.className = 'rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-3 space-y-2';
+    sheetsBox.innerHTML = `
+      <div class="text-xs font-semibold text-[#1D232A]">Pranchas A3 incluídas no ficheiro PDF</div>
+      <div class="grid gap-2 sm:grid-cols-3 text-xs">
+        <label class="flex items-center gap-2 cursor-pointer text-[#2E3740]">
+          <input type="checkbox" id="pdf-inc-arch" ${includeArch ? 'checked' : ''} class="h-4 w-4 accent-[#165B68]" />
+          <span>Planta Arquitetônica Limpa</span>
+        </label>
+        <label class="flex items-center gap-2 cursor-pointer text-[#2E3740]">
+          <input type="checkbox" id="pdf-inc-loc" ${includeElecLoc ? 'checked' : ''} class="h-4 w-4 accent-[#165B68]" />
+          <span>Elétrico: Locação de Pontos</span>
+        </label>
+        <label class="flex items-center gap-2 cursor-pointer text-[#2E3740]">
+          <input type="checkbox" id="pdf-inc-circ" ${includeElecCirc ? 'checked' : ''} class="h-4 w-4 accent-[#165B68]" />
+          <span>Elétrico: Circuitos e Cargas</span>
+        </label>
+      </div>
+    `;
+    const cbArch = sheetsBox.querySelector('#pdf-inc-arch') as HTMLInputElement;
+    const cbLoc = sheetsBox.querySelector('#pdf-inc-loc') as HTMLInputElement;
+    const cbCirc = sheetsBox.querySelector('#pdf-inc-circ') as HTMLInputElement;
+    cbArch.addEventListener('change', () => {
+      includeArch = cbArch.checked;
+    });
+    cbLoc.addEventListener('change', () => {
+      includeElecLoc = cbLoc.checked;
+    });
+    cbCirc.addEventListener('change', () => {
+      includeElecCirc = cbCirc.checked;
+    });
 
     const fieldsGrid = document.createElement('div');
     fieldsGrid.className = 'grid gap-3 sm:grid-cols-2';
@@ -2175,7 +2456,7 @@ export class HabitaUI {
     footer.className = 'flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#EAE5DA]';
     const note = document.createElement('span');
     note.className = 'text-[11px] text-[#606B76]';
-    note.textContent = 'Exporta sempre planta técnica limpa (sem móveis), com quadro de áreas e medidas exatas em metros.';
+    note.textContent = 'Exporta folhas A3 paisagem com medidas exatas, legendas técnicas e carimbo oficial.';
 
     const dlBtn = document.createElement('button');
     dlBtn.type = 'button';
@@ -2183,15 +2464,23 @@ export class HabitaUI {
       'min-h-[44px] rounded-xl bg-[#9A5A16] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#7D4912] normal-case whitespace-nowrap';
     dlBtn.textContent = 'Baixar PDF A3 Oficial';
     dlBtn.addEventListener('click', async () => {
+      if (!includeArch && !includeElecLoc && !includeElecCirc) {
+        this.showToast('Selecione pelo menos uma prancha A3 para baixar.');
+        return;
+      }
       dlBtn.disabled = true;
       dlBtn.textContent = 'Gerando PDF A3...';
       try {
         const result = await exportTechnicalA3Pdf(spec, {
           floorIndex: this.activeFloorIndex,
+          includeArchitectural: includeArch,
+          includeElectricalLocacao: includeElecLoc,
+          includeElectricalCircuitos: includeElecCirc,
           clientName: nameInp.value.trim() || 'Cliente Habita Studio',
           clientPhone: phoneInp.value.trim() || '—',
         });
-        this.showToast(`PDF A3 baixado: ${result.filename}`);
+        const pagesNote = result.pageCount > 1 ? ` (${result.pageCount} pranchas A3)` : '';
+        this.showToast(`PDF A3 baixado${pagesNote}: ${result.filename}`);
         this.pdfModalHostEl.innerHTML = '';
       } catch {
         this.showToast('Não foi possível gerar o PDF A3 agora. Tente novamente.');
@@ -2202,7 +2491,7 @@ export class HabitaUI {
     });
 
     footer.append(note, dlBtn);
-    card.append(head, fieldsGrid, previewBox, footer);
+    card.append(head, previewTabsRow, previewBox, sheetsBox, fieldsGrid, footer);
     backdrop.append(card);
     this.pdfModalHostEl.append(backdrop);
   }
@@ -2218,7 +2507,8 @@ export class HabitaUI {
         clientName: this.getSignedInDisplayName() || 'Cliente Habita Studio',
         clientPhone: this.serverPhone || this.emailUser?.phone || '—',
       });
-      this.showToast(`PDF A3 baixado: ${result.filename}`);
+      const pagesNote = result.pageCount > 1 ? ` (${result.pageCount} pisos completos)` : '';
+      this.showToast(`PDF A3 baixado${pagesNote}: ${result.filename}`);
     } catch {
       this.showToast('Não foi possível gerar o PDF A3 agora. Tente novamente.');
     } finally {
@@ -2234,6 +2524,10 @@ export class HabitaUI {
     this.variationCounter = 0;
     this.showFurniture2D = false;
     this.customExtrasText = '';
+    this.selectedBathrooms = null;
+    this.selectedCorridorMode = 'auto';
+    this.selectedWcDistribution = 'auto';
+    this.planViewMode = 'arch';
     this.projectsPanelOpen = false;
     this.configPanelOpen = false;
     this.isNewProjectMode = false;
@@ -2545,12 +2839,14 @@ export class HabitaUI {
                 type="button"
                 data-expand-tpl-preview="${previewTpl.id}"
                 aria-label="Pré-visualizar planta em tela cheia com zoom"
-                class="group relative block w-full overflow-hidden rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-2 sm:p-2.5 text-left cursor-zoom-in hover:border-[#165B68] transition-colors [&_svg]:max-h-[44vh] sm:[&_svg]:max-h-[50vh] [&_svg]:w-full [&_svg]:h-auto"
+                class="group relative block w-full overflow-hidden rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-2 sm:p-2.5 text-left cursor-zoom-in hover:border-[#165B68] transition-colors"
               >
-                ${getTemplateThumbSvg(previewTpl)}
-                <span class="pointer-events-none absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-lg bg-[#1D232A]/85 px-2.5 py-1 text-[11px] font-semibold text-white shadow">
-                  <svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
-                  Pré-visualizar Zoom
+                <div class="[&>svg]:max-h-[44vh] sm:[&>svg]:max-h-[50vh] [&>svg]:w-full [&>svg]:h-auto [&>svg]:block">
+                  ${getTemplateThumbSvg(previewTpl)}
+                </div>
+                <span class="pointer-events-none absolute bottom-2.5 right-2.5 inline-flex items-center gap-1.5 rounded-full border border-[#D4CFC4] bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-[#1D232A] shadow-sm group-hover:border-[#165B68] group-hover:text-[#165B68]">
+                  <svg width="14" height="14" viewBox="0 0 24 24" class="h-3.5 w-3.5 shrink-0 text-[#165B68]" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>
+                  <span>Ampliar com Zoom</span>
                 </span>
               </button>
               <p class="text-xs leading-relaxed text-[#55606B]">${escapeHtml(previewTpl.shortDesc)}</p>
@@ -2759,6 +3055,11 @@ export class HabitaUI {
         this.newProjectTypePicked = '';
         this.newProjectWidthDraft = '';
         this.newProjectDepthDraft = '';
+        this.customExtrasText = '';
+        this.selectedBathrooms = null;
+        this.selectedCorridorMode = 'auto';
+        this.selectedWcDistribution = 'auto';
+        this.planViewMode = 'arch';
         this.projectsPanelOpen = false;
         this.previewingTemplateId = null;
         this.floorplanModalEl.scrollTo({ top: 0 });
@@ -2910,6 +3211,10 @@ export class HabitaUI {
           this.variationCounter = 0;
           this.showFurniture2D = false;
           this.customExtrasText = '';
+          this.selectedBathrooms = null;
+          this.selectedCorridorMode = 'auto';
+          this.selectedWcDistribution = 'auto';
+          this.planViewMode = 'arch';
           this.projectsPanelOpen = false;
           this.configPanelOpen = false;
           this.isNewProjectMode = false;
@@ -3165,6 +3470,67 @@ export class HabitaUI {
                 </div>
 
                 <div class="space-y-2.5 border-t border-[#EFEAE0] pt-3.5">
+                  <span class="block text-xs font-semibold text-[#2E3740]">Casas de banho, suítes e corredor</span>
+                  <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <div class="space-y-1.5">
+                      <span class="block text-[11px] font-medium text-[#606B76]">Quantidade de Casas de Banho (WC)</span>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        ${([null, 1, 2, 3, 4] as Array<number | null>)
+                          .map((cnt) => {
+                            const active = this.selectedBathrooms === cnt;
+                            const lbl = cnt === null ? 'Auto' : cnt === 1 ? '1 WC' : `${cnt} WCs`;
+                            return `<button type="button" data-select-bathrooms="${cnt === null ? 'auto' : String(cnt)}" class="min-h-[34px] rounded-lg border px-2.5 py-1 text-[11px] font-semibold normal-case whitespace-nowrap transition-colors ${
+                              active
+                                ? 'border-[#165B68] bg-[#165B68] text-white'
+                                : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2E3740] hover:bg-[#EEF6F8]'
+                            }">${lbl}</button>`;
+                          })
+                          .join('')}
+                      </div>
+                    </div>
+                    <div class="space-y-1.5">
+                      <span class="block text-[11px] font-medium text-[#606B76]">Distribuição (WC Social vs. Suítes)</span>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        ${([
+                          ['auto', 'Auto'],
+                          ['social_only', 'Só WC Social'],
+                          ['master_suite', 'Social + Suíte Master'],
+                          ['all_suites', 'Social + Suítes'],
+                        ] as Array<[WcDistributionMode, string]>)
+                          .map(([mode, lbl]) => {
+                            const active = this.selectedWcDistribution === mode;
+                            return `<button type="button" data-select-wc-dist="${mode}" class="min-h-[34px] rounded-lg border px-2.5 py-1 text-[11px] font-semibold normal-case whitespace-nowrap transition-colors ${
+                              active
+                                ? 'border-[#165B68] bg-[#165B68] text-white'
+                                : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2E3740] hover:bg-[#EEF6F8]'
+                            }">${lbl}</button>`;
+                          })
+                          .join('')}
+                      </div>
+                    </div>
+                    <div class="space-y-1.5">
+                      <span class="block text-[11px] font-medium text-[#606B76]">Corredor de circulação</span>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        ${([
+                          ['auto', 'Auto'],
+                          ['com', 'Com corredor'],
+                          ['sem', 'Sem corredor'],
+                        ] as Array<['auto' | 'com' | 'sem', string]>)
+                          .map(([mode, lbl]) => {
+                            const active = this.selectedCorridorMode === mode;
+                            return `<button type="button" data-select-corridor="${mode}" class="min-h-[34px] rounded-lg border px-2.5 py-1 text-[11px] font-semibold normal-case whitespace-nowrap transition-colors ${
+                              active
+                                ? 'border-[#165B68] bg-[#165B68] text-white'
+                                : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#2E3740] hover:bg-[#EEF6F8]'
+                            }">${lbl}</button>`;
+                          })
+                          .join('')}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="space-y-2.5 border-t border-[#EFEAE0] pt-3.5">
                   <span class="block text-xs font-semibold text-[#2E3740]">Extras opcionais (toque ou escreva)</span>
                   <div class="flex flex-wrap items-center gap-2">
                     ${moduleTogglesHtml}
@@ -3176,7 +3542,7 @@ export class HabitaUI {
                       type="text"
                       maxlength="280"
                       value="${escapeHtml(this.customExtrasText)}"
-                      placeholder="Escreva qualquer extra livre (ex.: closet grande, despensa, sala de TV...)"
+                      placeholder="Escreva qualquer extra livre (ex.: 2 casas de banho, corredor, closet grande, despensa...)"
                       class="min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-2 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none"
                     />
                   </div>
@@ -3202,13 +3568,22 @@ export class HabitaUI {
         <div class="grid gap-5 lg:grid-cols-12 min-w-0">
           <div class="lg:col-span-8 min-w-0 space-y-4">
             <div class="rounded-2xl border border-[#DED9CF] bg-white p-3.5 md:p-4 space-y-3">
-              <!-- Mode switcher bar -->
+              <!-- Mode switcher bar (Arquitetura | Elétrico Locação | Elétrico Circuitos) -->
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <div class="flex items-center gap-1 rounded-lg bg-[#F4F1EA] p-1">
-                    <button type="button" data-mode-furn="on" class="min-h-[38px] rounded-md px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap ${this.showFurniture2D ? 'bg-white text-[#1D232A]' : 'text-[#55606B]'}">Com Móveis</button>
-                    <button type="button" data-mode-furn="off" class="min-h-[38px] rounded-md px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap ${!this.showFurniture2D ? 'bg-white text-[#1D232A]' : 'text-[#55606B]'}">Sem Móveis</button>
+                  <div class="flex items-center gap-1 rounded-lg bg-[#F4F1EA] p-1" role="tablist" aria-label="Camada técnica da planta">
+                    <button type="button" data-plan-layer="arch" class="min-h-[38px] rounded-md px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap ${this.planViewMode === 'arch' ? 'bg-white text-[#1D232A] shadow-xs' : 'text-[#55606B] hover:text-[#1D232A]'}">Arquitetura</button>
+                    <button type="button" data-plan-layer="electrical_locacao" class="min-h-[38px] rounded-md px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap ${this.planViewMode === 'electrical_locacao' ? 'bg-white text-[#D92D20] shadow-xs' : 'text-[#55606B] hover:text-[#1D232A]'}">Elétrico: Locação</button>
+                    <button type="button" data-plan-layer="electrical_circuitos" class="min-h-[38px] rounded-md px-2.5 sm:px-3 py-1 text-xs font-semibold normal-case whitespace-nowrap ${this.planViewMode === 'electrical_circuitos' ? 'bg-white text-[#165B68] shadow-xs' : 'text-[#55606B] hover:text-[#1D232A]'}">Elétrico: Circuitos</button>
                   </div>
+                  ${
+                    this.planViewMode === 'arch'
+                      ? `<div class="flex items-center gap-1 rounded-lg bg-[#F4F1EA] p-1">
+                          <button type="button" data-mode-furn="on" class="min-h-[38px] rounded-md px-2.5 py-1 text-xs font-semibold normal-case whitespace-nowrap ${this.showFurniture2D ? 'bg-white text-[#1D232A]' : 'text-[#55606B]'}">Com Móveis</button>
+                          <button type="button" data-mode-furn="off" class="min-h-[38px] rounded-md px-2.5 py-1 text-xs font-semibold normal-case whitespace-nowrap ${!this.showFurniture2D ? 'bg-white text-[#1D232A]' : 'text-[#55606B]'}">Sem Móveis</button>
+                        </div>`
+                      : ''
+                  }
                   <button
                     type="button"
                     data-preview-2d-lightbox
@@ -3225,14 +3600,27 @@ export class HabitaUI {
               </div>
 
               <!-- Quick add toolbar -->
-              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-[#EFEAE0] pt-2.5">
-                <span class="text-[11px] sm:text-xs text-[#4E5A65]">Toque na planta para ampliar com zoom · toque em uma porta, janela ou móvel para editar.</span>
-                <div class="grid grid-cols-3 sm:flex items-center gap-1.5">
-                  <button type="button" data-add-door class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Porta</button>
-                  <button type="button" data-add-window class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Janela</button>
-                  <button type="button" data-add-furniture class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Móvel</button>
-                </div>
-              </div>
+              ${
+                this.planViewMode === 'arch'
+                  ? `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-[#EFEAE0] pt-2.5">
+                      <span class="text-[11px] sm:text-xs text-[#4E5A65]">Toque na planta para ampliar com zoom · toque em uma porta, janela ou móvel para editar.</span>
+                      <div class="grid grid-cols-3 sm:flex items-center gap-1.5">
+                        <button type="button" data-add-door class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Porta</button>
+                        <button type="button" data-add-window class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Janela</button>
+                        <button type="button" data-add-furniture class="min-h-[40px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Móvel</button>
+                      </div>
+                    </div>`
+                  : `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-[#EFEAE0] pt-2.5">
+                      <span class="text-[11px] sm:text-xs text-[#4E5A65]">Toque em qualquer ponto elétrico (luz, tomada, interruptor ou QDC) para mover ou alterar circuito.</span>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <button type="button" data-add-elec="luz_teto" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Luz</button>
+                        <button type="button" data-add-elec="tomada_baixa" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Tomada</button>
+                        <button type="button" data-add-elec="interruptor_simples" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Interruptor</button>
+                        <button type="button" data-add-elec="tomada_20a" class="min-h-[38px] rounded-lg border border-[#D97706]/40 bg-[#FFF8EE] px-2.5 py-1 text-xs font-semibold text-[#9A5A16] hover:bg-[#F9EBD7] normal-case whitespace-nowrap">+ Ponto 20A</button>
+                        <button type="button" data-reset-elec-auto class="min-h-[38px] rounded-lg border border-[#165B68]/40 bg-[#EEF6F8] px-2.5 py-1 text-xs font-semibold text-[#165B68] hover:bg-[#DCEEEF] normal-case whitespace-nowrap">Recalcular Auto</button>
+                      </div>
+                    </div>`
+              }
 
               <div class="relative rounded-xl border border-[#EAE5DA] bg-[#FAF8F3]">
                 <div data-svg-stage class="w-full overflow-x-auto p-1.5 sm:p-2"></div>
@@ -3330,6 +3718,61 @@ export class HabitaUI {
               }
             </div>
 
+            ${
+              this.planViewMode !== 'arch'
+                ? (() => {
+                    const elecPts = getEffectiveElectricalPoints(spec, this.activeFloorIndex, false);
+                    const sched = computeElectricalLoadSchedule(elecPts);
+                    return `<div class="rounded-2xl border border-[#DED9CF] bg-white p-4 space-y-3">
+                      <div class="flex items-baseline justify-between gap-2 border-b border-[#EFEAE0] pb-2">
+                        <div>
+                          <div class="font-display text-sm font-bold text-[#1D232A]">Quadro de Cargas (220V)</div>
+                          <div class="font-mono-tech text-[11px] text-[#606B76] tabular-nums">
+                            ${(sched.totalVa / 1000).toFixed(2)} kVA inst. · Geral ${sched.mainBreakerA}A · Ramal ${escapeHtml(sched.supplyCable)}
+                          </div>
+                        </div>
+                        <button type="button" data-open-pdf-a3 class="min-h-[34px] shrink-0 rounded-lg border border-[#9A5A16]/40 bg-[#FFF8EE] px-2.5 py-1 text-[11px] font-semibold text-[#9A5A16] hover:bg-[#F9EBD7] normal-case whitespace-nowrap">PDF Elétrico</button>
+                      </div>
+                      <div class="overflow-x-auto">
+                        <table class="w-full text-left text-[11px] border-collapse">
+                          <thead>
+                            <tr class="border-b border-[#EAE5DA] font-mono-tech text-[10px] text-[#606B76]">
+                              <th class="py-1 pr-1.5">Cir</th>
+                              <th class="py-1 pr-1.5">Circuito</th>
+                              <th class="py-1 pr-1.5 text-right">VA</th>
+                              <th class="py-1 pr-1.5 text-right">Cabo</th>
+                              <th class="py-1 text-right">Disj</th>
+                            </tr>
+                          </thead>
+                          <tbody class="divide-y divide-[#F3EFE6]">
+                            ${sched.circuits
+                              .map(
+                                (c) => `<tr>
+                                  <td class="py-1.5 pr-1.5 font-mono-tech font-bold tabular-nums" style="color:${c.color}">${String(c.circuit).padStart(2, '0')}</td>
+                                  <td class="py-1.5 pr-1.5 text-[#1D232A] max-w-[130px] truncate">${escapeHtml(c.label)}</td>
+                                  <td class="py-1.5 pr-1.5 text-right font-mono-tech tabular-nums text-[#4E5A65]">${c.totalVa}</td>
+                                  <td class="py-1.5 pr-1.5 text-right font-mono-tech tabular-nums text-[#4E5A65]">${escapeHtml(c.cableMm2.replace(' mm²', ''))}</td>
+                                  <td class="py-1.5 text-right font-mono-tech font-semibold tabular-nums text-[#165B68]">${c.breakerA}A${c.hasDR ? ' DR' : ''}</td>
+                                </tr>`,
+                              )
+                              .join('')}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#EFEAE0] pt-2 text-[10px] font-mono-tech text-[#5A6570]">
+                        <span>Luz: ${sched.countsByCategory.lights}</span>
+                        <span>·</span>
+                        <span>Tom. 10A: ${sched.countsByCategory.socketsGeneral}</span>
+                        <span>·</span>
+                        <span>20A: ${sched.countsByCategory.sockets20A}</span>
+                        <span>·</span>
+                        <span>Int.: ${sched.countsByCategory.switches}</span>
+                      </div>
+                    </div>`;
+                  })()
+                : ''
+            }
+
             <details class="rounded-2xl border border-[#DED9CF] bg-white p-4">
               <summary class="cursor-pointer font-display text-xs font-semibold text-[#4E5A65] select-none">
                 Opções avançadas (camadas, cores e nomes)
@@ -3396,6 +3839,11 @@ export class HabitaUI {
       this.newProjectTypePicked = '';
       this.newProjectWidthDraft = '';
       this.newProjectDepthDraft = '';
+      this.customExtrasText = '';
+      this.selectedBathrooms = null;
+      this.selectedCorridorMode = 'auto';
+      this.selectedWcDistribution = 'auto';
+      this.planViewMode = 'arch';
       this.projectsPanelOpen = false;
       this.renderFloorplanEditor();
       const nameInp = this.floorplanModalEl.querySelector('#cfg-new-title') as HTMLInputElement | null;
@@ -3628,6 +4076,90 @@ export class HabitaUI {
           archetype: this.selectedArchetype,
           architecturalStyle: this.selectedStyle,
           customExtras: this.customExtrasText.trim() || undefined,
+          bathrooms: this.selectedBathrooms ?? undefined,
+          includeCorridor:
+            this.selectedCorridorMode === 'com' ? true : this.selectedCorridorMode === 'sem' ? false : undefined,
+          wcDistribution: this.selectedWcDistribution,
+          modules: Array.from(this.selectedModules),
+          plotWidth: Number.parseFloat(widthInput?.value ?? '') || spec.plotWidth,
+          plotDepth: Number.parseFloat(depthInput?.value ?? '') || spec.plotDepth,
+          stories: Number.parseInt(storiesSelect?.value ?? '', 10) || spec.stories,
+          title: this.currentFloorPlan.title.trim() || undefined,
+        });
+        regenerated.savedProjectId = this.currentFloorPlan.savedProjectId;
+        this.applyNewFloorPlan(regenerated);
+      });
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-select-bathrooms]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const raw = btn.dataset.selectBathrooms ?? 'auto';
+        this.selectedBathrooms = raw === 'auto' ? null : Number.parseInt(raw, 10) || null;
+        if (this.isNewProjectMode) {
+          this.renderFloorplanEditor();
+          return;
+        }
+        const regenerated = generateModularFloorPlan({
+          archetype: this.selectedArchetype,
+          architecturalStyle: this.selectedStyle,
+          customExtras: this.customExtrasText.trim() || undefined,
+          bathrooms: this.selectedBathrooms ?? undefined,
+          includeCorridor:
+            this.selectedCorridorMode === 'com' ? true : this.selectedCorridorMode === 'sem' ? false : undefined,
+          wcDistribution: this.selectedWcDistribution,
+          modules: Array.from(this.selectedModules),
+          plotWidth: Number.parseFloat(widthInput?.value ?? '') || spec.plotWidth,
+          plotDepth: Number.parseFloat(depthInput?.value ?? '') || spec.plotDepth,
+          stories: Number.parseInt(storiesSelect?.value ?? '', 10) || spec.stories,
+          title: this.currentFloorPlan.title.trim() || undefined,
+        });
+        regenerated.savedProjectId = this.currentFloorPlan.savedProjectId;
+        this.applyNewFloorPlan(regenerated);
+      });
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-select-wc-dist]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.selectedWcDistribution = (btn.dataset.selectWcDist ?? 'auto') as WcDistributionMode;
+        if (this.isNewProjectMode) {
+          this.renderFloorplanEditor();
+          return;
+        }
+        const regenerated = generateModularFloorPlan({
+          archetype: this.selectedArchetype,
+          architecturalStyle: this.selectedStyle,
+          customExtras: this.customExtrasText.trim() || undefined,
+          bathrooms: this.selectedBathrooms ?? undefined,
+          includeCorridor:
+            this.selectedCorridorMode === 'com' ? true : this.selectedCorridorMode === 'sem' ? false : undefined,
+          wcDistribution: this.selectedWcDistribution,
+          modules: Array.from(this.selectedModules),
+          plotWidth: Number.parseFloat(widthInput?.value ?? '') || spec.plotWidth,
+          plotDepth: Number.parseFloat(depthInput?.value ?? '') || spec.plotDepth,
+          stories: Number.parseInt(storiesSelect?.value ?? '', 10) || spec.stories,
+          title: this.currentFloorPlan.title.trim() || undefined,
+        });
+        regenerated.savedProjectId = this.currentFloorPlan.savedProjectId;
+        this.applyNewFloorPlan(regenerated);
+      });
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-select-corridor]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = (btn.dataset.selectCorridor ?? 'auto') as 'auto' | 'com' | 'sem';
+        this.selectedCorridorMode = mode;
+        if (this.isNewProjectMode) {
+          this.renderFloorplanEditor();
+          return;
+        }
+        const regenerated = generateModularFloorPlan({
+          archetype: this.selectedArchetype,
+          architecturalStyle: this.selectedStyle,
+          customExtras: this.customExtrasText.trim() || undefined,
+          bathrooms: this.selectedBathrooms ?? undefined,
+          includeCorridor:
+            this.selectedCorridorMode === 'com' ? true : this.selectedCorridorMode === 'sem' ? false : undefined,
+          wcDistribution: this.selectedWcDistribution,
           modules: Array.from(this.selectedModules),
           plotWidth: Number.parseFloat(widthInput?.value ?? '') || spec.plotWidth,
           plotDepth: Number.parseFloat(depthInput?.value ?? '') || spec.plotDepth,
@@ -3668,6 +4200,10 @@ export class HabitaUI {
         archetype,
         architecturalStyle: this.selectedStyle,
         customExtras: this.customExtrasText.trim() || undefined,
+        bathrooms: this.selectedBathrooms ?? undefined,
+        includeCorridor:
+          this.selectedCorridorMode === 'com' ? true : this.selectedCorridorMode === 'sem' ? false : undefined,
+        wcDistribution: this.selectedWcDistribution,
         modules: Array.from(this.selectedModules),
         plotWidth,
         plotDepth,
@@ -3702,17 +4238,49 @@ export class HabitaUI {
       );
     });
 
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-plan-layer]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextMode = (btn.dataset.planLayer ?? 'arch') as ElectricalViewMode;
+        this.planViewMode = nextMode;
+        this.selectedElement = null;
+        if (nextMode !== 'arch') {
+          getEffectiveElectricalPoints(this.currentFloorPlan, this.activeFloorIndex, true);
+        }
+        this.currentSvgMarkup = this.buildActive2DSvg(null, true);
+        this.renderFloorplanEditor();
+        this.renderElementSheet();
+      });
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-add-elec]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = (btn.dataset.addElec ?? 'tomada_baixa') as ElectricalPointKind;
+        const added = addElectricalPointToFloor(this.currentFloorPlan, kind, this.activeFloorIndex);
+        if (!added) return;
+        this.selectedElement = { kind: 'electrical', id: added.id };
+        this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
+        this.renderFloorplanEditor();
+        this.renderElementSheet();
+        this.showToast('Novo ponto elétrico adicionado! Use o painel abaixo para mover ou mudar o circuito.');
+      });
+    });
+
+    this.floorplanModalEl.querySelector('[data-reset-elec-auto]')?.addEventListener('click', () => {
+      resetElectricalFloorToAuto(this.currentFloorPlan, this.activeFloorIndex);
+      this.selectedElement = null;
+      this.currentSvgMarkup = this.buildActive2DSvg(null, true);
+      this.renderFloorplanEditor();
+      this.renderElementSheet();
+      this.showToast('Projeto elétrico recalculado automaticamente para este piso!');
+    });
+
     this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-mode-furn]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.showFurniture2D = btn.dataset.modeFurn === 'on';
         if (!this.showFurniture2D && this.selectedElement?.kind === 'furniture') {
           this.selectedElement = null;
         }
-        this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
-          showFurniture: this.showFurniture2D,
-          selectedId: this.selectedElement?.id ?? null,
-          interactive: true,
-        });
+        this.currentSvgMarkup = this.buildActive2DSvg(this.selectedElement?.id ?? null, true);
         this.renderFloorplanEditor();
         this.renderElementSheet();
       });
@@ -3722,11 +4290,7 @@ export class HabitaUI {
       const added = addOpeningToFirstRoom(this.currentFloorPlan, 'door', this.activeFloorIndex);
       if (!added) return;
       this.selectedElement = { kind: 'door', id: added.id };
-      this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
-        showFurniture: this.showFurniture2D,
-        selectedId: added.id,
-        interactive: true,
-      });
+      this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
       this.scene.updateFloorPlan(this.currentFloorPlan);
       this.renderFloorplanEditor();
       this.renderElementSheet();
@@ -3737,11 +4301,7 @@ export class HabitaUI {
       const added = addOpeningToFirstRoom(this.currentFloorPlan, 'window', this.activeFloorIndex);
       if (!added) return;
       this.selectedElement = { kind: 'window', id: added.id };
-      this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
-        showFurniture: this.showFurniture2D,
-        selectedId: added.id,
-        interactive: true,
-      });
+      this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
       this.scene.updateFloorPlan(this.currentFloorPlan);
       this.renderFloorplanEditor();
       this.renderElementSheet();
@@ -3753,19 +4313,17 @@ export class HabitaUI {
       const added = addFurnitureToFirstRoom(this.currentFloorPlan, 'sofa', this.activeFloorIndex);
       if (!added) return;
       this.selectedElement = { kind: 'furniture', id: added.id };
-      this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
-        showFurniture: true,
-        selectedId: added.id,
-        interactive: true,
-      });
+      this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
       this.scene.updateFloorPlan(this.currentFloorPlan);
       this.renderFloorplanEditor();
       this.renderElementSheet();
       this.showToast('Novo móvel adicionado! Use o painel abaixo para mover ou trocar modelo.');
     });
 
-    this.floorplanModalEl.querySelector('[data-open-pdf-a3]')?.addEventListener('click', () => {
-      this.openOfficialA3PdfModal();
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-open-pdf-a3]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.openOfficialA3PdfModal();
+      });
     });
 
     this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-floor-tab]').forEach((btn) => {
@@ -3773,11 +4331,10 @@ export class HabitaUI {
         const idx = Number.parseInt(btn.dataset.floorTab ?? '0', 10);
         this.activeFloorIndex = Math.max(0, Math.min(this.currentFloorPlan.stories - 1, idx));
         this.selectedElement = null;
-        this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
-          showFurniture: this.showFurniture2D,
-          selectedId: null,
-          interactive: true,
-        });
+        if (this.planViewMode !== 'arch') {
+          getEffectiveElectricalPoints(this.currentFloorPlan, this.activeFloorIndex, true);
+        }
+        this.currentSvgMarkup = this.buildActive2DSvg(null, true);
         this.renderFloorplanEditor();
         this.renderElementSheet();
       });
@@ -3786,21 +4343,26 @@ export class HabitaUI {
     const openCurrentPlanLightbox = () => {
       const activeSpec = this.currentFloorPlan;
       const floorIdx = this.activeFloorIndex;
+      const layerLabel =
+        this.planViewMode === 'electrical_locacao'
+          ? ' · Elétrico: Locação'
+          : this.planViewMode === 'electrical_circuitos'
+            ? ' · Elétrico: Circuitos'
+            : '';
       openPlanPreviewLightbox({
         title: activeSpec.title,
-        subtitle: `${activeSpec.plotWidth.toFixed(1)}×${activeSpec.plotDepth.toFixed(1)}m · ${getFloorName(floorIdx)} (${getStoryLabel(activeSpec.stories)})`,
-        svgMarkup: buildEditableLayeredSvg(activeSpec, floorIdx, {
-          showFurniture: this.showFurniture2D,
-          selectedId: null,
-          interactive: false,
-        }),
+        subtitle: `${activeSpec.plotWidth.toFixed(1)}×${activeSpec.plotDepth.toFixed(1)}m · ${getFloorName(floorIdx)} (${getStoryLabel(activeSpec.stories)})${layerLabel}`,
+        svgMarkup: this.buildActive2DSvg(null, false),
         showFurniture: this.showFurniture2D,
-        onToggleFurniture: (nextShow) =>
-          buildEditableLayeredSvg(activeSpec, floorIdx, {
-            showFurniture: nextShow,
-            selectedId: null,
-            interactive: false,
-          }),
+        onToggleFurniture:
+          this.planViewMode === 'arch'
+            ? (nextShow) =>
+                buildEditableLayeredSvg(activeSpec, floorIdx, {
+                  showFurniture: nextShow,
+                  selectedId: null,
+                  interactive: false,
+                })
+            : undefined,
       });
     };
 
@@ -3813,12 +4375,11 @@ export class HabitaUI {
     const svgStage = this.floorplanModalEl.querySelector('[data-svg-stage]') as HTMLElement;
     this.svgController = new LayeredSvgController(svgStage);
     this.svgController.setOnElementTap((kind, id) => {
+      if (kind === 'electrical') {
+        getEffectiveElectricalPoints(this.currentFloorPlan, this.activeFloorIndex, true);
+      }
       this.selectedElement = { kind, id };
-      this.currentSvgMarkup = buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
-        showFurniture: this.showFurniture2D,
-        selectedId: id,
-        interactive: true,
-      });
+      this.currentSvgMarkup = this.buildActive2DSvg(id, true);
       this.renderFloorplanEditor();
       this.renderElementSheet();
     });

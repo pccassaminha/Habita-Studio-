@@ -12,6 +12,7 @@ import {
   deleteArchivedUserTransaction,
   deleteProjectForUid,
   findEmailUserForLogin,
+  getAdminBootstrap,
   getAdminPwaMetrics,
   getBillingSummary,
   getOrCreateUser,
@@ -394,6 +395,21 @@ function registerRoutes() {
   // =========================================================================
   // Admin User Approval & Payment/WhatsApp Settings (Admin Role Required)
   // =========================================================================
+  app.get('/api/admin/bootstrap', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      if (me.role !== 'admin') {
+        res.status(403).json({ error: 'Acesso restrito a administradores.' });
+        return;
+      }
+      const data = await getAdminBootstrap();
+      res.json(data);
+    } catch (error: unknown) {
+      console.error('GET /api/admin/bootstrap failed:', error);
+      res.status(500).json({ error: 'Erro ao carregar lista básica de usuários.' });
+    }
+  });
+
   app.get('/api/admin/overview', requireAuth, async (req: AuthRequest, res) => {
     try {
       const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');

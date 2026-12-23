@@ -12,7 +12,7 @@ export interface EditableTextInfo {
   text: string;
 }
 
-export type TapTargetKind = 'door' | 'window' | 'furniture';
+export type TapTargetKind = 'door' | 'window' | 'furniture' | 'electrical';
 
 export class LayeredSvgController {
   private container: HTMLElement;
@@ -43,6 +43,8 @@ export class LayeredSvgController {
         'data-habita-svg',
         'data-opening-id',
         'data-furniture-id',
+        'data-electrical-id',
+        'data-electrical-mode',
         'data-element-kind',
         'pointer-events',
         'transform',
@@ -64,12 +66,17 @@ export class LayeredSvgController {
       this.svgEl.addEventListener('click', (ev) => {
         const target = ev.target as Element | null;
         if (!target) return;
-        const hit = target.closest('[data-opening-id], [data-furniture-id]');
+        const hit = target.closest('[data-electrical-id], [data-opening-id], [data-furniture-id]');
         if (hit && this.onElementTap) {
+          const elecId = hit.getAttribute('data-electrical-id');
           const openingId = hit.getAttribute('data-opening-id');
           const furnId = hit.getAttribute('data-furniture-id');
           const kindAttr = hit.getAttribute('data-element-kind');
-          if (openingId && (kindAttr === 'door' || kindAttr === 'window')) {
+          if (elecId) {
+            ev.stopPropagation();
+            this.onElementTap('electrical', elecId);
+            return;
+          } else if (openingId && (kindAttr === 'door' || kindAttr === 'window')) {
             ev.stopPropagation();
             this.onElementTap(kindAttr, openingId);
             return;

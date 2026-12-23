@@ -13,10 +13,19 @@ import {
   formatKwanza,
   generateCustomFloorPlan,
   generateModularFloorPlan,
+  getFloorRooms,
   normalizeFloorPlanSpec,
   type ArchitecturalStyle,
   type BuildingArchetype,
 } from './floorplan';
+import {
+  addElectricalPointToFloor,
+  buildElectricalA3Svg,
+  buildElectricalConduits,
+  buildElectricalLayeredSvg,
+  computeElectricalLoadSchedule,
+  generateElectricalPointsForFloor,
+} from './electrical';
 import {
   DEFAULT_PROJECT_TEMPLATES,
   instantiateProjectTemplate,
@@ -271,12 +280,13 @@ test('supports optional international styles, free extras, layout strategies, an
   assert.ok(a3.includes('Mediterrâneo'));
 });
 
-test('ARCHITECTURAL_STYLE_PALETTES assigns distinct roof silhouettes and colors to all 7 house styles including Chinês', () => {
+test('ARCHITECTURAL_STYLE_PALETTES assigns distinct roof silhouettes and colors to all 8 house styles including Dubai and Chinês', () => {
   const styles = Object.keys(ARCHITECTURAL_STYLE_PALETTES) as ArchitecturalStyle[];
-  assert.equal(styles.length, 7);
+  assert.equal(styles.length, 8);
+  assert.ok(styles.includes('dubai'));
   assert.ok(styles.includes('chines'));
   const roofTypes = new Set(styles.map((s) => ARCHITECTURAL_STYLE_PALETTES[s].roofType));
-  assert.equal(roofTypes.size, 7);
+  assert.equal(roofTypes.size, 8);
 
   for (const style of styles) {
     const plan = generateModularFloorPlan({
@@ -293,7 +303,7 @@ test('ARCHITECTURAL_STYLE_PALETTES assigns distinct roof silhouettes and colors 
   }
 });
 
-test('DEFAULT_PROJECT_TEMPLATES provides 100+ starter projects spanning every BuildingArchetype and all 7 styles', () => {
+test('DEFAULT_PROJECT_TEMPLATES provides 100+ starter projects spanning every BuildingArchetype and all 8 styles', () => {
   const allArchetypes = Object.keys(ARCHETYPE_LABELS) as BuildingArchetype[];
   const allStyles = Object.keys(ARCHITECTURAL_STYLE_PALETTES) as ArchitecturalStyle[];
   const coveredArchetypes = new Set(DEFAULT_PROJECT_TEMPLATES.map((t) => t.archetype));
@@ -322,4 +332,124 @@ test('DEFAULT_PROJECT_TEMPLATES provides 100+ starter projects spanning every Bu
     assert.ok(spec.rooms.length >= 2);
   }
 });
+
+test('generateModularFloorPlan honors explicit and natural-language bathroom count, corridor, and realistic WC proportions/zoning', () => {
+  const oneBathNoCorridor = generateModularFloorPlan({
+    archetype: 'vivenda_t3',
+    plotWidth: 14,
+    plotDepth: 20,
+    stories: 1,
+    bathrooms: 1,
+    includeCorridor: false,
+  });
+  assert.equal(oneBathNoCorridor.bathrooms, 1);
+  assert.equal(oneBathNoCorridor.includeCorridor, false);
+  assert.equal(oneBathNoCorridor.rooms.filter((r) => r.kind === 'bath').length, 1);
+  assert.equal(oneBathNoCorridor.rooms.filter((r) => r.kind === 'corridor').length, 0);
+  // Single bathroom must be public WC Social (never WC Suíte Master alone)
+  assert.ok(oneBathNoCorridor.rooms.some((r) => r.kind === 'bath' && r.name.includes('Social')));
+
+  const fourBathsWithCorridor = generateModularFloorPlan({
+    archetype: 'vivenda_t4',
+    plotWidth: 16,
+    plotDepth: 22,
+    stories: 1,
+    bathrooms: 4,
+    includeCorridor: true,
+  });
+  assert.equal(fourBathsWithCorridor.bathrooms, 4);
+  assert.equal(fourBathsWithCorridor.includeCorridor, true);
+  assert.equal(fourBathsWithCorridor.rooms.filter((r) => r.kind === 'bath').length, 4);
+  assert.ok(fourBathsWithCorridor.rooms.some((r) => r.kind === 'corridor'));
+
+  // Every residential bathroom must have realistic buildable area (<= 6.5 m²)
+  for (const bath of fourBathsWithCorridor.rooms.filter((r) => r.kind === 'bath')) {
+    const area = bath.width * bath.depth;
+    assert.ok(area <= 6.5, `Oversized bath ${bath.name}: ${bath.width}x${bath.depth} = ${area}m²`);
+  }
+
+  // Estúdio T0 Duplex (6.5x10m, 2 stories) must have WC Social on BOTH ground and upper floors (never lone WC Suíte Master!)
+  const t0Duplex = generateModularFloorPlan({
+    archetype: 'casa_compacta',
+    plotWidth: 6.5,
+    plotDepth: 10,
+    stories: 2,
+    title: 'Estúdio T0 Duplex',
+  });
+  const groundBaths = t0Duplex.rooms.filter((r) => r.kind === 'bath');
+  assert.equal(groundBaths.length, 1);
+  assert.ok(groundBaths[0].name.includes('Social'));
+  assert.ok(groundBaths[0].width * groundBaths[0].depth <= 5.5);
+
+  const upperRooms = getFloorRooms(t0Duplex, 1);
+  const upperBaths = upperRooms.filter((r) => r.kind === 'bath');
+  assert.equal(upperBaths.length, 1);
+  assert.ok(upperBaths[0].name.includes('WC Social'), `Expected WC Social on upper floor, got ${upperBaths[0].name}`);
+
+  const fromNaturalText = generateModularFloorPlan({
+    archetype: 'vivenda_t2',
+    plotWidth: 12,
+    plotDepth: 18,
+    stories: 1,
+    customExtras: 'quero 2 casas de banho e um corredor central',
+  });
+  assert.equal(fromNaturalText.rooms.filter((r) => r.kind === 'bath').length, 2);
+  assert.ok(fromNaturalText.rooms.some((r) => r.kind === 'corridor'));
+});
+
+test('electrical complementary engine generates points, conduits, load schedule, and A3 technical sheets', () => {
+  const plan = generateModularFloorPlan({
+    archetype: 'vivenda_t3',
+    plotWidth: 14,
+    plotDepth: 20,
+    stories: 2,
+    title: 'Vivenda Elétrica Teste',
+  });
+  const points = generateElectricalPointsForFloor(plan, 0);
+  assert.ok(points.some((p) => p.kind === 'quadro_qdc'));
+  assert.ok(points.some((p) => p.kind === 'ramal_entrada'));
+  assert.ok(points.some((p) => p.kind === 'luz_teto'));
+  assert.ok(points.some((p) => p.kind === 'tomada_20a'));
+  assert.ok(points.some((p) => p.kind === 'ponto_gas'));
+
+  const conduits = buildElectricalConduits(points);
+  assert.ok(conduits.length >= points.length - 3);
+  assert.ok(conduits.some((c) => c.route === 'piso'));
+
+  const schedule = computeElectricalLoadSchedule(points);
+  assert.ok(schedule.circuits.length >= 4);
+  assert.ok(schedule.totalVa > 2000);
+  assert.ok(schedule.mainBreakerA >= 32);
+
+  const added = addElectricalPointToFloor(plan, 'tomada_20a', 0);
+  assert.ok(added && plan.electrical?.points.some((p) => p.id === added.id));
+
+  const svgLoc = buildElectricalLayeredSvg(plan, 0, { mode: 'locacao', interactive: true });
+  assert.ok(svgLoc.includes('data-electrical-id='));
+  assert.ok(svgLoc.includes('LOCAÇÃO DE PONTOS'));
+
+  const svgCirc = buildElectricalLayeredSvg(plan, 0, { mode: 'circuitos', interactive: true });
+  assert.ok(svgCirc.includes('CIRCUITOS E TUBULAÇÕES'));
+
+  const a3Loc = buildElectricalA3Svg(plan, {
+    floorIndex: 0,
+    mode: 'locacao',
+    clientName: 'Cliente Teste',
+    clientPhone: '+244 923 000 000',
+    sheetNumber: 2,
+    totalSheets: 3,
+  });
+  assert.ok(a3Loc.includes('LEGENDA DE SÍMBOLOS ELÉTRICOS'));
+
+  const a3Circ = buildElectricalA3Svg(plan, {
+    floorIndex: 0,
+    mode: 'circuitos',
+    clientName: 'Cliente Teste',
+    clientPhone: '+244 923 000 000',
+    sheetNumber: 3,
+    totalSheets: 3,
+  });
+  assert.ok(a3Circ.includes('QUADRO DE CARGAS E DISJUNTORES'));
+});
+
 

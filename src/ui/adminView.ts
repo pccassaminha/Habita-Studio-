@@ -1,4 +1,5 @@
 import { formatKwanza } from '../logic/floorplan.ts';
+import { runLockedAction } from '../lib/clickGuard.ts';
 import {
   DEFAULT_PAYMENT_SETTINGS,
   PAYMENT_METHOD_LABELS,
@@ -122,11 +123,12 @@ export interface AdminViewCallbacks {
     newPassword: string,
   ) => Promise<{ ok: boolean; error?: string }>;
   onSavePaymentSettings: (settings: PaymentSettings) => Promise<boolean>;
-  onRefreshData: () => Promise<void>;
+  onSelectTab?: (tab: AdminTab) => void;
+  onRefreshData: (activeTab: AdminTab) => Promise<void>;
   onOpenUserArea: () => void;
 }
 
-type AdminTab = 'billing' | 'pending' | 'archived' | 'active' | 'pwa' | 'settings';
+export type AdminTab = 'billing' | 'pending' | 'archived' | 'active' | 'pwa' | 'settings';
 
 const EMPTY_PWA_METRICS: AdminPwaMetrics = {
   totalUsers: 0,
@@ -159,13 +161,27 @@ const EMPTY_BILLING: AdminBillingSummary = {
 
 export function createAdminView(callbacks: AdminViewCallbacks): {
   element: HTMLElement;
+  getActiveTab: () => AdminTab;
   update: (state: {
     users: AdminUserRow[];
     totalProjects: number;
+    pwaInstalledCount?: number;
     paymentSettings: PaymentSettings;
     billingSummary?: AdminBillingSummary | null;
     pwaMetrics?: AdminPwaMetrics | null;
     signedInEmail: string | null;
+    loading?: {
+      bootstrap?: boolean;
+      billing?: boolean;
+      pwa?: boolean;
+      settings?: boolean;
+    };
+    loaded?: {
+      bootstrap?: boolean;
+      billing?: boolean;
+      pwa?: boolean;
+      settings?: boolean;
+    };
   }) => void;
 } {
   const wrapper = document.createElement('section');
@@ -173,7 +189,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     'pointer-auto fixed inset-x-0 top-14 bottom-0 z-30 overflow-y-auto bg-[#F6F4EF] text-[#1D232A]';
   wrapper.setAttribute('aria-label', 'Área Administrativa do Habita Studio');
 
-  let activeTab: AdminTab = 'billing';
+  let activeTab: AdminTab = 'pending';
   let billingPeriod: 'month' | 'all' = 'month';
   let searchQuery = '';
   let pwaFilter: 'all' | 'installed' | 'not_installed' = 'all';
@@ -185,10 +201,13 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   let currentState = {
     users: [] as AdminUserRow[],
     totalProjects: 0,
+    pwaInstalledCount: 0,
     paymentSettings: { ...DEFAULT_PAYMENT_SETTINGS } as PaymentSettings,
     billingSummary: EMPTY_BILLING as AdminBillingSummary,
     pwaMetrics: EMPTY_PWA_METRICS as AdminPwaMetrics,
     signedInEmail: null as string | null,
+    loading: { bootstrap: false, billing: false, pwa: false, settings: false },
+    loaded: { bootstrap: false, billing: false, pwa: false, settings: false },
   };
 
   const formatTimestamp = (iso: string | null): string => {
@@ -1126,10 +1145,21 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     const refreshBtn = document.createElement('button');
     refreshBtn.type = 'button';
     refreshBtn.className =
-      'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE4] normal-case whitespace-nowrap';
+      'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE4] disabled:opacity-50 normal-case whitespace-nowrap';
     refreshBtn.textContent = 'Atualizar';
     refreshBtn.addEventListener('click', () => {
-      void callbacks.onRefreshData();
+      void runLockedAction(
+        'admin:refresh',
+        async () => {
+          refreshBtn.textContent = 'Atualizando...';
+          try {
+            await callbacks.onRefreshData(activeTab);
+          } finally {
+            if (refreshBtn.isConnected) refreshBtn.textContent = 'Atualizar';
+          }
+        },
+        refreshBtn,
+      );
     });
 
     const studioBtn = document.createElement('button');
@@ -1143,16 +1173,18 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     topBar.append(titleBox, actions);
     container.append(topBar);
 
-    // Tabs
+    // Tabs (lightweight basic user tabs first; heavy analytics tabs load strictly on demand)
     const tabBar = document.createElement('div');
     tabBar.className = 'flex items-center gap-2 overflow-x-auto pb-1';
     tabBar.setAttribute('role', 'tablist');
-    const pwaInstalledTotal = currentState.pwaMetrics.installedCount;
+    const pwaInstalledTotal = currentState.loaded.pwa
+      ? currentState.pwaMetrics.installedCount
+      : currentState.pwaInstalledCount;
     const tabs: { id: AdminTab; label: string }[] = [
-      { id: 'billing', label: 'Faturamento' },
       { id: 'pending', label: `Aprovações Pendentes (${pendingUsers.length})` },
-      { id: 'archived', label: `Arquivados (${archivedUsers.length})` },
       { id: 'active', label: `Clientes Ativos (${activeUsers.length})` },
+      { id: 'archived', label: `Arquivados (${archivedUsers.length})` },
+      { id: 'billing', label: 'Faturamento' },
       { id: 'pwa', label: `App & Instalações (${pwaInstalledTotal})` },
       { id: 'settings', label: 'Configurações' },
     ];
@@ -1167,7 +1199,9 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           : 'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] hover:bg-[#EFECE3] normal-case whitespace-nowrap shrink-0';
       btn.textContent = t.label;
       btn.addEventListener('click', () => {
+        if (activeTab === t.id) return;
         activeTab = t.id;
+        callbacks.onSelectTab?.(t.id);
         render();
       });
       tabBar.append(btn);
@@ -1433,18 +1467,50 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       host.append(grid);
     };
 
+    const renderTabLoading = (host: HTMLElement, label: string) => {
+      const box = document.createElement('div');
+      box.className =
+        'rounded-2xl border border-[#DED9CF] bg-white p-8 text-center text-xs font-medium text-[#5A6570]';
+      box.textContent = label;
+      host.append(box);
+    };
+
     if (activeTab === 'billing') {
-      renderBillingTab(container);
+      if (currentState.loading.billing && !currentState.loaded.billing) {
+        renderTabLoading(container, 'Carregando dados de faturamento...');
+      } else {
+        renderBillingTab(container);
+      }
     } else if (activeTab === 'pending') {
-      renderUserRows(container, pendingUsers, 'pending');
+      if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
+        renderTabLoading(container, 'Carregando aprovações pendentes...');
+      } else {
+        renderUserRows(container, pendingUsers, 'pending');
+      }
     } else if (activeTab === 'archived') {
-      renderUserRows(container, archivedUsers, 'archived');
+      if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
+        renderTabLoading(container, 'Carregando arquivados...');
+      } else {
+        renderUserRows(container, archivedUsers, 'archived');
+      }
     } else if (activeTab === 'active') {
-      renderUserRows(container, activeUsers, 'active');
+      if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
+        renderTabLoading(container, 'Carregando clientes ativos...');
+      } else {
+        renderUserRows(container, activeUsers, 'active');
+      }
     } else if (activeTab === 'pwa') {
-      renderPwaTab(container);
+      if (currentState.loading.pwa && !currentState.loaded.pwa) {
+        renderTabLoading(container, 'Carregando métricas de instalação do app...');
+      } else {
+        renderPwaTab(container);
+      }
     } else {
-      renderSettingsTab(container);
+      if (currentState.loading.settings && !currentState.loaded.settings) {
+        renderTabLoading(container, 'Carregando configurações de pagamento...');
+      } else {
+        renderSettingsTab(container);
+      }
     }
 
     wrapper.append(container);
@@ -1457,11 +1523,30 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
   return {
     element: wrapper,
+    getActiveTab() {
+      return activeTab;
+    },
     update(next) {
       currentState = {
         ...next,
+        pwaInstalledCount:
+          typeof next.pwaInstalledCount === 'number'
+            ? next.pwaInstalledCount
+            : next.pwaMetrics?.installedCount ?? currentState.pwaInstalledCount,
         billingSummary: next.billingSummary ?? EMPTY_BILLING,
         pwaMetrics: next.pwaMetrics ?? EMPTY_PWA_METRICS,
+        loading: {
+          bootstrap: Boolean(next.loading?.bootstrap),
+          billing: Boolean(next.loading?.billing),
+          pwa: Boolean(next.loading?.pwa),
+          settings: Boolean(next.loading?.settings),
+        },
+        loaded: {
+          bootstrap: Boolean(next.loaded?.bootstrap),
+          billing: Boolean(next.loaded?.billing),
+          pwa: Boolean(next.loaded?.pwa),
+          settings: Boolean(next.loaded?.settings),
+        },
       };
       render();
     },

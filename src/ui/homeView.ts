@@ -311,6 +311,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
                   <button type="button" data-home-style="livre">Moderno</button>
                   <button type="button" data-home-style="europeu">Europeu</button>
                   <button type="button" data-home-style="americano">Americano</button>
+                  <button type="button" data-home-style="dubai">Dubai</button>
                   <button type="button" data-home-style="tropical">Tropical</button>
                   <button type="button" data-home-style="mediterraneo">Mediterrâneo</button>
                   <button type="button" data-home-style="japones">Japonês</button>

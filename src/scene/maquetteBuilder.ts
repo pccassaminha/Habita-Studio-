@@ -43,6 +43,7 @@ function addPivotedWall(
   material: THREE.Material,
   castShadow: boolean,
   receiveShadow: boolean,
+  capMaterial?: THREE.Material,
 ): THREE.Group {
   const pivot = new THREE.Group();
   pivot.position.set(x, baseY, z);
@@ -51,6 +52,15 @@ function addPivotedWall(
   mesh.castShadow = castShadow;
   mesh.receiveShadow = receiveShadow;
   pivot.add(mesh);
+  if (capMaterial) {
+    const capH = 0.0042;
+    const cap = new THREE.Mesh(
+      new THREE.BoxGeometry(width + 0.001, capH, depth + 0.001),
+      capMaterial,
+    );
+    cap.position.y = height + capH / 2 - 0.0005;
+    pivot.add(cap);
+  }
   parent.add(pivot);
   orientedWalls.push({ pivot, cardinal, floorIndex, currentScaleY: 1 });
   return pivot;
@@ -421,18 +431,28 @@ function addGarageDetails(
     }
   }
 
-  // Exterior concrete driveway apron extending slightly south of the open garage entrance
+  // Exterior concrete driveway apron + slatted paver strips in grass (inspired by modern sobrado references)
   const southEdgeZ = cz + rd / 2;
   const maxApronD = Math.max(0, plotD / 2 - southEdgeZ - 0.006);
   const apronD = Math.min(Math.max(0.04, 1.3 * scale), maxApronD);
   if (apronD > 0.018) {
-    const apron = new THREE.Mesh(
-      new THREE.BoxGeometry(rw * 0.94, 0.012, apronD),
-      new THREE.MeshStandardMaterial({ color: 0xd5d8dc, roughness: 0.84, metalness: 0.04 }),
-    );
-    apron.position.set(cx, 0.022, southEdgeZ + apronD / 2);
-    apron.receiveShadow = castShadow;
-    parent.add(apron);
+    const paverMat = new THREE.MeshStandardMaterial({ color: 0xd9d4c7, roughness: 0.82, metalness: 0.04 });
+    const stripCount = apronD >= 0.055 ? 3 : 1;
+    if (stripCount === 1) {
+      const apron = new THREE.Mesh(new THREE.BoxGeometry(rw * 0.94, 0.01, apronD), paverMat);
+      apron.position.set(cx, 0.02, southEdgeZ + apronD / 2);
+      apron.receiveShadow = castShadow;
+      parent.add(apron);
+    } else {
+      const stripD = (apronD * 0.72) / stripCount;
+      const gap = apronD / stripCount;
+      for (let s = 0; s < stripCount; s++) {
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(rw * 0.94, 0.01, stripD), paverMat);
+        strip.position.set(cx, 0.02, southEdgeZ + gap * (s + 0.5));
+        strip.receiveShadow = castShadow;
+        parent.add(strip);
+      }
+    }
   }
 
   // Garage overhead portal header + partially rolled-up sectional door (lowers cleanly with south cutaway!)
@@ -533,54 +553,242 @@ function buildFurnitureMesh(
   toLocalZ: (m: number) => number,
   collarMat: THREE.Material,
   accentMat: THREE.Material,
+  archStyle: ArchitecturalStyle,
 ): THREE.Group {
   const grp = new THREE.Group();
-  const fw = Math.max(0.028, item.width * scale);
-  const fd = Math.max(0.026, item.depth * scale);
+  const fw = Math.max(0.03, item.width * scale);
+  const fd = Math.max(0.028, item.depth * scale);
+  const floorY = 0.034;
 
-  let h = 0.032;
-  let color = 0x5c6770;
-  if (item.kind === 'cama_casal' || item.kind === 'cama_solteiro') {
-    h = 0.028;
-    color = 0xebe5da;
-  } else if (item.kind === 'bancada_cozinha' || item.kind === 'balcao_loja') {
-    h = 0.044;
-    color = 0xd6d0c4;
-  } else if (item.kind === 'guarda_roupa') {
-    h = 0.078;
-    color = 0xbfa98e;
-  } else if (item.kind === 'sanitario') {
-    h = 0.026;
-    color = 0xe9eff2;
-  } else if (item.kind === 'mesa_jantar' || item.kind === 'mesa_escritorio' || item.kind === 'altar') {
-    h = 0.036;
-    color = 0x9b7c58;
-  }
+  const darkTrimMat = new THREE.MeshStandardMaterial({ color: 0x22272e, roughness: 0.45, metalness: 0.35 });
+  const woodLightMat = new THREE.MeshStandardMaterial({ color: 0xbfa07a, roughness: 0.62, metalness: 0.04 });
+  const ceramicMat = new THREE.MeshStandardMaterial({ color: 0xf4f7f9, roughness: 0.25, metalness: 0.08 });
+  const pillowMat = new THREE.MeshStandardMaterial({ color: 0xfbf9f5, roughness: 0.88, metalness: 0.0 });
+  const fabricMat = new THREE.MeshStandardMaterial({
+    color: archStyle === 'dubai' ? 0xd9cdb8 : 0x525c66,
+    roughness: 0.9,
+    metalness: 0.0,
+  });
+  const glassShowerMat = new THREE.MeshPhysicalMaterial({
+    color: 0xb7dde6,
+    roughness: 0.1,
+    metalness: 0.08,
+    transparent: true,
+    opacity: 0.38,
+    depthWrite: false,
+  });
 
-  const base = new THREE.Mesh(
-    new THREE.BoxGeometry(fw, h, fd),
-    new THREE.MeshStandardMaterial({ color, roughness: 0.72, metalness: 0.05 }),
-  );
-  base.position.y = 0.034 + h / 2;
-  grp.add(base);
-
-  if (item.kind === 'cama_casal' || item.kind === 'cama_solteiro') {
-    const throwMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(fw * 1.01, 0.008, fd * 0.34),
-      accentMat,
+  if (item.kind === 'sofa') {
+    const h = 0.026;
+    // Woven area rug (or ornate Dubai Majlis rug)
+    const rugOuter = new THREE.Mesh(
+      new THREE.BoxGeometry(fw * 1.24, 0.0025, fd * 1.72),
+      new THREE.MeshStandardMaterial({
+        color: archStyle === 'dubai' ? 0x6f553c : 0xd9d2c5,
+        roughness: 0.95,
+      }),
     );
-    throwMesh.position.set(0, 0.034 + h + 0.004, fd * 0.25);
+    rugOuter.position.set(0, floorY + 0.0014, fd * 0.36);
+    grp.add(rugOuter);
+
+    if (archStyle === 'dubai') {
+      const rugInner = new THREE.Mesh(
+        new THREE.BoxGeometry(fw * 1.06, 0.0028, fd * 1.48),
+        new THREE.MeshStandardMaterial({ color: 0xc59b52, roughness: 0.82, metalness: 0.12 }),
+      );
+      rugInner.position.set(0, floorY + 0.0022, fd * 0.36);
+      grp.add(rugInner);
+
+      const rugCenter = new THREE.Mesh(
+        new THREE.BoxGeometry(fw * 0.94, 0.003, fd * 1.32),
+        new THREE.MeshStandardMaterial({ color: 0x594433, roughness: 0.94 }),
+      );
+      rugCenter.position.set(0, floorY + 0.0027, fd * 0.36);
+      grp.add(rugCenter);
+    }
+
+    // L-shaped sectional sofa main seat + chaise wing
+    const mainSeat = new THREE.Mesh(new THREE.BoxGeometry(fw, h, fd * 0.78), fabricMat);
+    mainSeat.position.set(0, floorY + h / 2 + 0.003, -fd * 0.1);
+    grp.add(mainSeat);
+
+    const chaise = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.34, h, fd * 0.72), fabricMat);
+    chaise.position.set(fw * 0.33, floorY + h / 2 + 0.003, fd * 0.42);
+    grp.add(chaise);
+
+    const backRest = new THREE.Mesh(new THREE.BoxGeometry(fw, h * 0.95, fd * 0.2), fabricMat);
+    backRest.position.set(0, floorY + h + h * 0.36, -fd * 0.39);
+    grp.add(backRest);
+
+    const sideArm = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.1, h * 0.85, fd * 0.78), fabricMat);
+    sideArm.position.set(-fw * 0.45, floorY + h * 0.9, -fd * 0.1);
+    grp.add(sideArm);
+
+    // Accent throw pillows along backrest
+    for (const px of [-0.28, 0, 0.28]) {
+      const cushion = new THREE.Mesh(
+        new THREE.BoxGeometry(fw * 0.16, h * 0.48, fd * 0.12),
+        px === 0 ? accentMat : pillowMat,
+      );
+      cushion.position.set(fw * px, floorY + h + h * 0.18, -fd * 0.24);
+      grp.add(cushion);
+    }
+
+    // Modern coffee table in front of sofa
+    const tableTop = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.42, 0.006, fd * 0.46), woodLightMat);
+    tableTop.position.set(-fw * 0.08, floorY + 0.02, fd * 0.56);
+    grp.add(tableTop);
+    const tableBase = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.32, 0.014, fd * 0.34), darkTrimMat);
+    tableBase.position.set(-fw * 0.08, floorY + 0.009, fd * 0.56);
+    grp.add(tableBase);
+
+    // Facing slim TV console & flat-screen TV
+    const tvConsole = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.78, 0.022, fd * 0.22), collarMat);
+    tvConsole.position.set(0, floorY + 0.011, fd * 1.12);
+    grp.add(tvConsole);
+    const tvScreen = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.54, 0.032, 0.004), darkTrimMat);
+    tvScreen.position.set(0, floorY + 0.038, fd * 1.13);
+    grp.add(tvScreen);
+  } else if (item.kind === 'cama_casal' || item.kind === 'cama_solteiro') {
+    const h = 0.026;
+    const isDouble = item.kind === 'cama_casal';
+    // Timber frame plinth
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(fw * 1.04, h * 0.52, fd * 1.03), woodLightMat);
+    frame.position.set(0, floorY + h * 0.26, 0);
+    grp.add(frame);
+    // Mattress + crisp white duvet
+    const mattress = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.96, h * 0.62, fd * 0.96), pillowMat);
+    mattress.position.set(0, floorY + h * 0.72, 0);
+    grp.add(mattress);
+    // Upholstered headboard
+    const headboard = new THREE.Mesh(new THREE.BoxGeometry(fw * 1.08, h * 1.85, fd * 0.09), fabricMat);
+    headboard.position.set(0, floorY + h * 0.92, -fd * 0.48);
+    grp.add(headboard);
+    // Colored accent throw blanket at foot of bed
+    const throwMesh = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.98, 0.007, fd * 0.34), accentMat);
+    throwMesh.position.set(0, floorY + h * 1.05, fd * 0.24);
     grp.add(throwMesh);
-  } else if (item.kind === 'sofa') {
-    const back = new THREE.Mesh(
-      new THREE.BoxGeometry(fw, h * 0.9, fd * 0.26),
-      new THREE.MeshStandardMaterial({ color: 0x4b555d, roughness: 0.88 }),
+    // Pillows
+    const pillowXs = isDouble ? [-fw * 0.22, fw * 0.22] : [0];
+    for (const px of pillowXs) {
+      const pil = new THREE.Mesh(
+        new THREE.BoxGeometry(isDouble ? fw * 0.36 : fw * 0.62, 0.009, fd * 0.17),
+        pillowMat,
+      );
+      pil.position.set(px, floorY + h * 1.08, -fd * 0.32);
+      grp.add(pil);
+    }
+    // Flanking bedside nightstands + warm lamp globes
+    const nsW = Math.max(0.014, fw * 0.2);
+    const sides = isDouble ? [-1, 1] : [1];
+    for (const side of sides) {
+      const nsX = side * (fw * 0.54 + nsW * 0.52);
+      const ns = new THREE.Mesh(new THREE.BoxGeometry(nsW, h * 0.92, nsW), woodLightMat);
+      ns.position.set(nsX, floorY + h * 0.46, -fd * 0.36);
+      grp.add(ns);
+      const lamp = new THREE.Mesh(
+        new THREE.SphereGeometry(nsW * 0.26, 8, 8),
+        new THREE.MeshStandardMaterial({
+          color: 0xfff5db,
+          emissive: 0xffd27d,
+          emissiveIntensity: 0.45,
+          roughness: 0.35,
+        }),
+      );
+      lamp.position.set(nsX, floorY + h * 1.05, -fd * 0.36);
+      grp.add(lamp);
+    }
+  } else if (item.kind === 'bancada_cozinha') {
+    const h = 0.044;
+    // Lower cabinetry + quartz countertop
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.8, h * 0.88, fd), woodLightMat);
+    cab.position.set(-fw * 0.1, floorY + h * 0.44, 0);
+    grp.add(cab);
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.82, h * 0.16, fd * 1.04), ceramicMat);
+    counter.position.set(-fw * 0.1, floorY + h * 0.94, 0);
+    grp.add(counter);
+    // Stainless steel sink basin + glass-ceramic cooktop
+    const sink = new THREE.Mesh(
+      new THREE.BoxGeometry(fw * 0.22, 0.004, fd * 0.54),
+      new THREE.MeshStandardMaterial({ color: 0x9aa4ae, roughness: 0.28, metalness: 0.82 }),
     );
-    back.position.set(0, 0.034 + h * 1.15, -fd * 0.37);
-    grp.add(back);
-  } else if (item.kind === 'balcao_loja' || item.kind === 'mesa_jantar') {
+    sink.position.set(-fw * 0.28, floorY + h * 1.04, 0);
+    grp.add(sink);
+    const cooktop = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.24, 0.004, fd * 0.58), darkTrimMat);
+    cooktop.position.set(fw * 0.08, floorY + h * 1.04, 0);
+    grp.add(cooktop);
+    // Tall stainless refrigerator on the side
+    const fridge = new THREE.Mesh(
+      new THREE.BoxGeometry(fw * 0.22, h * 1.95, fd * 1.02),
+      new THREE.MeshStandardMaterial({ color: 0xdce2e8, roughness: 0.3, metalness: 0.62 }),
+    );
+    fridge.position.set(fw * 0.42, floorY + h * 0.98, 0);
+    grp.add(fridge);
+    // 2 breakfast bar stools along front edge (like Images 2 & 4)
+    for (const sx of [-fw * 0.24, fw * 0.06]) {
+      const stool = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.008, h * 0.68, 10), darkTrimMat);
+      stool.position.set(sx, floorY + h * 0.34, fd * 0.72);
+      grp.add(stool);
+      const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.005, 10), pillowMat);
+      seat.position.set(sx, floorY + h * 0.7, fd * 0.72);
+      grp.add(seat);
+    }
+  } else if (item.kind === 'mesa_jantar') {
+    const h = 0.036;
+    const top = new THREE.Mesh(new THREE.BoxGeometry(fw * 1.02, 0.007, fd * 1.02), collarMat);
+    top.position.set(0, floorY + h, 0);
+    grp.add(top);
+    const ped = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.62, h * 0.92, fd * 0.52), darkTrimMat);
+    ped.position.set(0, floorY + h * 0.46, 0);
+    grp.add(ped);
+    // Dining chairs along long sides
+    const chairW = Math.min(0.022, fw * 0.26);
+    const chairOffsets = fw > 0.085 ? [-fw * 0.3, 0, fw * 0.3] : [-fw * 0.22, fw * 0.22];
+    for (const sz of [-1, 1]) {
+      for (const cx of chairOffsets) {
+        const seat = new THREE.Mesh(new THREE.BoxGeometry(chairW, 0.018, chairW * 0.9), fabricMat);
+        seat.position.set(cx, floorY + 0.011, sz * (fd * 0.56));
+        grp.add(seat);
+        const back = new THREE.Mesh(new THREE.BoxGeometry(chairW, 0.032, 0.004), woodLightMat);
+        back.position.set(cx, floorY + 0.024, sz * (fd * 0.66));
+        grp.add(back);
+      }
+    }
+  } else if (item.kind === 'sanitario') {
+    // Ceramic toilet + vanity cabinet + translucent glass shower enclosure
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.009, 0.022, 12), ceramicMat);
+    bowl.position.set(-fw * 0.28, floorY + 0.011, 0);
+    grp.add(bowl);
+    const tank = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.032, 0.012), ceramicMat);
+    tank.position.set(-fw * 0.28, floorY + 0.018, -fd * 0.32);
+    grp.add(tank);
+    const vanity = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.46, 0.036, fd * 0.56), woodLightMat);
+    vanity.position.set(fw * 0.18, floorY + 0.018, -fd * 0.18);
+    grp.add(vanity);
+    const basin = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.36, 0.007, fd * 0.44), ceramicMat);
+    basin.position.set(fw * 0.18, floorY + 0.039, -fd * 0.18);
+    grp.add(basin);
+    const showerGlass = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.088, fd * 0.95), glassShowerMat);
+    showerGlass.position.set(fw * 0.48, floorY + 0.044, fd * 0.12);
+    grp.add(showerGlass);
+  } else if (item.kind === 'guarda_roupa') {
+    const h = 0.086;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(fw, h, fd), woodLightMat);
+    body.position.y = floorY + h / 2;
+    grp.add(body);
+    const seam = new THREE.Mesh(new THREE.BoxGeometry(0.003, h * 0.94, fd * 1.03), darkTrimMat);
+    seam.position.y = floorY + h / 2;
+    grp.add(seam);
+  } else {
+    const h = item.kind === 'balcao_loja' ? 0.046 : 0.036;
+    const base = new THREE.Mesh(
+      new THREE.BoxGeometry(fw, h, fd),
+      new THREE.MeshStandardMaterial({ color: 0x9b7c58, roughness: 0.68, metalness: 0.05 }),
+    );
+    base.position.y = floorY + h / 2;
+    grp.add(base);
     const top = new THREE.Mesh(new THREE.BoxGeometry(fw * 1.03, 0.008, fd * 1.03), collarMat);
-    top.position.y = 0.034 + h + 0.004;
+    top.position.y = floorY + h + 0.004;
     grp.add(top);
   }
 
@@ -619,7 +827,7 @@ export function buildArchitecturalMaquette(
   const stylePalette = ARCHITECTURAL_STYLE_PALETTES[archStyle];
 
   const plinthMat = new THREE.MeshStandardMaterial({
-    color: archStyle === 'mediterraneo' ? 0x5c5346 : 0x262c33,
+    color: archStyle === 'mediterraneo' ? 0x5c5346 : archStyle === 'dubai' ? 0x4b4134 : 0x262c33,
     roughness: 0.72,
     metalness: 0.15,
   });
@@ -631,19 +839,32 @@ export function buildArchitecturalMaquette(
     roughness: 0.58,
     metalness: 0.05,
   });
-  const lawnMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: textures.grassMap,
-    roughness: 0.92,
-    metalness: 0.0,
-  });
+  const lawnMat =
+    archStyle === 'dubai'
+      ? new THREE.MeshStandardMaterial({
+          color: 0xe3d6be,
+          map: textures.plasterMap,
+          roughness: 0.82,
+          metalness: 0.03,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: textures.grassMap,
+          roughness: 0.92,
+          metalness: 0.0,
+        });
   const wallMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(spec.buildingType === 'igreja' ? spec.wallColor : stylePalette.wallColor),
     map: textures.plasterMap,
     bumpMap: textures.plasterBump,
     bumpScale: archStyle === 'mediterraneo' ? 0.005 : 0.003,
-    roughness: archStyle === 'europeu' ? 0.74 : 0.86,
+    roughness: archStyle === 'europeu' || archStyle === 'dubai' ? 0.7 : 0.86,
     metalness: 0.02,
+  });
+  const wallCapMat = new THREE.MeshStandardMaterial({
+    color: archStyle === 'dubai' ? 0x5e4d37 : 0x2c3238,
+    roughness: 0.65,
+    metalness: 0.14,
   });
   const roofMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(spec.buildingType === 'igreja' ? spec.roofColor : stylePalette.roofColor),
@@ -680,8 +901,8 @@ export function buildArchitecturalMaquette(
   });
   const accentMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(spec.buildingType === 'igreja' ? spec.accentColor : stylePalette.accentColor),
-    roughness: 0.44,
-    metalness: archStyle === 'mediterraneo' || archStyle === 'tropical' ? 0.14 : 0.32,
+    roughness: archStyle === 'dubai' ? 0.26 : 0.44,
+    metalness: archStyle === 'dubai' ? 0.74 : archStyle === 'mediterraneo' || archStyle === 'tropical' ? 0.14 : 0.32,
   });
 
   // 1. Soft grounding shadow under plinth
@@ -768,6 +989,7 @@ export function buildArchitecturalMaquette(
         wallMat,
         castShadow,
         castShadow,
+        wallCapMat,
       );
 
       // West wall (-X)
@@ -785,6 +1007,7 @@ export function buildArchitecturalMaquette(
         wallMat,
         castShadow,
         castShadow,
+        wallCapMat,
       );
 
       // East wall (+X)
@@ -802,6 +1025,7 @@ export function buildArchitecturalMaquette(
         wallMat,
         false,
         castShadow,
+        wallCapMat,
       );
 
       // South wall (+Z) or front glazing
@@ -853,6 +1077,7 @@ export function buildArchitecturalMaquette(
           wallMat,
           castShadow,
           castShadow,
+          wallCapMat,
         );
       }
     } else if (room.kind === 'terrace' && spec.hasPergola) {
@@ -909,7 +1134,7 @@ export function buildArchitecturalMaquette(
   if (Array.isArray(spec.furniture)) {
     for (const item of spec.furniture) {
       if ((item.floorIndex ?? 0) !== 0) continue;
-      groundGroup.add(buildFurnitureMesh(item, scale, toLocalX, toLocalZ, collarMat, accentMat));
+      groundGroup.add(buildFurnitureMesh(item, scale, toLocalX, toLocalZ, collarMat, accentMat, archStyle));
     }
   }
 
@@ -1006,6 +1231,42 @@ export function buildArchitecturalMaquette(
       );
       stonePlinth.position.set(houseCX, 0.044, houseCZ);
       groundGroup.add(stonePlinth);
+    } else if (archStyle === 'dubai') {
+      hasSouthAccent = true;
+      // Signature Dubai villa: brushed champagne-gold mashrabiya lattice screen, grand travertine entry steps & glass balustrade
+      const screenW = houseW * 0.28;
+      const screenStartX = houseCX + houseW * 0.16;
+      const screenZ = houseCZ + houseD / 2 + 0.015;
+      for (let s = 0; s < 9; s++) {
+        const slat = new THREE.Mesh(
+          new THREE.BoxGeometry(0.006, wallH * 0.92, 0.012),
+          accentMat,
+        );
+        slat.position.set(screenStartX + (screenW * s) / 8, wallH * 0.46, screenZ);
+        southAccentPivot.add(slat);
+      }
+      const goldBand = new THREE.Mesh(
+        new THREE.BoxGeometry(houseW + 0.04, 0.016, 0.018),
+        accentMat,
+      );
+      goldBand.position.set(houseCX, wallH * 0.95, screenZ);
+      southAccentPivot.add(goldBand);
+
+      // Grand stepped travertine entrance stairs (like Dubai villas)
+      const stepMat = new THREE.MeshStandardMaterial({ color: 0xe6dac3, roughness: 0.72, metalness: 0.04 });
+      for (let st = 0; st < 3; st++) {
+        const step = new THREE.Mesh(
+          new THREE.BoxGeometry(houseW * 0.24, 0.009, 0.026 + st * 0.018),
+          stepMat,
+        );
+        step.position.set(
+          houseCX - houseW * 0.08,
+          0.016 + (2 - st) * 0.007,
+          houseCZ + houseD / 2 + 0.018 + st * 0.016,
+        );
+        step.receiveShadow = castShadow;
+        groundGroup.add(step);
+      }
     } else if (archStyle === 'americano') {
       hasSouthAccent = true;
       const porchD = 0.095;
@@ -1115,6 +1376,7 @@ export function buildArchitecturalMaquette(
       wallMat,
       castShadow,
       castShadow,
+      wallCapMat,
     );
     addPivotedWall(
       fGroup,
@@ -1130,6 +1392,7 @@ export function buildArchitecturalMaquette(
       wallMat,
       castShadow,
       castShadow,
+      wallCapMat,
     );
     addPivotedWall(
       fGroup,
@@ -1145,6 +1408,7 @@ export function buildArchitecturalMaquette(
       wallMat,
       castShadow,
       castShadow,
+      wallCapMat,
     );
 
     const glassRatio = spec.buildingType === 'escritorio' || spec.buildingType === 'loja' ? 0.84 : 0.66;
@@ -1162,6 +1426,7 @@ export function buildArchitecturalMaquette(
       wallMat,
       castShadow,
       castShadow,
+      wallCapMat,
     );
     const upperGlass = new THREE.Mesh(
       new THREE.BoxGeometry(uw * glassRatio, floorH * 0.56, 0.008),
@@ -1169,6 +1434,123 @@ export function buildArchitecturalMaquette(
     );
     upperGlass.position.set(0, floorH * 0.54, uWallT / 2 + 0.004);
     southPivot.add(upperGlass);
+
+    // Contemporary 2-story cantilevered white portal frame, brushed metal horizontal balcony rails,
+    // stacked-stone accent pillar & tall vertical stairwell glass bay (inspired by modern sobrado render)
+    if (
+      f === 1 &&
+      spec.buildingType === 'casa' &&
+      (archStyle === 'livre' || archStyle === 'europeu' || archStyle === 'americano' || archStyle === 'dubai')
+    ) {
+      const balDepth = Math.min(0.068, ud * 0.16);
+      const balWidth = uw * 0.72;
+      const balCenterX = -uw * 0.1;
+
+      const whitePortalMat = new THREE.MeshStandardMaterial({
+        color: 0xf7f5f0,
+        roughness: 0.68,
+        metalness: 0.04,
+      });
+      const taupeRecessMat = new THREE.MeshStandardMaterial({
+        color: archStyle === 'dubai' ? 0x8b775e : 0x5d534b,
+        roughness: 0.82,
+        metalness: 0.04,
+      });
+      const stonePillarMat = new THREE.MeshStandardMaterial({
+        color: 0xdacbb1,
+        map: textures.plasterMap,
+        bumpMap: textures.plasterBump,
+        bumpScale: 0.008,
+        roughness: 0.88,
+        metalness: 0.02,
+      });
+      const railMetalMat = new THREE.MeshStandardMaterial({
+        color: archStyle === 'dubai' ? 0xc59b52 : 0xc8d0d8,
+        roughness: 0.24,
+        metalness: 0.84,
+      });
+
+      // Contrasting recessed taupe/espresso facade accent backing the cantilevered balcony
+      const recessPanel = new THREE.Mesh(
+        new THREE.BoxGeometry(uw * 0.94, floorH * 0.9, 0.006),
+        taupeRecessMat,
+      );
+      recessPanel.position.set(0, floorH * 0.48, uWallT / 2 + 0.002);
+      southPivot.add(recessPanel);
+
+      // Cantilevered balcony deck slab + left portal wing + projecting top brow
+      const balSlab = new THREE.Mesh(
+        new THREE.BoxGeometry(balWidth + 0.02, 0.015, balDepth),
+        whitePortalMat,
+      );
+      balSlab.position.set(balCenterX, 0.008, uWallT / 2 + balDepth / 2);
+      balSlab.castShadow = castShadow;
+      southPivot.add(balSlab);
+
+      const portalWing = new THREE.Mesh(
+        new THREE.BoxGeometry(0.018, floorH + 0.016, balDepth),
+        whitePortalMat,
+      );
+      portalWing.position.set(balCenterX - balWidth / 2 - 0.004, floorH / 2 + 0.006, uWallT / 2 + balDepth / 2);
+      portalWing.castShadow = castShadow;
+      southPivot.add(portalWing);
+
+      const portalBrow = new THREE.Mesh(
+        new THREE.BoxGeometry(uw + 0.04, 0.018, balDepth + 0.008),
+        whitePortalMat,
+      );
+      portalBrow.position.set(0, floorH + 0.008, uWallT / 2 + balDepth / 2);
+      portalBrow.castShadow = castShadow;
+      southPivot.add(portalBrow);
+
+      // Sleek horizontal brushed-metal balcony guardrails (3 bars + posts)
+      const railZ = uWallT / 2 + balDepth - 0.006;
+      const railH = floorH * 0.36;
+      for (let r = 1; r <= 3; r++) {
+        const bar = new THREE.Mesh(
+          new THREE.BoxGeometry(balWidth, 0.0038, 0.0038),
+          railMetalMat,
+        );
+        bar.position.set(balCenterX, 0.016 + (railH * r) / 3, railZ);
+        southPivot.add(bar);
+      }
+      for (const px of [-0.48, 0, 0.48]) {
+        const post = new THREE.Mesh(
+          new THREE.BoxGeometry(0.005, railH + 0.006, 0.005),
+          railMetalMat,
+        );
+        post.position.set(balCenterX + balWidth * px, 0.016 + railH / 2, railZ);
+        southPivot.add(post);
+      }
+
+      // Vertical stacked-stone architectural feature column (pedra canjiquinha)
+      const pillarW = Math.max(0.032, uw * 0.12);
+      const stonePillar = new THREE.Mesh(
+        new THREE.BoxGeometry(pillarW, floorH * 1.18, 0.022),
+        stonePillarMat,
+      );
+      stonePillar.position.set(uw * 0.18, floorH * 0.56, uWallT / 2 + 0.014);
+      stonePillar.castShadow = castShadow;
+      southPivot.add(stonePillar);
+
+      // Tall vertical stairwell glass bay on right flank with crisp horizontal white transoms
+      const stairGlassW = Math.max(0.04, uw * 0.16);
+      const stairGlassX = uw * 0.36;
+      const stairGlass = new THREE.Mesh(
+        new THREE.BoxGeometry(stairGlassW, floorH * 0.96, 0.01),
+        glassMat,
+      );
+      stairGlass.position.set(stairGlassX, floorH * 0.5, uWallT / 2 + 0.009);
+      southPivot.add(stairGlass);
+      for (let m = 0; m < 4; m++) {
+        const transom = new THREE.Mesh(
+          new THREE.BoxGeometry(stairGlassW + 0.008, 0.004, 0.014),
+          whitePortalMat,
+        );
+        transom.position.set(stairGlassX, floorH * (0.14 + m * 0.24), uWallT / 2 + 0.01);
+        southPivot.add(transom);
+      }
+    }
 
     // Interior partition cross-walls so multi-story rooms look furnished when viewed from above
     const partMat = new THREE.MeshStandardMaterial({
@@ -1403,8 +1785,47 @@ export function buildArchitecturalMaquette(
     );
     lowGable.position.set(topCX, topY + 0.02, topCZ);
     roofGroup.add(lowGable);
+  } else if (archStyle === 'dubai') {
+    // Luxury Dubai stepped modernist white parapet with brushed champagne-gold fascia & cantilevered canopy
+    const pH = 0.036;
+    const pT = 0.018;
+    const pNorth = new THREE.Mesh(new THREE.BoxGeometry(topW + 0.08, pH, pT), wallMat);
+    pNorth.position.set(topCX, topY + pH / 2, topCZ - topD / 2 - 0.03);
+    roofGroup.add(pNorth);
+    const pSouth = pNorth.clone();
+    pSouth.position.z = topCZ + topD / 2 + 0.03;
+    roofGroup.add(pSouth);
+    const pWest = new THREE.Mesh(new THREE.BoxGeometry(pT, pH, topD + 0.08), wallMat);
+    pWest.position.set(topCX - topW / 2 - 0.03, topY + pH / 2, topCZ);
+    roofGroup.add(pWest);
+    const pEast = pWest.clone();
+    pEast.position.x = topCX + topW / 2 + 0.03;
+    roofGroup.add(pEast);
+
+    const goldCrown = new THREE.Mesh(
+      new THREE.BoxGeometry(topW + 0.094, 0.008, topD + 0.094),
+      accentMat,
+    );
+    goldCrown.position.set(topCX, topY + pH + 0.003, topCZ);
+    roofGroup.add(goldCrown);
+
+    // Stepped penthouse lounge pergola canopy on roof
+    const canopy = new THREE.Mesh(
+      new THREE.BoxGeometry(topW * 0.56, 0.016, topD * 0.42),
+      wallMat,
+    );
+    canopy.position.set(topCX + topW * 0.1, topY + pH + 0.022, topCZ - topD * 0.06);
+    canopy.castShadow = castShadow;
+    roofGroup.add(canopy);
+
+    const skylightGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(topW * 0.24, 0.007, topD * 0.2),
+      glassMat,
+    );
+    skylightGlass.position.set(topCX - topW * 0.18, topY + 0.014, topCZ + topD * 0.04);
+    roofGroup.add(skylightGlass);
   } else {
-    // Livre / Minimalist modern flat roof with parapet & skylight + solar panel
+    // Livre / Minimalist modern flat roof with parapet & skylight
     const parapetH = 0.026;
     const pBack = new THREE.Mesh(new THREE.BoxGeometry(topW + 0.06, parapetH, 0.016), wallMat);
     pBack.position.set(topCX, topY + parapetH / 2, topCZ - topD / 2 - 0.022);
@@ -1430,7 +1851,7 @@ export function buildArchitecturalMaquette(
 
   root.add(roofGroup);
 
-  // 4. Swimming pool
+  // 4. Swimming pool + warm timber sundeck & loungers (inspired by luxury villa references)
   let poolWaterMesh: THREE.Mesh | null = null;
   if (spec.hasPool) {
     const poolW = Math.min(0.18, plotW * 0.2);
@@ -1438,30 +1859,49 @@ export function buildArchitecturalMaquette(
     const poolX = plotW / 2 - poolW / 2 - 0.03;
     const poolZ = plotD / 2 - poolD / 2 - 0.03;
 
-    const poolBorder = new THREE.Mesh(
-      new THREE.BoxGeometry(poolW + 0.028, 0.02, poolD + 0.028),
-      new THREE.MeshStandardMaterial({ color: 0xe6dfd2, roughness: 0.6 }),
+    // Warm timber sundeck apron beside pool
+    const deckW = poolW + 0.09;
+    const deckD = poolD + 0.09;
+    const deck = new THREE.Mesh(
+      new THREE.BoxGeometry(deckW, 0.015, deckD),
+      collarMat,
     );
-    poolBorder.position.set(poolX, 0.024, poolZ);
+    deck.position.set(poolX - 0.024, 0.021, poolZ - 0.018);
+    deck.receiveShadow = castShadow;
+    root.add(deck);
+
+    const poolBorder = new THREE.Mesh(
+      new THREE.BoxGeometry(poolW + 0.026, 0.02, poolD + 0.026),
+      new THREE.MeshStandardMaterial({ color: 0xeae4d8, roughness: 0.56 }),
+    );
+    poolBorder.position.set(poolX, 0.025, poolZ);
     root.add(poolBorder);
 
     poolWaterMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(poolW, poolD, 12, 16),
       new THREE.MeshPhysicalMaterial({
-        color: 0x2b9db3,
-        roughness: 0.14,
+        color: 0x26a3ba,
+        roughness: 0.12,
         metalness: 0.08,
-        clearcoat: 0.9,
+        clearcoat: 0.95,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.9,
       }),
     );
     poolWaterMesh.rotation.x = -Math.PI / 2;
-    poolWaterMesh.position.set(poolX, 0.036, poolZ);
+    poolWaterMesh.position.set(poolX, 0.037, poolZ);
     root.add(poolWaterMesh);
+
+    // Pair of crisp white sun loungers on timber deck
+    const loungerMat = new THREE.MeshStandardMaterial({ color: 0xfaf8f4, roughness: 0.72 });
+    for (const lz of [-0.042, 0.038]) {
+      const lounger = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.009, 0.024), loungerMat);
+      lounger.position.set(poolX - poolW / 2 - 0.042, 0.033, poolZ + lz);
+      root.add(lounger);
+    }
   }
 
-  // 5. Landscape trees
+  // 5. Landscape trees, perimeter hedges & stepping-stone walkway
   const treeSpots: [number, number, number, number][] = [
     [-plotW / 2 + 0.07, -plotD / 2 + 0.07, 0.85, 0x56774f],
     [-plotW / 2 + 0.08, plotD / 2 - 0.08, 0.72, 0x67885a],
@@ -1471,6 +1911,31 @@ export function buildArchitecturalMaquette(
     const tree = createArchitecturalTree(textures, sc, tint);
     tree.position.set(tx, 0.015, tz);
     root.add(tree);
+  }
+
+  // Sculpted perimeter hedges & garden walkway stones
+  const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x4b7042, roughness: 0.88 });
+  const flowerMat = new THREE.MeshStandardMaterial({ color: 0xd96b52, roughness: 0.75 });
+  const hedgeCount = 6;
+  for (let i = 0; i < hedgeCount; i++) {
+    const t = -0.38 + (0.76 * i) / (hedgeCount - 1);
+    const bush = new THREE.Mesh(new THREE.IcosahedronGeometry(0.02, 1), hedgeMat);
+    bush.scale.set(1.1, 0.75, 1.1);
+    bush.position.set(-plotW / 2 + 0.026, 0.026, t * plotD);
+    root.add(bush);
+    if (archStyle === 'dubai' && i % 2 === 0) {
+      const bloom = new THREE.Mesh(new THREE.SphereGeometry(0.007, 6, 6), flowerMat);
+      bloom.position.set(-plotW / 2 + 0.028, 0.038, t * plotD);
+      root.add(bloom);
+    }
+  }
+  if (archStyle !== 'dubai') {
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xdad4c8, roughness: 0.8 });
+    for (let s = 0; s < 4; s++) {
+      const paver = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.004, 0.028), stoneMat);
+      paver.position.set(-plotW / 2 + 0.08, 0.017, -plotD * 0.14 + s * 0.056);
+      root.add(paver);
+    }
   }
 
   return {

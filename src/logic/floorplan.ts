@@ -1,4 +1,7 @@
+import type { ElectricalPlanData } from './electrical.ts';
+
 export type BuildingType = 'casa' | 'igreja' | 'escritorio' | 'loja' | 'restaurante';
+export type WcDistributionMode = 'auto' | 'social_only' | 'master_suite' | 'all_suites';
 
 export type BuildingArchetype =
   | 'vivenda_t2'
@@ -27,6 +30,7 @@ export type ArchitecturalStyle =
   | 'livre'
   | 'europeu'
   | 'americano'
+  | 'dubai'
   | 'tropical'
   | 'mediterraneo'
   | 'japones'
@@ -127,6 +131,7 @@ export const ARCHITECTURAL_STYLE_LABELS: Record<ArchitecturalStyle, string> = {
   livre: 'Livre',
   europeu: 'Europeu',
   americano: 'Americano',
+  dubai: 'Dubai / Árabe',
   tropical: 'Tropical',
   mediterraneo: 'Mediterrâneo',
   japones: 'Japonês',
@@ -137,6 +142,7 @@ export type RoofSilhouette =
   | 'flat'
   | 'gable_steep'
   | 'gable_cross'
+  | 'dubai_parapet'
   | 'hip_deep'
   | 'terracotta_hip'
   | 'floating_eaves'
@@ -184,6 +190,16 @@ export const ARCHITECTURAL_STYLE_PALETTES: Record<ArchitecturalStyle, Architectu
     shutterColor: '#2B3E4C',
     woodColor: '#9C734B',
   },
+  dubai: {
+    shortLabel: 'Dubai',
+    roofType: 'dubai_parapet',
+    wallColor: '#FAF8F3',
+    roofColor: '#DFD4C0',
+    accentColor: '#C59B52',
+    trimColor: '#5B4B36',
+    shutterColor: '#8B6F43',
+    woodColor: '#8A633C',
+  },
   tropical: {
     shortLabel: 'Tropical',
     roofType: 'hip_deep',
@@ -230,6 +246,7 @@ export const ARCHITECTURAL_STYLE_HINTS: Record<ArchitecturalStyle, string> = {
   livre: 'Sem estilo fixo — o desenho segue totalmente a sua ideia e terreno.',
   europeu: 'Linhas limpas, luz natural, cozinha integrada com copa oculta e zonas bem divididas.',
   americano: 'Sala ampla integrada para receber família, ilha central e suíte separada dos outros quartos.',
+  dubai: 'Villa contemporânea estilo Dubai: fachada branca com ouro-champanhe, Majlis de recepção, pátio em travertino e grandes envidraçados.',
   tropical: 'Ventilação cruzada, varandas frescas, sombra e boa circulação de ar.',
   mediterraneo: 'Ambientes voltados para um pátio/jardim central com privacidade e ligação ao exterior.',
   japones: 'Aproveitamento inteligente em lotes compactos, entrada reservada e jardim de luz interno.',
@@ -243,6 +260,8 @@ export const ARCHITECTURAL_STYLE_PROMPTS: Record<ArchitecturalStyle, string> = {
     'Inspiração Contemporâneo Europeu: soft open-plan com transições suaves, muita iluminação natural, cozinha elegante integrada com área de apoio/despensa oculta, zonas dia/noite bem separadas, paleta neutra quente (pedra, madeira clara, branco suave).',
   americano:
     'Inspiração Moderno Americano: núcleo social amplo e fluido integrando estar, jantar e cozinha aberta com ilha, lavabo social próximo à entrada, garagem prática, e suíte principal em ala privada afastada dos demais quartos.',
+  dubai:
+    'Inspiração Villa Contemporânea de Dubai / Golfo Árabe: volumes brancos puros com platibandas escalonadas e detalhes em dourado-champanhe e mashrabiya, Majlis amplo de recepção com tapete central e sala familiar separada, pátio pavimentado em pedra travertino, garagem espaçosa e piscina com deck de madeira.',
   tropical:
     'Inspiração Tropical Moderno: ventilação cruzada favorecendo janelas em faces opostas, ambientes rasos para brisa circular, varandas e terraços profundos de sombra, conexão franca entre interior e quintal/jardim.',
   mediterraneo:
@@ -377,6 +396,9 @@ export interface FloorPlanSpec {
   architecturalStyle?: ArchitecturalStyle;
   layoutStrategy?: string;
   customExtras?: string;
+  bathrooms?: number;
+  includeCorridor?: boolean;
+  wcDistribution?: WcDistributionMode;
   savedProjectId?: number;
   modules?: ProjectModule[];
   plotWidth: number;
@@ -394,6 +416,7 @@ export interface FloorPlanSpec {
   rooms: RoomSpec[];
   openings?: OpeningSpec[];
   furniture?: FurnitureSpec[];
+  electrical?: ElectricalPlanData;
 }
 
 export interface AreaBreakdown {
@@ -466,19 +489,64 @@ export const PLAN_PRICES_KZ = {
 
 export function getFloorRooms(spec: FloorPlanSpec, floorIndex: number): RoomSpec[] {
   if (floorIndex <= 0) return spec.rooms;
+  let bedroomCounter = 1;
+  let bathCounter = 1;
   return spec.rooms.map((room, idx) => {
     if (spec.buildingType === 'casa') {
-      const upperNames = [
-        'Suíte Master',
-        'Quarto 02',
-        'Quarto 03',
-        'Home Office',
-        'Banho Suíte',
-        'Varanda Superior',
-        'Closet',
-        'Sala Íntima',
-      ];
-      return { ...room, name: `${upperNames[idx % upperNames.length]} (${floorIndex}º)` };
+      if (room.kind === 'garage') {
+        return {
+          ...room,
+          name: `Varanda Superior (${floorIndex}º)`,
+          kind: 'terrace',
+          floorColor: '#E5DCCB',
+        };
+      }
+      if (room.kind === 'bath') {
+        const lowerName = room.name.toLowerCase();
+        let label = room.name;
+        if (lowerName.includes('social')) {
+          label = 'WC Social';
+        } else if (lowerName.includes('suíte') || lowerName.includes('suite') || lowerName.includes('master')) {
+          label = 'WC Suíte Master';
+        } else if (lowerName.includes('apoio') || lowerName.includes('quarto')) {
+          label = room.name;
+        } else {
+          label = bathCounter === 1 ? 'WC Social' : `WC Suíte ${bathCounter}`;
+        }
+        bathCounter += 1;
+        return { ...room, name: `${label} (${floorIndex}º)` };
+      }
+      if (room.kind === 'kitchen' || room.kind === 'dining') {
+        return {
+          ...room,
+          name: `Sala Íntima (${floorIndex}º)`,
+          kind: 'living',
+          floorColor: '#EDE4D4',
+        };
+      }
+      if (room.kind === 'corridor' || room.kind === 'closet') {
+        return { ...room, name: `${room.name} (${floorIndex}º)` };
+      }
+      if (room.kind === 'terrace') {
+        return { ...room, name: `Sacada / Varanda (${floorIndex}º)` };
+      }
+      const bedLabel =
+        bedroomCounter === 1
+          ? 'Suíte Master'
+          : bedroomCounter === 2
+            ? 'Quarto 02'
+            : bedroomCounter === 3
+              ? 'Quarto 03'
+              : bedroomCounter === 4
+                ? 'Home Office / Suíte'
+                : `Quarto ${String(bedroomCounter).padStart(2, '0')}`;
+      bedroomCounter += 1;
+      return {
+        ...room,
+        name: `${bedLabel} (${floorIndex}º)`,
+        kind: 'bedroom',
+        floorColor: '#EFE4CC',
+      };
     }
     if (spec.buildingType === 'escritorio') {
       const upperNames = ['Salas Privativas', 'Sala de Diretoria', 'Auditório', 'Lounge Equipe', 'WC Andar'];
@@ -672,6 +740,9 @@ export function generateModularFloorPlan(params: {
   architecturalStyle?: ArchitecturalStyle;
   layoutStrategy?: string;
   customExtras?: string;
+  bathrooms?: number;
+  includeCorridor?: boolean;
+  wcDistribution?: WcDistributionMode;
   modules?: ProjectModule[];
   plotWidth: number;
   plotDepth: number;
@@ -934,26 +1005,136 @@ export function generateModularFloorPlan(params: {
       availD = round2(availD - bandD);
     }
 
-    // Core house: left social wing (Sala + Cozinha + Marquise) | central corridor | right private wing (Quartos + WCs)
-    const isCompact = archetype === 'casa_compacta' || innerW < 7.2;
+    // Parse optional bathroom count & corridor preferences (explicit controls or free-text extras)
+    const extrasNorm = (params.customExtras ?? '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    let desiredBathrooms: number | undefined =
+      typeof params.bathrooms === 'number' && Number.isFinite(params.bathrooms)
+        ? clamp(Math.round(params.bathrooms), 1, 4)
+        : undefined;
+    if (desiredBathrooms === undefined && extrasNorm) {
+      const numMatch = extrasNorm.match(/\b([1-4])\s*(?:casas?\s*de\s*banho|wcs?|banheiros?|banhos?)\b/);
+      if (numMatch) {
+        desiredBathrooms = clamp(Number.parseInt(numMatch[1], 10), 1, 4);
+      } else if (/\b(?:uma)\s*(?:casa\s*de\s*banho|wc|banheiro)\b/.test(extrasNorm)) {
+        desiredBathrooms = 1;
+      } else if (/\b(?:duas|dois)\s*(?:casas?\s*de\s*banho|wcs?|banheiros?)\b/.test(extrasNorm)) {
+        desiredBathrooms = 2;
+      } else if (/\b(?:tres)\s*(?:casas?\s*de\s*banho|wcs?|banheiros?)\b/.test(extrasNorm)) {
+        desiredBathrooms = 3;
+      } else if (/\b(?:quatro)\s*(?:casas?\s*de\s*banho|wcs?|banheiros?)\b/.test(extrasNorm)) {
+        desiredBathrooms = 4;
+      }
+    }
+
+    let wantCorridor: boolean | undefined = params.includeCorridor;
+    if (wantCorridor === undefined && extrasNorm) {
+      if (/\bsem\s+corredor\b/.test(extrasNorm)) wantCorridor = false;
+      else if (/\b(?:com\s+)?corredor\b/.test(extrasNorm)) wantCorridor = true;
+    }
+
+    const wcDist: WcDistributionMode = params.wcDistribution ?? 'auto';
+    const isSocialOnly = wcDist === 'social_only';
+    const wantsExtraSuites = wcDist === 'all_suites';
+
+    // Core house: left social wing (Sala + Cozinha + Marquise) | optional central corridor | right private wing (Quartos + WCs)
+    const isCompact =
+      wantCorridor === true
+        ? innerW < 5.2
+        : archetype === 'casa_compacta' || innerW < 7.2;
+
     if (isCompact) {
       const socialD = round2(availD * 0.48);
       const privD = round2(availD - socialD);
       const salaW = round2(innerW * 0.6);
       const cozW = round2(innerW - salaW);
-      const q1W = round2(innerW * 0.42);
-      const wcW = round2(clamp(innerW * 0.2, 1.3, 1.8));
-      const q2W = round2(innerW - q1W - wcW);
       rooms.push(
         { id: 'sala', name: 'Sala Estar & Jantar', x: mx, z: curZ, width: salaW, depth: socialD, kind: 'living', floorColor: '#F3EEE4' },
         { id: 'cozinha', name: 'Cozinha Americana', x: round2(mx + salaW), z: curZ, width: cozW, depth: socialD, kind: 'kitchen', floorColor: '#E9E5DC' },
-        { id: 'quarto1', name: 'Quarto Casal', x: mx, z: round2(curZ + socialD), width: q1W, depth: privD, kind: 'bedroom', floorColor: '#EFE7D4' },
-        { id: 'wc_social', name: 'WC Social', x: round2(mx + q1W), z: round2(curZ + socialD), width: wcW, depth: privD, kind: 'bath', floorColor: '#D6E2E3' },
-        { id: 'quarto2', name: 'Quarto 2', x: round2(mx + q1W + wcW), z: round2(curZ + socialD), width: q2W, depth: privD, kind: 'bedroom', floorColor: '#EFE7D4' },
       );
+
+      // Realistic bathroom sizing (width 1.35–1.85m, depth 1.65–2.35m) — never oversized!
+      const wcW = round2(clamp(innerW * 0.24, 1.35, 1.85));
+      const wcRealD = round2(clamp(privD * 0.54, 1.65, 2.35));
+      const remD = round2(Math.max(0, privD - wcRealD));
+
+      if (innerW < 6.0) {
+        // True T0 / T1 narrow lot: 1 spacious bedroom + compact public WC Social + Hall/Closet (no crushed 1.6m sliver bedroom!)
+        const q1W = round2(innerW - wcW);
+        rooms.push(
+          { id: 'quarto1', name: 'Quarto Principal', x: mx, z: round2(curZ + socialD), width: q1W, depth: privD, kind: 'bedroom', floorColor: '#EFE7D4' },
+          { id: 'wc_social', name: 'WC Social', x: round2(mx + q1W), z: round2(curZ + socialD), width: wcW, depth: wcRealD, kind: 'bath', floorColor: '#D6E2E3' },
+        );
+        if (remD >= 0.9) {
+          if ((desiredBathrooms ?? 1) >= 2 && !isSocialOnly) {
+            rooms.push({
+              id: 'wc_suite',
+              name: 'WC Suíte',
+              x: round2(mx + q1W),
+              z: round2(curZ + socialD + wcRealD),
+              width: wcW,
+              depth: remD,
+              kind: 'bath',
+              floorColor: '#D6E2E3',
+            });
+          } else {
+            rooms.push({
+              id: 'hall_compacto',
+              name: 'Hall / Closet',
+              x: round2(mx + q1W),
+              z: round2(curZ + socialD + wcRealD),
+              width: wcW,
+              depth: remD,
+              kind: 'closet',
+              floorColor: '#EFE9DD',
+            });
+          }
+        }
+      } else {
+        // Compact 2-bedroom layout with realistic WC Social between rooms (or WC Social + WC Suíte touching Suíte Master)
+        const q1W = round2((innerW - wcW) * 0.54);
+        const q2W = round2(innerW - q1W - wcW);
+        const wcCount = desiredBathrooms ?? (wantsExtraSuites ? 2 : 1);
+        rooms.push(
+          { id: 'quarto1', name: wcCount >= 2 && !isSocialOnly ? 'Suíte Casal' : 'Quarto Casal', x: mx, z: round2(curZ + socialD), width: q1W, depth: privD, kind: 'bedroom', floorColor: '#EFE7D4' },
+          { id: 'wc_social', name: 'WC Social', x: round2(mx + q1W), z: round2(curZ + socialD), width: wcW, depth: wcRealD, kind: 'bath', floorColor: '#D6E2E3' },
+        );
+        if (remD >= 0.85) {
+          if (wcCount >= 2 && !isSocialOnly) {
+            rooms.push({
+              id: 'wc_suite',
+              name: 'WC Suíte',
+              x: round2(mx + q1W),
+              z: round2(curZ + socialD + wcRealD),
+              width: wcW,
+              depth: remD,
+              kind: 'bath',
+              floorColor: '#D6E2E3',
+            });
+          } else {
+            rooms.push({
+              id: 'hall_compacto',
+              name: 'Circulação / Hall',
+              x: round2(mx + q1W),
+              z: round2(curZ + socialD + wcRealD),
+              width: wcW,
+              depth: remD,
+              kind: 'corridor',
+              floorColor: '#F7F5F0',
+            });
+          }
+        }
+        rooms.push(
+          { id: 'quarto2', name: 'Quarto 2', x: round2(mx + q1W + wcW), z: round2(curZ + socialD), width: q2W, depth: privD, kind: 'bedroom', floorColor: '#EFE7D4' },
+        );
+      }
     } else {
-      const corrW = round2(clamp(innerW * 0.11, 1.1, 1.4));
-      const leftW = round2((innerW - corrW) * 0.51);
+      const hasCentralCorridor = wantCorridor !== false;
+      const corrW = hasCentralCorridor ? round2(clamp(innerW * 0.13, 1.15, 1.5)) : 0;
+      const leftW = round2((innerW - corrW) * 0.5);
       const rightW = round2(innerW - corrW - leftW);
       const rightX = round2(mx + leftW + corrW);
 
@@ -968,51 +1149,237 @@ export function generateModularFloorPlan(params: {
         { id: 'lavandaria', name: 'Marquise / Lavandaria', x: mx, z: round2(curZ + salaD + cozD), width: leftW, depth: lavD, kind: 'terrace', floorColor: '#E5DFD3' },
       );
 
-      // Center wing: WC Social (top 22%) + Corredor (remaining 78%)
-      const wcTopD = round2(clamp(availD * 0.2, 1.5, 2.2));
-      rooms.push(
-        { id: 'wc_social', name: 'WC Social', x: round2(mx + leftW), z: curZ, width: corrW, depth: wcTopD, kind: 'bath', floorColor: '#D6E2E3' },
-        { id: 'corredor', name: 'Corredor', x: round2(mx + leftW), z: round2(curZ + wcTopD), width: corrW, depth: round2(availD - wcTopD), kind: 'corridor', floorColor: '#F7F5F0' },
-      );
+      // Center wing: WC Social (público — accessible to everyone from the hall/corridor!) + Corredor
+      const targetWcs =
+        desiredBathrooms ??
+        (isSocialOnly ? 1 : wantsExtraSuites ? 4 : archetype === 'vivenda_t4' ? 3 : 2);
+      const includeCenterWc = hasCentralCorridor && targetWcs >= 1;
+      if (hasCentralCorridor) {
+        if (includeCenterWc) {
+          // Compact realistic WC Social (width = corrW 1.25–1.50m, depth = 1.65–2.25m => ~2.2–3.4 m²)
+          const wcTopD = round2(clamp(availD * 0.18, 1.65, 2.25));
+          rooms.push(
+            { id: 'wc_social', name: 'WC Social', x: round2(mx + leftW), z: curZ, width: corrW, depth: wcTopD, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'corredor', name: 'Corredor', x: round2(mx + leftW), z: round2(curZ + wcTopD), width: corrW, depth: round2(availD - wcTopD), kind: 'corridor', floorColor: '#F7F5F0' },
+          );
+        } else {
+          rooms.push(
+            { id: 'corredor', name: 'Corredor', x: round2(mx + leftW), z: curZ, width: corrW, depth: availD, kind: 'corridor', floorColor: '#F7F5F0' },
+          );
+        }
+      }
 
-      // Right wing depends on T2 / T3 / T4
+      // Remaining bathrooms to place in right private wing (ALWAYS respecting realistic size & Suite Master adjacency!)
+      const rightWingWcsNeeded = Math.max(includeCenterWc ? 0 : 1, targetWcs - (includeCenterWc ? 1 : 0));
+      // Realistic architectural bath dimensions: width 1.5–2.3m, depth 1.65–2.4m (approx 3.0–5.5 m² max!)
+      const realisticWcD = round2(clamp(availD * 0.16, 1.65, 2.3));
+      const realisticWcW = round2(clamp(rightW * 0.42, 1.5, 2.25));
+
       if (archetype === 'vivenda_t4') {
-        const rowH = round2(availD / 3);
+        // 3 clear rows: Row 1 (Quarto 1 + Quarto 2), Row 2 (Quarto 3 + optional WC Apoio/Suíte 2), Row 3 (Suíte Master with attached WC Suíte Master!)
+        const row1D = round2(availD * 0.31);
+        const row2D = round2(availD * 0.31);
+        const suiteRowD = round2(availD - row1D - row2D);
         const halfW = round2(rightW / 2);
+
         rooms.push(
-          { id: 'quarto1', name: 'Quarto 1', x: rightX, z: curZ, width: halfW, depth: rowH, kind: 'bedroom', floorColor: '#F0E9D8' },
-          { id: 'quarto2', name: 'Quarto 2', x: round2(rightX + halfW), z: curZ, width: round2(rightW - halfW), depth: rowH, kind: 'bedroom', floorColor: '#F0E9D8' },
-          { id: 'quarto3', name: 'Quarto 3', x: rightX, z: round2(curZ + rowH), width: halfW, depth: rowH, kind: 'bedroom', floorColor: '#F0E9D8' },
-          { id: 'wc_apoio', name: 'WC Apoio', x: round2(rightX + halfW), z: round2(curZ + rowH), width: round2(rightW - halfW), depth: rowH, kind: 'bath', floorColor: '#D6E2E3' },
-          { id: 'suite', name: 'Suíte Master', x: rightX, z: round2(curZ + rowH * 2), width: round2(rightW * 0.72), depth: round2(availD - rowH * 2), kind: 'bedroom', floorColor: '#EFE4CC' },
-          { id: 'wc_suite', name: 'WC Suíte', x: round2(rightX + rightW * 0.72), z: round2(curZ + rowH * 2), width: round2(rightW * 0.28), depth: round2(availD - rowH * 2), kind: 'bath', floorColor: '#D6E2E3' },
+          { id: 'quarto1', name: 'Quarto 1', x: rightX, z: curZ, width: halfW, depth: row1D, kind: 'bedroom', floorColor: '#F0E9D8' },
+          { id: 'quarto2', name: 'Quarto 2', x: round2(rightX + halfW), z: curZ, width: round2(rightW - halfW), depth: row1D, kind: 'bedroom', floorColor: '#F0E9D8' },
         );
+
+        if (rightWingWcsNeeded === 0) {
+          // 1 WC total (already placed as WC Social in center corridor)
+          rooms.push(
+            { id: 'quarto3', name: 'Quarto 3', x: rightX, z: round2(curZ + row1D), width: rightW, depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+            { id: 'suite', name: 'Quarto Casal', x: rightX, z: round2(curZ + row1D + row2D), width: rightW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
+          );
+        } else if (rightWingWcsNeeded === 1) {
+          // If no center WC -> place WC Social accessible from corridor; else place WC Suíte Master DIRECTLY ATTACHED to Suíte Master!
+          if (!includeCenterWc || isSocialOnly) {
+            const wcW = round2(clamp(rightW * 0.36, 1.5, 2.2));
+            const wcD = round2(clamp(row2D * 0.72, 1.65, 2.3));
+            rooms.push(
+              { id: 'wc_social', name: 'WC Social', x: rightX, z: round2(curZ + row1D), width: wcW, depth: wcD, kind: 'bath', floorColor: '#D6E2E3' },
+              { id: 'quarto3', name: 'Quarto 3', x: round2(rightX + wcW), z: round2(curZ + row1D), width: round2(rightW - wcW), depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+            );
+            if (row2D - wcD >= 0.65) {
+              rooms.push({ id: 'hall_q3', name: 'Acesso', x: rightX, z: round2(curZ + row1D + wcD), width: wcW, depth: round2(row2D - wcD), kind: 'corridor', floorColor: '#F7F5F0' });
+            }
+            rooms.push(
+              { id: 'suite', name: 'Quarto Casal', x: rightX, z: round2(curZ + row1D + row2D), width: rightW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
+            );
+          } else {
+            // WC Social is in corridor -> WC Suíte Master is INSIDE/ATTACHED to Suíte Master (Row 3)!
+            const suiteBedW = round2(rightW - realisticWcW);
+            const suiteWcD = round2(clamp(suiteRowD * 0.62, 1.7, 2.35));
+            rooms.push(
+              { id: 'quarto3', name: 'Quarto 3', x: rightX, z: round2(curZ + row1D), width: rightW, depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+              { id: 'suite', name: 'Suíte Master', x: rightX, z: round2(curZ + row1D + row2D), width: suiteBedW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
+              { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D), width: realisticWcW, depth: suiteWcD, kind: 'bath', floorColor: '#D6E2E3' },
+            );
+            if (suiteRowD - suiteWcD >= 0.7) {
+              rooms.push({ id: 'closet', name: 'Closet Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D + suiteWcD), width: realisticWcW, depth: round2(suiteRowD - suiteWcD), kind: 'closet', floorColor: '#EFE9DD' });
+            }
+          }
+        } else if (rightWingWcsNeeded === 2) {
+          // 3 WCs total: WC Social (corridor) + WC Quarto 3 / Apoio (Row 2, compact!) + WC Suíte Master (attached to Suíte Master in Row 3!)
+          const wc2W = round2(clamp(rightW * 0.36, 1.5, 2.15));
+          const wc2D = round2(clamp(row2D * 0.72, 1.65, 2.25));
+          const suiteBedW = round2(rightW - realisticWcW);
+          const suiteWcD = round2(clamp(suiteRowD * 0.62, 1.7, 2.35));
+          rooms.push(
+            { id: 'quarto3', name: 'Quarto 3', x: rightX, z: round2(curZ + row1D), width: round2(rightW - wc2W), depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+            { id: 'wc_apoio', name: wantsExtraSuites ? 'WC Quarto 3' : 'WC Apoio', x: round2(rightX + rightW - wc2W), z: round2(curZ + row1D), width: wc2W, depth: wc2D, kind: 'bath', floorColor: '#D6E2E3' },
+          );
+          if (row2D - wc2D >= 0.65) {
+            rooms.push({ id: 'closet_q3', name: 'Roupeiro', x: round2(rightX + rightW - wc2W), z: round2(curZ + row1D + wc2D), width: wc2W, depth: round2(row2D - wc2D), kind: 'closet', floorColor: '#EFE9DD' });
+          }
+          rooms.push(
+            { id: 'suite', name: 'Suíte Master', x: rightX, z: round2(curZ + row1D + row2D), width: suiteBedW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
+            { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D), width: realisticWcW, depth: suiteWcD, kind: 'bath', floorColor: '#D6E2E3' },
+          );
+          if (suiteRowD - suiteWcD >= 0.7) {
+            rooms.push({ id: 'closet', name: 'Closet Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D + suiteWcD), width: realisticWcW, depth: round2(suiteRowD - suiteWcD), kind: 'closet', floorColor: '#EFE9DD' });
+          }
+        } else {
+          // 4 WCs total: WC Social (corridor) + WC Quarto 2 (top-right compact) + WC Quarto 3 (mid-right compact) + WC Suíte Master (attached to Suíte Master!)
+          const wc2W = round2(clamp(rightW * 0.36, 1.5, 2.1));
+          const wcHalfD = round2(clamp(row2D / 2, 1.45, 2.0));
+          const suiteBedW = round2(rightW - realisticWcW);
+          const suiteWcD = round2(clamp(suiteRowD * 0.62, 1.7, 2.35));
+          rooms.push(
+            { id: 'quarto3', name: 'Suíte 3', x: rightX, z: round2(curZ + row1D), width: round2(rightW - wc2W), depth: row2D, kind: 'bedroom', floorColor: '#F0E9D8' },
+            { id: 'wc_apoio', name: 'WC Suíte 2', x: round2(rightX + rightW - wc2W), z: round2(curZ + row1D), width: wc2W, depth: wcHalfD, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'wc_suite2', name: 'WC Suíte 3', x: round2(rightX + rightW - wc2W), z: round2(curZ + row1D + wcHalfD), width: wc2W, depth: round2(row2D - wcHalfD), kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'suite', name: 'Suíte Master', x: rightX, z: round2(curZ + row1D + row2D), width: suiteBedW, depth: suiteRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
+            { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D), width: realisticWcW, depth: suiteWcD, kind: 'bath', floorColor: '#D6E2E3' },
+          );
+          if (suiteRowD - suiteWcD >= 0.7) {
+            rooms.push({ id: 'closet', name: 'Closet Master', x: round2(rightX + suiteBedW), z: round2(curZ + row1D + row2D + suiteWcD), width: realisticWcW, depth: round2(suiteRowD - suiteWcD), kind: 'closet', floorColor: '#EFE9DD' });
+          }
+        }
       } else if (archetype === 'vivenda_t3') {
-        const q1D = round2(availD * 0.28);
-        const q2D = round2(availD * 0.26);
-        const wcD = round2(availD * 0.16);
-        const suiteD = round2(availD - q1D - q2D - wcD);
+        // Right wing T3: Quarto 1 -> Quarto 2 -> Compact service/bath band (capped at realistic 1.7–2.25m!) -> Suíte Master (touching WC Suíte Master!)
+        const wcBandD = rightWingWcsNeeded === 0 ? 0 : realisticWcD;
+        const usableBedD = round2(availD - wcBandD);
+        const q1D = round2(usableBedD * 0.31);
+        const q2D = round2(usableBedD * 0.31);
+        const suiteD = round2(usableBedD - q1D - q2D);
+
         rooms.push(
           { id: 'quarto1', name: 'Quarto 1', x: rightX, z: curZ, width: rightW, depth: q1D, kind: 'bedroom', floorColor: '#F0E9D8' },
           { id: 'quarto2', name: 'Quarto 2', x: rightX, z: round2(curZ + q1D), width: rightW, depth: q2D, kind: 'bedroom', floorColor: '#F0E9D8' },
-          { id: 'wc_apoio', name: 'WC Apoio', x: rightX, z: round2(curZ + q1D + q2D), width: round2(rightW * 0.5), depth: wcD, kind: 'bath', floorColor: '#D6E2E3' },
-          { id: 'wc_suite', name: 'WC Suíte', x: round2(rightX + rightW * 0.5), z: round2(curZ + q1D + q2D), width: round2(rightW * 0.5), depth: wcD, kind: 'bath', floorColor: '#D6E2E3' },
-          { id: 'suite', name: 'Suíte Master', x: rightX, z: round2(curZ + q1D + q2D + wcD), width: rightW, depth: suiteD, kind: 'bedroom', floorColor: '#EFE4CC' },
+        );
+
+        const bandZ = round2(curZ + q1D + q2D);
+        if (rightWingWcsNeeded === 1) {
+          // Single WC in right wing: if no center WC -> WC Social on corridor side; otherwise Closet + WC Suíte Master directly above Suíte Master!
+          const wcW = realisticWcW;
+          const closetW = round2(rightW - wcW);
+          if (!includeCenterWc || isSocialOnly) {
+            rooms.push(
+              { id: 'wc_social', name: 'WC Social', x: rightX, z: bandZ, width: wcW, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+              { id: 'closet', name: 'Closet / Roupeiro', x: round2(rightX + wcW), z: bandZ, width: closetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
+            );
+          } else {
+            rooms.push(
+              { id: 'closet', name: 'Closet Master', x: rightX, z: bandZ, width: closetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
+              { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + closetW), z: bandZ, width: wcW, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+            );
+          }
+        } else if (rightWingWcsNeeded === 2) {
+          // 3 WCs total: WC Social (corridor) + WC Quarto 2/Apoio (left) + WC Suíte Master (right, directly touching Suíte Master!)
+          const wc1W = round2(clamp(rightW * 0.45, 1.45, 2.15));
+          const wc2W = round2(clamp(rightW * 0.45, 1.45, 2.15));
+          const midClosetW = round2(Math.max(0, rightW - wc1W - wc2W));
+          rooms.push(
+            { id: 'wc_apoio', name: wantsExtraSuites ? 'WC Quarto 2' : 'WC Apoio', x: rightX, z: bandZ, width: wc1W, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+          );
+          if (midClosetW >= 0.9) {
+            rooms.push(
+              { id: 'closet', name: 'Closet', x: round2(rightX + wc1W), z: bandZ, width: midClosetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
+              { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + wc1W + midClosetW), z: bandZ, width: wc2W, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+            );
+          } else {
+            rooms.push(
+              { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + wc1W), z: bandZ, width: round2(rightW - wc1W), depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+            );
+          }
+        } else if (rightWingWcsNeeded >= 3) {
+          // 4 WCs total: WC Social (corridor) + WC Quarto 1 + WC Quarto 2 + WC Suíte Master (all capped realistically!)
+          const thirdW = round2(rightW / 3);
+          rooms.push(
+            { id: 'wc_apoio', name: 'WC Quarto 1', x: rightX, z: bandZ, width: thirdW, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'wc_suite2', name: 'WC Quarto 2', x: round2(rightX + thirdW), z: bandZ, width: thirdW, depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+            { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + thirdW * 2), z: bandZ, width: round2(rightW - thirdW * 2), depth: wcBandD, kind: 'bath', floorColor: '#D6E2E3' },
+          );
+        }
+
+        rooms.push(
+          { id: 'suite', name: isSocialOnly ? 'Quarto Casal' : 'Suíte Master', x: rightX, z: round2(bandZ + wcBandD), width: rightW, depth: suiteD, kind: 'bedroom', floorColor: '#EFE4CC' },
         );
       } else {
-        // Vivenda T2 (faithful clean layout matching user reference PDF!)
-        const q1D = round2(availD * 0.35);
-        const wcApoioD = round2(availD * 0.18);
-        const closetD = round2(availD * 0.16);
-        const suiteD = round2(availD - q1D - wcApoioD - closetD);
-        const closetW = round2(rightW * 0.48);
-        const wcSuiteW = round2(rightW - closetW);
+        // Vivenda T2: Quarto 1 + Compact Realistic Bath/Closet Band + Suíte Master (WC Suíte ALWAYS touches Suíte Master, NEVER full-width ballroom!)
+        const wcBandD = rightWingWcsNeeded === 0 ? 0 : realisticWcD;
+        const extraBandD = rightWingWcsNeeded >= 2 ? round2(clamp(availD * 0.15, 1.55, 2.05)) : 0;
+        const usableBedD = round2(availD - wcBandD - extraBandD);
+        const q1D = round2(usableBedD * 0.46);
+        const suiteD = round2(usableBedD - q1D);
+
         rooms.push(
           { id: 'quarto1', name: 'Quarto 1', x: rightX, z: curZ, width: rightW, depth: q1D, kind: 'bedroom', floorColor: '#F2ECE0' },
-          { id: 'wc_apoio', name: 'WC Apoio', x: rightX, z: round2(curZ + q1D), width: rightW, depth: wcApoioD, kind: 'bath', floorColor: '#DCE6E8' },
-          { id: 'closet', name: 'Closet Suíte Master', x: rightX, z: round2(curZ + q1D + wcApoioD), width: closetW, depth: closetD, kind: 'closet', floorColor: '#EFE9DD' },
-          { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + closetW), z: round2(curZ + q1D + wcApoioD), width: wcSuiteW, depth: closetD, kind: 'bath', floorColor: '#DCE6E8' },
-          { id: 'suite', name: 'Suíte Master', x: rightX, z: round2(curZ + q1D + wcApoioD + closetD), width: rightW, depth: suiteD, kind: 'bedroom', floorColor: '#EFE4CC' },
+        );
+
+        let bandZ = round2(curZ + q1D);
+        if (rightWingWcsNeeded === 1) {
+          // 2 WCs total (WC Social in corridor + WC Suíte Master beside Closet, directly touching Suíte Master!)
+          const wcW = realisticWcW;
+          const closetW = round2(rightW - wcW);
+          if (!includeCenterWc || isSocialOnly) {
+            rooms.push(
+              { id: 'wc_social', name: 'WC Social', x: rightX, z: bandZ, width: wcW, depth: wcBandD, kind: 'bath', floorColor: '#DCE6E8' },
+              { id: 'closet', name: 'Closet / Roupeiro', x: round2(rightX + wcW), z: bandZ, width: closetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
+            );
+          } else {
+            rooms.push(
+              { id: 'closet', name: 'Closet Suíte Master', x: rightX, z: bandZ, width: closetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
+              { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + closetW), z: bandZ, width: wcW, depth: wcBandD, kind: 'bath', floorColor: '#DCE6E8' },
+            );
+          }
+          bandZ = round2(bandZ + wcBandD);
+        } else if (rightWingWcsNeeded === 2) {
+          // 3 WCs total: WC Social (corridor) + WC Quarto 1 (compact, next to Quarto 1 + Roupeiro) + WC Suíte Master (next to Closet, touching Suíte Master!)
+          const wcW = realisticWcW;
+          const otherW = round2(rightW - wcW);
+          rooms.push(
+            { id: 'wc_apoio', name: wantsExtraSuites ? 'WC Quarto 1' : 'WC Apoio', x: rightX, z: bandZ, width: wcW, depth: extraBandD, kind: 'bath', floorColor: '#DCE6E8' },
+            { id: 'roupeiro_q1', name: 'Roupeiro / Hall', x: round2(rightX + wcW), z: bandZ, width: otherW, depth: extraBandD, kind: 'closet', floorColor: '#EFE9DD' },
+          );
+          bandZ = round2(bandZ + extraBandD);
+          rooms.push(
+            { id: 'closet', name: 'Closet Suíte Master', x: rightX, z: bandZ, width: otherW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
+            { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + otherW), z: bandZ, width: wcW, depth: wcBandD, kind: 'bath', floorColor: '#DCE6E8' },
+          );
+          bandZ = round2(bandZ + wcBandD);
+        } else if (rightWingWcsNeeded >= 3) {
+          // 4 WCs total: WC Social (corridor) + WC Apoio + WC Quarto 1 + WC Suíte Master (touching Suíte Master!)
+          const halfW = round2(rightW / 2);
+          const wcW = realisticWcW;
+          const closetW = round2(rightW - wcW);
+          rooms.push(
+            { id: 'wc_apoio', name: 'WC Apoio', x: rightX, z: bandZ, width: halfW, depth: extraBandD, kind: 'bath', floorColor: '#DCE6E8' },
+            { id: 'wc_suite2', name: 'WC Quarto 1', x: round2(rightX + halfW), z: bandZ, width: round2(rightW - halfW), depth: extraBandD, kind: 'bath', floorColor: '#DCE6E8' },
+          );
+          bandZ = round2(bandZ + extraBandD);
+          rooms.push(
+            { id: 'closet', name: 'Closet Suíte Master', x: rightX, z: bandZ, width: closetW, depth: wcBandD, kind: 'closet', floorColor: '#EFE9DD' },
+            { id: 'wc_suite', name: 'WC Suíte Master', x: round2(rightX + closetW), z: bandZ, width: wcW, depth: wcBandD, kind: 'bath', floorColor: '#DCE6E8' },
+          );
+          bandZ = round2(bandZ + wcBandD);
+        }
+
+        rooms.push(
+          { id: 'suite', name: isSocialOnly ? 'Quarto Casal' : 'Suíte Master', x: rightX, z: bandZ, width: rightW, depth: suiteD, kind: 'bedroom', floorColor: '#EFE4CC' },
         );
       }
     }
@@ -1031,6 +1398,19 @@ export function generateModularFloorPlan(params: {
   const styleSuffix =
     architecturalStyle !== 'livre' ? ` · ${ARCHITECTURAL_STYLE_LABELS[architecturalStyle]}` : '';
 
+  if (architecturalStyle === 'dubai' && buildingType === 'casa') {
+    for (const room of rooms) {
+      if (room.kind === 'living' && /sala/i.test(room.name)) {
+        room.name = 'Majlis / Sala';
+        room.floorColor = '#F3EAD8';
+      } else if (room.kind === 'bedroom') {
+        room.floorColor = '#F4ECDE';
+      } else if (room.kind === 'terrace') {
+        room.floorColor = '#E7DAC2';
+      }
+    }
+  }
+
   const spec: FloorPlanSpec = {
     id: `${archetype}-${w}x${d}-${stories}p`,
     title: params.title?.trim() || `${ARCHETYPE_LABELS[archetype]} ${w}×${d}m`,
@@ -1040,6 +1420,9 @@ export function generateModularFloorPlan(params: {
     architecturalStyle,
     layoutStrategy: params.layoutStrategy?.trim() || undefined,
     customExtras: params.customExtras?.trim() || undefined,
+    bathrooms: params.bathrooms,
+    includeCorridor: params.includeCorridor,
+    wcDistribution: params.wcDistribution,
     modules: normalizedModules,
     plotWidth: w,
     plotDepth: d,
@@ -1406,7 +1789,7 @@ export function escapeXml(value: string): string {
     .replaceAll("'", '&apos;');
 }
 
-function getEffectiveOpenings(spec: FloorPlanSpec, floorIndex: number): OpeningSpec[] {
+export function getEffectiveOpenings(spec: FloorPlanSpec, floorIndex: number): OpeningSpec[] {
   const rooms = getFloorRooms(spec, floorIndex);
   const base =
     Array.isArray(spec.openings) && spec.openings.length > 0
@@ -1868,28 +2251,125 @@ export function buildTechnicalA3Svg(
         })()
       : '';
 
-  // Dimension lines around lot & construction
-  const dimTopY = originY - 34;
-  const dimLeftX = originX - 42;
-  const dimRightX = originX + plotPxW + 34;
-  const dimBotY = originY + plotPxH + 38;
+  // Dimension lines around lot & construction + Exterior Setbacks (Recuos) + Partial Chain Dimensions
+  const dimTopY = originY - 38;
+  const dimLeftX = originX - 46;
+  const dimRightX = originX + plotPxW + 38;
+  const dimBotY = originY + plotPxH + 42;
+
+  const recuoFrontal = Math.max(0, round2(minZ));
+  const recuoFundo = Math.max(0, round2(spec.plotDepth - maxZ));
+  const recuoEsq = Math.max(0, round2(minX));
+  const recuoDir = Math.max(0, round2(spec.plotWidth - maxX));
+
+  const slabThickness = 0.18;
+  const floorToFloorH = round2(spec.wallHeight + slabThickness);
+  const floorLevelM = round2(safeFloor * floorToFloorH);
+  const floorLevelLabel = safeFloor === 0 ? '±0.00 m' : `+${floorLevelM.toFixed(2)} m`;
+  const totalHeightM = round2(spec.stories * floorToFloorH + 0.45);
+  const stairSteps = Math.max(14, Math.round(floorToFloorH / 0.175));
+  const riserCm = ((floorToFloorH / stairSteps) * 100).toFixed(1);
+
+  // Partial outer chain dimensions along top (X splits) and left (Z splits) of footprint
+  const uniqueSplits = (values: number[]) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    const out: number[] = [];
+    for (const v of sorted) {
+      if (out.length === 0 || v - out[out.length - 1] > 0.35) out.push(v);
+    }
+    return out;
+  };
+  const xSplits = uniqueSplits(rooms.flatMap((r) => [r.x, r.x + r.width]));
+  const zSplits = uniqueSplits(rooms.flatMap((r) => [r.z, r.z + r.depth]));
+
+  const partialTopY = originY + minZ * scale - 14;
+  const partialTopSvg =
+    xSplits.length >= 2 && partialTopY > originY - 24
+      ? xSplits
+          .slice(0, -1)
+          .map((x0, i) => {
+            const x1 = xSplits[i + 1];
+            const spanM = x1 - x0;
+            const px0 = originX + x0 * scale;
+            const px1 = originX + x1 * scale;
+            const segPx = px1 - px0;
+            if (segPx < 30) return '';
+            return `<line x1="${px0.toFixed(1)}" y1="${partialTopY.toFixed(1)}" x2="${px1.toFixed(1)}" y2="${partialTopY.toFixed(1)}" stroke="#64748B" stroke-width="0.9" />
+              <line x1="${px0.toFixed(1)}" y1="${(partialTopY - 4).toFixed(1)}" x2="${px0.toFixed(1)}" y2="${(partialTopY + 4).toFixed(1)}" stroke="#64748B" stroke-width="1" />
+              <line x1="${px1.toFixed(1)}" y1="${(partialTopY - 4).toFixed(1)}" x2="${px1.toFixed(1)}" y2="${(partialTopY + 4).toFixed(1)}" stroke="#64748B" stroke-width="1" />
+              <text x="${((px0 + px1) / 2).toFixed(1)}" y="${(partialTopY - 3).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="8.8" font-weight="700" fill="#334155">${spanM.toFixed(2)}m</text>`;
+          })
+          .join('\n    ')
+      : '';
+
+  const partialLeftX = originX + minX * scale - 14;
+  const partialLeftSvg =
+    zSplits.length >= 2 && partialLeftX > originX - 24
+      ? zSplits
+          .slice(0, -1)
+          .map((z0, i) => {
+            const z1 = zSplits[i + 1];
+            const spanM = z1 - z0;
+            const py0 = originY + z0 * scale;
+            const py1 = originY + z1 * scale;
+            const segPx = py1 - py0;
+            if (segPx < 30) return '';
+            const midY = (py0 + py1) / 2;
+            return `<line x1="${partialLeftX.toFixed(1)}" y1="${py0.toFixed(1)}" x2="${partialLeftX.toFixed(1)}" y2="${py1.toFixed(1)}" stroke="#64748B" stroke-width="0.9" />
+              <line x1="${(partialLeftX - 4).toFixed(1)}" y1="${py0.toFixed(1)}" x2="${(partialLeftX + 4).toFixed(1)}" y2="${py0.toFixed(1)}" stroke="#64748B" stroke-width="1" />
+              <line x1="${(partialLeftX - 4).toFixed(1)}" y1="${py1.toFixed(1)}" x2="${(partialLeftX + 4).toFixed(1)}" y2="${py1.toFixed(1)}" stroke="#64748B" stroke-width="1" />
+              <text x="${(partialLeftX - 4).toFixed(1)}" y="${midY.toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="8.8" font-weight="700" fill="#334155" transform="rotate(-90 ${(partialLeftX - 4).toFixed(1)} ${midY.toFixed(1)})">${spanM.toFixed(2)}m</text>`;
+          })
+          .join('\n    ')
+      : '';
+
+  // Compact setbacks legend strip inside bottom-left of drawing area
+  const setbacksSummary = `Recuos — Frente: ${recuoFrontal.toFixed(2)}m · Fundo: ${recuoFundo.toFixed(2)}m · Esq.: ${recuoEsq.toFixed(2)}m · Dir.: ${recuoDir.toFixed(2)}m`;
 
   const sideX = sheetW - margin - sidebarW;
+  const maxTableRows = spec.stories > 1 ? 11 : 13;
+  const rowStep = 25;
   const tableRowsSvg = rooms
-    .slice(0, 14)
+    .slice(0, maxTableRows)
     .map((room, i) => {
-      const y = 266 + i * 28;
+      const y = 264 + i * rowStep;
       const area = (room.width * room.depth).toFixed(1);
       const rowBg = i % 2 === 0 ? '#FFFFFF' : '#F8F6F1';
-      return `<rect x="${sideX + 14}" y="${y - 17}" width="${sidebarW - 28}" height="26" fill="${rowBg}" />
-        <text x="${sideX + 20}" y="${y}" font-family="Helvetica, Arial, sans-serif" font-size="10.8" fill="#1D232A">${escapeXml(room.name.slice(0, 24))}</text>
-        <text x="${sideX + sidebarW - 102}" y="${y}" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="10.5" fill="#475569">${room.width.toFixed(2)}×${room.depth.toFixed(2)}m</text>
-        <text x="${sideX + sidebarW - 20}" y="${y}" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#111820">${area} m²</text>`;
+      return `<rect x="${sideX + 14}" y="${y - 16}" width="${sidebarW - 28}" height="24" fill="${rowBg}" />
+        <text x="${sideX + 20}" y="${y}" font-family="Helvetica, Arial, sans-serif" font-size="10.4" fill="#1D232A">${escapeXml(room.name.slice(0, 24))}</text>
+        <text x="${sideX + sidebarW - 96}" y="${y}" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="10.2" fill="#475569">${room.width.toFixed(2)}×${room.depth.toFixed(2)}m</text>
+        <text x="${sideX + sidebarW - 20}" y="${y}" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="10.4" font-weight="700" fill="#111820">${area} m²</text>`;
     })
     .join('\n    ');
 
-  const specsStartY = Math.max(460, 286 + Math.min(rooms.length, 14) * 28);
-  const stampY = sheetH - margin - 230;
+  const stampY = sheetH - margin - 224;
+  const specsStartY = Math.min(stampY - 238, Math.max(468, 282 + Math.min(rooms.length, maxTableRows) * rowStep));
+
+  // Multi-floor schedule rows (for 2+ story houses so ground & upper floor measurements are explicit)
+  const floorScheduleLines: string[] = [];
+  if (spec.stories > 1) {
+    const shownFloors = Math.min(spec.stories, 4);
+    for (let f = 0; f < shownFloors; f++) {
+      const fBreakdown = f === safeFloor ? breakdown : computeAreaBreakdown(spec, f);
+      const lvl = f === 0 ? '±0.00m' : `+${(f * floorToFloorH).toFixed(2)}m`;
+      const activeMarker = f === safeFloor ? ' ◀' : '';
+      floorScheduleLines.push(
+        `• ${getFloorName(f)} (Nível ${lvl}): ${fBreakdown.usefulRoomsArea.toFixed(1)} m² · PD ${spec.wallHeight.toFixed(2)}m${activeMarker}`,
+      );
+    }
+  }
+
+  const floorScheduleSvg = floorScheduleLines
+    .map(
+      (line, idx) =>
+        `<text x="${sideX + 18}" y="${specsStartY + 132 + idx * 17}" font-family="Helvetica, Arial, sans-serif" font-size="10.2" font-weight="${line.includes('◀') ? '700' : '400'}" fill="${line.includes('◀') ? '#165B68' : '#334155'}">${escapeXml(line)}</text>`,
+    )
+    .join('\n  ');
+
+  const sheetBadge =
+    spec.stories > 1
+      ? `PRANCHA ${String(safeFloor + 1).padStart(2, '0')} / ${String(spec.stories).padStart(2, '0')}`
+      : 'FOLHA A3';
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${sheetW} ${sheetH}" width="1680" height="1188" data-habita-a3-svg="true" data-clean-technical="true">
   <defs>
@@ -1905,7 +2385,7 @@ export function buildTechnicalA3Svg(
   <!-- Top Header Band -->
   <line x1="${margin}" y1="${drawTop - 8}" x2="${sheetW - margin}" y2="${drawTop - 8}" stroke="#1E252B" stroke-width="1.5" />
   <text x="${margin + 18}" y="62" font-family="Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#111820">PLANTA BAIXA ARQUITETÔNICA COTADA — ${escapeXml(spec.title.toUpperCase())}</text>
-  <text x="${margin + 18}" y="84" font-family="Helvetica, Arial, sans-serif" font-size="12.5" fill="#475569">Lote: ${spec.plotWidth.toFixed(2)}m × ${spec.plotDepth.toFixed(2)}m (${breakdown.terrainArea.toFixed(1)} m²)  |  Implantação: ${breakdown.footprintWidth.toFixed(2)}m × ${breakdown.footprintDepth.toFixed(2)}m  |  Cotas em Metros (m)  |  ${escapeXml(getFloorName(safeFloor))}</text>
+  <text x="${margin + 18}" y="84" font-family="Helvetica, Arial, sans-serif" font-size="12.2" fill="#475569">Lote: ${spec.plotWidth.toFixed(2)}m × ${spec.plotDepth.toFixed(2)}m (${breakdown.terrainArea.toFixed(1)} m²)  |  Implantação: ${breakdown.footprintWidth.toFixed(2)}m × ${breakdown.footprintDepth.toFixed(2)}m  |  ${escapeXml(getFloorName(safeFloor))} (Nível ${floorLevelLabel} · Pé-direito ${spec.wallHeight.toFixed(2)}m)</text>
 
   <!-- North Arrow -->
   <g transform="translate(${sideX - 48}, 64)">
@@ -1940,6 +2420,12 @@ export function buildTechnicalA3Svg(
   <line x1="${dimRightX.toFixed(1)}" y1="${(originY + minZ * scale).toFixed(1)}" x2="${dimRightX.toFixed(1)}" y2="${(originY + maxZ * scale).toFixed(1)}" stroke="#9A5A16" stroke-width="1.4" />
   <text x="${(dimRightX + 14).toFixed(1)}" y="${(originY + ((minZ + maxZ) / 2) * scale).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#9A5A16" transform="rotate(90 ${(dimRightX + 14).toFixed(1)} ${(originY + ((minZ + maxZ) / 2) * scale).toFixed(1)})">CONSTRUÇÃO: ${breakdown.footprintDepth.toFixed(2)} m</text>
 
+  <!-- Partial Perimeter Chain Dimensions & Setbacks Strip -->
+  ${partialTopSvg}
+  ${partialLeftSvg}
+  <rect x="${drawLeft + 22}" y="${sheetH - margin - 38}" width="540" height="24" rx="4" fill="#FFFFFF" fill-opacity="0.94" stroke="#CBD5E1" stroke-width="1" />
+  <text x="${drawLeft + 34}" y="${sheetH - margin - 22}" font-family="Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#1E252B">${escapeXml(setbacksSummary)}  |  Nível: ${floorLevelLabel}</text>
+
   <!-- Architectural Walls, Openings & Clean Labels (NO furniture) -->
   <g id="a3-technical-plan">
     ${roomsSvg}
@@ -1953,42 +2439,49 @@ export function buildTechnicalA3Svg(
   <line x1="${sideX}" y1="${drawTop - 8}" x2="${sideX}" y2="${sheetH - margin}" stroke="#1E252B" stroke-width="1.5" />
 
   <!-- Quadro de Áreas -->
-  <text x="${sideX + 18}" y="128" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#111820">QUADRO DE ÁREAS (m²)</text>
+  <text x="${sideX + 18}" y="128" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#111820">QUADRO DE ÁREAS (m²) — ${escapeXml(getFloorName(safeFloor).toUpperCase())}</text>
   <line x1="${sideX + 14}" y1="136" x2="${sideX + sidebarW - 14}" y2="136" stroke="#1E252B" stroke-width="1.2" />
 
   <text x="${sideX + 18}" y="158" font-family="Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Área Total do Terreno</text>
   <text x="${sideX + sidebarW - 18}" y="158" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#111820">${breakdown.terrainArea.toFixed(1)} m²</text>
 
-  <text x="${sideX + 18}" y="178" font-family="Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Área de Implantação</text>
+  <text x="${sideX + 18}" y="178" font-family="Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Área de Implantação (${breakdown.footprintWidth.toFixed(2)}×${breakdown.footprintDepth.toFixed(2)}m)</text>
   <text x="${sideX + sidebarW - 18}" y="178" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#111820">${breakdown.footprintArea.toFixed(1)} m²</text>
 
-  <text x="${sideX + 18}" y="198" font-family="Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Área Útil Compartimentos (${escapeXml(getFloorName(safeFloor))})</text>
+  <text x="${sideX + 18}" y="198" font-family="Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Área Útil (${escapeXml(getFloorName(safeFloor))} · ${floorLevelLabel})</text>
   <text x="${sideX + sidebarW - 18}" y="198" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#111820">${breakdown.usefulRoomsArea.toFixed(1)} m²</text>
 
-  <text x="${sideX + 18}" y="218" font-family="Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Taxa de Ocupação</text>
-  <text x="${sideX + sidebarW - 18}" y="218" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#165B68">${breakdown.occupancyPercent.toFixed(1)} %</text>
+  <text x="${sideX + 18}" y="218" font-family="Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Taxa de Ocupação · Total Construído</text>
+  <text x="${sideX + sidebarW - 18}" y="218" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#165B68">${breakdown.occupancyPercent.toFixed(1)}% · ${breakdown.totalBuiltArea.toFixed(1)} m²</text>
 
   <rect x="${sideX + 14}" y="229" width="${sidebarW - 28}" height="24" fill="#EFECE5" />
   <text x="${sideX + 20}" y="245" font-family="Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#334155">COMPARTIMENTO</text>
-  <text x="${sideX + sidebarW - 102}" y="245" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#334155">MEDIDAS</text>
+  <text x="${sideX + sidebarW - 96}" y="245" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#334155">MEDIDAS</text>
   <text x="${sideX + sidebarW - 20}" y="245" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#334155">ÁREA</text>
   ${tableRowsSvg}
 
-  <!-- Especificações Técnicas -->
-  <text x="${sideX + 18}" y="${specsStartY}" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#111820">ESPECIFICAÇÕES TÉCNICAS</text>
-  <line x1="${sideX + 14}" y1="${specsStartY + 8}" x2="${sideX + sidebarW - 14}" y2="${specsStartY + 8}" stroke="#CBD5E1" stroke-width="1" />
-  <text x="${sideX + 18}" y="${specsStartY + 28}" font-family="Helvetica, Arial, sans-serif" font-size="10.8" fill="#334155">• Paredes Exteriores: Alvenaria ${Math.round((spec.wallThicknessExt ?? WALL_EXT_DEFAULT) * 100)} cm</text>
-  <text x="${sideX + 18}" y="${specsStartY + 46}" font-family="Helvetica, Arial, sans-serif" font-size="10.8" fill="#334155">• Paredes Interiores: Alvenaria ${Math.round((spec.wallThicknessInt ?? WALL_INT_DEFAULT) * 100)} cm</text>
-  <text x="${sideX + 18}" y="${specsStartY + 64}" font-family="Helvetica, Arial, sans-serif" font-size="10.8" fill="#334155">• Pé-direito Livre: ${spec.wallHeight.toFixed(2)} m · Pavimentos: ${spec.stories}</text>
-  <text x="${sideX + 18}" y="${specsStartY + 82}" font-family="Helvetica, Arial, sans-serif" font-size="10.8" fill="#334155">• Área Total Construída (est.): ${breakdown.totalBuiltArea.toFixed(1)} m²</text>
-  <text x="${sideX + 18}" y="${specsStartY + 102}" font-family="Helvetica, Arial, sans-serif" font-size="10.2" fill="#64748B">Estudo preliminar personalizado. Validar fundações</text>
-  <text x="${sideX + 18}" y="${specsStartY + 116}" font-family="Helvetica, Arial, sans-serif" font-size="10.2" fill="#64748B">e estrutura com engenheiro civil responsável.</text>
+  <!-- Especificações Técnicas & Cotas por Pavimento -->
+  <text x="${sideX + 18}" y="${specsStartY}" font-family="Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#111820">ESPECIFICAÇÕES TÉCNICAS &amp; PISOS</text>
+  <line x1="${sideX + 14}" y1="${specsStartY + 7}" x2="${sideX + sidebarW - 14}" y2="${specsStartY + 7}" stroke="#CBD5E1" stroke-width="1" />
+  <text x="${sideX + 18}" y="${specsStartY + 25}" font-family="Helvetica, Arial, sans-serif" font-size="10.4" fill="#334155">• Alvenaria: Ext. ${Math.round((spec.wallThicknessExt ?? WALL_EXT_DEFAULT) * 100)} cm · Int. ${Math.round((spec.wallThicknessInt ?? WALL_INT_DEFAULT) * 100)} cm · Laje: 18 cm</text>
+  <text x="${sideX + 18}" y="${specsStartY + 42}" font-family="Helvetica, Arial, sans-serif" font-size="10.4" fill="#334155">• Pé-direito: ${spec.wallHeight.toFixed(2)} m · Nível do Piso: ${floorLevelLabel} · Altura est.: ${totalHeightM.toFixed(2)} m</text>
+  <text x="${sideX + 18}" y="${specsStartY + 59}" font-family="Helvetica, Arial, sans-serif" font-size="10.4" fill="#334155">• Recuos: Frente ${recuoFrontal.toFixed(2)}m · Fundo ${recuoFundo.toFixed(2)}m · Lat. ${recuoEsq.toFixed(2)}m / ${recuoDir.toFixed(2)}m</text>
+  ${
+    spec.stories > 1
+      ? `<text x="${sideX + 18}" y="${specsStartY + 76}" font-family="Helvetica, Arial, sans-serif" font-size="10.4" fill="#334155">• Escada est.: ${stairSteps} degraus (espelho ${riserCm} cm × piso 28 cm)</text>
+  <text x="${sideX + 18}" y="${specsStartY + 95}" font-family="Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700" fill="#111820">RESUMO POR PAVIMENTO (${spec.stories} PISOS):</text>
+  <line x1="${sideX + 14}" y1="${specsStartY + 101}" x2="${sideX + sidebarW - 14}" y2="${specsStartY + 101}" stroke="#E2E8F0" stroke-width="0.9" />
+  <text x="${sideX + 18}" y="${specsStartY + 115}" font-family="Helvetica, Arial, sans-serif" font-size="9.8" fill="#64748B">Todas as plantas dos pisos acompanham este PDF A3:</text>
+  ${floorScheduleSvg}`
+      : `<text x="${sideX + 18}" y="${specsStartY + 78}" font-family="Helvetica, Arial, sans-serif" font-size="10.2" fill="#64748B">Estudo preliminar personalizado. Validar fundações e</text>
+  <text x="${sideX + 18}" y="${specsStartY + 93}" font-family="Helvetica, Arial, sans-serif" font-size="10.2" fill="#64748B">estrutura com engenheiro civil responsável.</text>`
+  }
 
   <!-- Official Title Block (Carimbo) -->
   <rect x="${sideX + 14}" y="${stampY}" width="${sidebarW - 28}" height="214" fill="#FAF8F3" stroke="#1E252B" stroke-width="1.5" />
   <rect x="${sideX + 14}" y="${stampY}" width="${sidebarW - 28}" height="32" fill="#9A5A16" />
   <text x="${sideX + 26}" y="${stampY + 21}" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF">HABITA STUDIO</text>
-  <text x="${sideX + sidebarW - 26}" y="${stampY + 21}" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">FOLHA A3</text>
+  <text x="${sideX + sidebarW - 26}" y="${stampY + 21}" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">${sheetBadge}</text>
 
   <text x="${sideX + 26}" y="${stampY + 58}" font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#64748B">PROJETO:</text>
   <text x="${sideX + 128}" y="${stampY + 58}" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#111820">${escapeXml(spec.title.slice(0, 30))}</text>
@@ -2003,8 +2496,8 @@ export function buildTechnicalA3Svg(
   <text x="${sideX + 128}" y="${stampY + 138}" font-family="Helvetica, Arial, sans-serif" font-size="10.8" fill="#165B68">Tel / WhatsApp: ${escapeXml(clientPhone.slice(0, 24))}</text>
 
   <line x1="${sideX + 14}" y1="${stampY + 150}" x2="${sideX + sidebarW - 14}" y2="${stampY + 150}" stroke="#E2DCD0" stroke-width="1" />
-  <text x="${sideX + 26}" y="${stampY + 170}" font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#64748B">DATA / UNID.:</text>
-  <text x="${sideX + 128}" y="${stampY + 170}" font-family="Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#111820">${escapeXml(dateLabel)}  |  Metros (m)</text>
+  <text x="${sideX + 26}" y="${stampY + 170}" font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#64748B">DATA / PISO:</text>
+  <text x="${sideX + 128}" y="${stampY + 170}" font-family="Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#111820">${escapeXml(dateLabel)}  |  ${escapeXml(getFloorName(safeFloor))} (${floorLevelLabel})</text>
 
   <line x1="${sideX + 14}" y1="${stampY + 182}" x2="${sideX + sidebarW - 14}" y2="${stampY + 182}" stroke="#E2DCD0" stroke-width="1" />
   <text x="${sideX + 26}" y="${stampY + 202}" font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#64748B">ESTADO:</text>
