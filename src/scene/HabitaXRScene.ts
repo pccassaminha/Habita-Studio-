@@ -10,20 +10,24 @@ import {
 } from './textures.ts';
 import { buildArchitecturalMaquette, type MaquetteHandles } from './maquetteBuilder.ts';
 
-export type LightingPreset = 'manha' | 'por_do_sol' | 'noite';
-export type BackgroundPreset = 'padrao' | 'branco' | 'preto';
+import {
+  normalizeBackgroundPreset,
+  resolveStudioBackdropState,
+  type BackgroundPreset,
+  type LightingPreset,
+} from '../logic/studioBackdrop.ts';
+
+export type { BackgroundPreset, LightingPreset };
 export type MaquetteViewMode = 'exterior' | 'interior' | 'top' | 'walk';
 
 const BG_STORAGE_KEY = 'habita_bg_preset';
 
 function readStoredBackgroundPreset(): BackgroundPreset {
   try {
-    const v = window.localStorage.getItem(BG_STORAGE_KEY);
-    if (v === 'branco' || v === 'preto' || v === 'padrao') return v;
+    return normalizeBackgroundPreset(window.localStorage.getItem(BG_STORAGE_KEY));
   } catch {
-    // Ignore storage unavailability
+    return 'padrao';
   }
-  return 'padrao';
 }
 
 export class HabitaXRScene extends xb.Script {
@@ -35,6 +39,8 @@ export class HabitaXRScene extends xb.Script {
   private hemiLight!: THREE.HemisphereLight;
   private keyLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
+  private studioBackdropMaterial: THREE.MeshBasicMaterial | null = null;
+  private studioBackdropMesh: THREE.Mesh | null = null;
 
   private spatialCard!: xb.UICard;
   private spatialStatusText!: xb.UIText;
@@ -157,6 +163,26 @@ export class HabitaXRScene extends xb.Script {
     };
     this.add(this.stageGroup);
 
+    const backdropGeo = new THREE.SphereGeometry(24, 24, 16);
+    this.studioBackdropMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.BackSide,
+      depthWrite: false,
+      depthTest: false,
+      fog: false,
+      toneMapped: false,
+    });
+    this.studioBackdropMesh = new THREE.Mesh(backdropGeo, this.studioBackdropMaterial);
+    this.studioBackdropMesh.name = 'StudioBackdropSphere';
+    this.studioBackdropMesh.renderOrder = -1000;
+    this.studioBackdropMesh.frustumCulled = false;
+    this.studioBackdropMesh.visible = false;
+    (this.studioBackdropMesh as THREE.Object3D & { xb?: Record<string, unknown> }).xb = {
+      pointerEvents: 'none',
+      interactionEnabled: false,
+    };
+    this.add(this.studioBackdropMesh);
+
     this.initialized = true;
     this.rebuildMaquette(this.currentFloorPlan);
     this.applyLighting();
@@ -164,6 +190,11 @@ export class HabitaXRScene extends xb.Script {
     this.bindDesktopControls();
     this.stageGroup.visible = this.sceneVisible;
     if (this.spatialCard) this.spatialCard.visible = this.sceneVisible;
+    this.syncBackgroundEnvironment();
+  }
+
+  public override onSimulatorStarted() {
+    this.syncBackgroundEnvironment();
   }
 
   public setSceneVisible(visible: boolean) {
@@ -172,6 +203,7 @@ export class HabitaXRScene extends xb.Script {
     if (this.spatialCard) {
       this.spatialCard.visible = visible;
     }
+    this.syncBackgroundEnvironment();
   }
 
   private buildSpatialCard() {
@@ -614,6 +646,7 @@ export class HabitaXRScene extends xb.Script {
     try {
       const renderer = xb.core.renderer;
       if (!(renderer instanceof THREE.WebGLRenderer)) return null;
+      this.syncBackgroundEnvironment();
       renderer.render(xb.core.scene, xb.core.camera);
       return renderer.domElement.toDataURL('image/png');
     } catch {
@@ -676,31 +709,60 @@ export class HabitaXRScene extends xb.Script {
       this.rimLight.intensity = Math.max(this.rimLight.intensity, 0.85);
     }
 
+    const backdrop = resolveStudioBackdropState({
+      backgroundPreset: this.backgroundPreset,
+      lightingPreset: this.lightingPreset,
+      sceneVisible: this.sceneVisible,
+      isXrPresenting: Boolean(xb.core?.renderer?.xr?.isPresenting),
+    });
+
     if (this.backgroundPreset === 'branco') {
-      scene.background = new THREE.Color(0xf7f5f0);
+      scene.background = new THREE.Color(backdrop.colorHex);
       scene.fog = null;
       if (this.lightingPreset === 'noite') {
         this.hemiLight.intensity = 0.9;
       }
       this.rimLight.intensity = 0.62;
-      if (xb.core.renderer?.domElement) {
-        xb.core.renderer.domElement.style.backgroundColor = '#f7f5f0';
-      }
     } else if (this.backgroundPreset === 'preto') {
-      scene.background = new THREE.Color(0x090b0e);
+      scene.background = new THREE.Color(backdrop.colorHex);
       scene.fog = null;
       // Gently boost rim & hemi so roof edges, walls, and dark cars separate sharply against pure black
       this.rimLight.intensity = Math.max(this.rimLight.intensity, 1.15);
       this.hemiLight.intensity = Math.max(this.hemiLight.intensity, 0.98);
-      if (xb.core.renderer?.domElement) {
-        xb.core.renderer.domElement.style.backgroundColor = '#090b0e';
-      }
     } else {
       scene.background = new THREE.Color(defaultBgHex);
       scene.fog = new THREE.FogExp2(defaultBgHex, defaultFogDensity);
-      if (xb.core.renderer?.domElement) {
-        xb.core.renderer.domElement.style.backgroundColor = `#${defaultBgHex.toString(16).padStart(6, '0')}`;
+    }
+    if (xb.core.renderer?.domElement) {
+      xb.core.renderer.domElement.style.backgroundColor = backdrop.cssColor;
+    }
+    this.syncBackgroundEnvironment();
+  }
+
+  private syncBackgroundEnvironment() {
+    if (!this.initialized) return;
+    const isXrPresenting = Boolean(xb.core?.renderer?.xr?.isPresenting);
+    const backdrop = resolveStudioBackdropState({
+      backgroundPreset: this.backgroundPreset,
+      lightingPreset: this.lightingPreset,
+      sceneVisible: this.sceneVisible,
+      isXrPresenting,
+    });
+
+    if (this.studioBackdropMesh && this.studioBackdropMaterial) {
+      this.studioBackdropMaterial.color.setHex(backdrop.colorHex);
+      this.studioBackdropMesh.visible = backdrop.useBackdropDome;
+      if (backdrop.useBackdropDome && xb.core?.camera) {
+        this.studioBackdropMesh.position.copy(xb.core.camera.position);
       }
+    }
+
+    const simulator = xb.core?.simulator as
+      | { simulatorScene?: THREE.Scene & { environmentRoot?: THREE.Object3D } }
+      | undefined;
+    const envRoot = simulator?.simulatorScene?.environmentRoot;
+    if (envRoot && envRoot.visible !== backdrop.showSimulatorRoom) {
+      envRoot.visible = backdrop.showSimulatorRoom;
     }
   }
 
@@ -716,6 +778,7 @@ export class HabitaXRScene extends xb.Script {
   }
 
   update() {
+    this.syncBackgroundEnvironment();
     if (!this.sceneVisible) return;
     const dt = Math.min(0.05, xb.getDeltaTime() || 0.016);
     this.elapsed += dt;
@@ -865,6 +928,8 @@ export class HabitaXRScene extends xb.Script {
     if (this.boundKeyUp) window.removeEventListener('keyup', this.boundKeyUp);
 
     if (this.maquetteHandles) disposeObject3D(this.maquetteHandles.root);
+    this.studioBackdropMesh?.geometry.dispose();
+    this.studioBackdropMaterial?.dispose();
     this.textures?.dispose();
     this.envRenderTarget?.dispose();
   }

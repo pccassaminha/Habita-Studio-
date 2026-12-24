@@ -25,16 +25,7 @@ import {
   type ProjectModule,
   type WcDistributionMode,
 } from '../logic/floorplan.ts';
-import {
-  addElectricalPointToFloor,
-  buildElectricalA3Svg,
-  buildElectricalLayeredSvg,
-  computeElectricalLoadSchedule,
-  getEffectiveElectricalPoints,
-  resetElectricalFloorToAuto,
-  type ElectricalPointKind,
-  type ElectricalViewMode,
-} from '../logic/electrical.ts';
+import type { ElectricalPointKind, ElectricalViewMode } from '../logic/electrical.ts';
 import DOMPurify from 'dompurify';
 import {
   DEFAULT_PROJECT_TEMPLATES,
@@ -57,45 +48,19 @@ import {
   type PaymentMethod,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
-import { rearrangeFloorPlanRooms } from '../logic/layoutVariation.ts';
 import {
   deriveAccessGate,
   isValidPhoneNumber,
   type AccessGate,
 } from '../logic/validation.ts';
-import {
-  authFetch,
-  consumeGoogleRedirectResult,
-  formatGoogleAuthError,
-  getWorkspaceAccessToken,
-  restoreEmailSession,
-  signInWithGoogleAccount,
-  signInWithGoogleWorkspace,
-  signOutGoogle,
-  subscribeAuth,
-  type EmailAccountProfile,
-} from '../lib/firebase.ts';
-import {
-  completeMyProfile,
-  computeAdminBillingSummary,
-  computeAdminPwaMetrics,
-  confirmMyPayment,
-  createMyProject,
-  deleteAdminUser,
-  deleteMyProject,
-  ensureMyUserProfile,
-  fetchPaymentSettings,
-  fetchPublicPlanPrice,
-  listAdminBootstrap,
-  listAdminDownloadEvents,
-  listMyProjects,
-  recordDownloadEvent,
-  savePaymentSettings,
-  toggleAdminUserApproval,
-  updateMyProject,
-  updateMyPwaStatus,
-} from '../lib/firestoreDb.ts';
+import type { EmailAccountProfile } from '../lib/firebase.ts';
 import type { DownloadEventRecord, DownloadFormat } from '../logic/downloadHistory.ts';
+import {
+  formatShortPlanDate,
+  getPlanQuotaStatus,
+  PLAN_DEFAULTS,
+  type PlanTier,
+} from '../logic/plans.ts';
 import type { AuthSignInResult } from './authModal.ts';
 import { withProcessing } from '../lib/loadingOverlay.ts';
 import type {
@@ -104,13 +69,8 @@ import type {
   LightingPreset,
   MaquetteViewMode,
 } from '../scene/HabitaXRScene.ts';
-import { LayeredSvgController } from './svgEditor.ts';
-import {
-  addFurnitureToFirstRoom,
-  addOpeningToFirstRoom,
-  renderElementBottomSheet,
-  type SelectedElementRef,
-} from './elementSheet.ts';
+import type { LayeredSvgController } from './svgEditor.ts';
+import type { SelectedElementRef } from './elementSheet.ts';
 import type { createDriveGmailView } from './driveGmailView.ts';
 import { createHomeView } from './homeView.ts';
 import { renderExteriorShotDataUrl } from './isoPreviewCanvas.ts';
@@ -124,9 +84,14 @@ import type {
   createAdminView,
 } from './adminView.ts';
 import type { PlanLightboxOptions } from './planLightbox.ts';
-import { createWalkTourOverlay, type InteriorViewSubMode } from './walkTourOverlay.ts';
+import type { createWalkTourOverlay, InteriorViewSubMode } from './walkTourOverlay.ts';
 import { pwaManager, type PwaSyncPayload } from '../lib/pwa.ts';
 import { installGlobalDoubleClickGuard, runLockedAction } from '../lib/clickGuard.ts';
+
+const AUTH_HINT_STORAGE_KEY = 'habita_auth_hint';
+const PUBLIC_PLAN_PRICE_STORAGE_KEY = 'habita_public_plan_kz';
+const PUBLIC_MONTHLY_PRICE_STORAGE_KEY = 'habita_public_monthly_kz';
+const PUBLIC_MONTHLY_LIMIT_STORAGE_KEY = 'habita_public_monthly_limit';
 
 type PortalArea = 'home' | 'complete_profile' | 'payments' | 'user' | 'admin';
 type UserSubTab = 'maquette' | 'walk' | 'floorplan' | 'drive' | 'account';
@@ -235,7 +200,14 @@ export class HabitaUI {
   private serverRole = 'user';
   private serverDisplayName = '';
   private serverPhone = '';
+  private serverAuthProvider: 'google' | 'apple' | 'email' = 'google';
+  private serverProfileCompleted = false;
   private serverApprovalStatus: 'pendente' | 'aprovado' | 'arquivado' = 'pendente';
+  private serverPlanTier: PlanTier = 'mensal_1000';
+  private serverRequestedPlanTier: PlanTier | null = null;
+  private serverPlanExpiresAt: string | null = null;
+  private serverGenerationsUsed = 0;
+  private preferredPaymentPlanTier: PlanTier | null = null;
   private serverSelectedPaymentMethod: PaymentMethod | null = null;
   private serverPaymentConfirmedAt: string | null = null;
 
@@ -268,10 +240,17 @@ export class HabitaUI {
 
   private selectedTargetRoomId = '';
   private svgController: LayeredSvgController | null = null;
-  private currentSvgMarkup = buildEditableLayeredSvg(FLOORPLAN_PRESETS.casa_terrea, 0, {
-    showFurniture: false,
-    interactive: true,
-  });
+  private currentSvgMarkup = '';
+
+  private firebaseModPromise: Promise<typeof import('../lib/firebase.ts')> | null = null;
+  private firestoreModPromise: Promise<typeof import('../lib/firestoreDb.ts')> | null = null;
+  private electricalMod: typeof import('../logic/electrical.ts') | null = null;
+  private electricalPromise: Promise<typeof import('../logic/electrical.ts')> | null = null;
+  private svgEditorMod: typeof import('./svgEditor.ts') | null = null;
+  private svgEditorPromise: Promise<typeof import('./svgEditor.ts')> | null = null;
+  private elementSheetMod: typeof import('./elementSheet.ts') | null = null;
+  private elementSheetPromise: Promise<typeof import('./elementSheet.ts')> | null = null;
+  private authInitPromise: Promise<void> | null = null;
 
   private homeView!: ReturnType<typeof createHomeView>;
   private completeProfileView: ReturnType<typeof createCompleteProfileView> | null = null;
@@ -289,7 +268,8 @@ export class HabitaUI {
   private maquetteLoadingBannerEl!: HTMLElement;
   private bottomDockEl!: HTMLElement;
   private walkHudEl!: HTMLElement;
-  private walkTourOverlay!: ReturnType<typeof createWalkTourOverlay>;
+  private walkTourOverlay: ReturnType<typeof createWalkTourOverlay> | null = null;
+  private walkTourOverlayPromise: Promise<ReturnType<typeof createWalkTourOverlay>> | null = null;
   private interiorSubMode: InteriorViewSubMode = 'walk';
   private walkJoystickEl!: HTMLElement;
   private walkJoystickKnobEl!: HTMLElement;
@@ -318,8 +298,196 @@ export class HabitaUI {
         this.renderAccountView();
       }
     });
-    this.initAuthSubscription();
-    void this.loadPublicPlan();
+    this.applyCachedPublicPlanPrice();
+    void this.bootAuthIfNeeded();
+  }
+
+  private getFirebaseLib(): Promise<typeof import('../lib/firebase.ts')> {
+    this.firebaseModPromise ??= import('../lib/firebase.ts');
+    return this.firebaseModPromise;
+  }
+
+  private getFirestoreLib(): Promise<typeof import('../lib/firestoreDb.ts')> {
+    this.firestoreModPromise ??= import('../lib/firestoreDb.ts');
+    return this.firestoreModPromise;
+  }
+
+  private ensureElectricalLib(): Promise<typeof import('../logic/electrical.ts')> {
+    if (this.electricalMod) return Promise.resolve(this.electricalMod);
+    this.electricalPromise ??= import('../logic/electrical.ts').then((mod) => {
+      this.electricalMod = mod;
+      return mod;
+    });
+    return this.electricalPromise;
+  }
+
+  private async ensureFloorplanEditorLibs(): Promise<void> {
+    const loads: Promise<unknown>[] = [];
+    if (!this.svgEditorMod) {
+      this.svgEditorPromise ??= import('./svgEditor.ts').then((mod) => {
+        this.svgEditorMod = mod;
+        return mod;
+      });
+      loads.push(this.svgEditorPromise);
+    }
+    if (!this.elementSheetMod) {
+      this.elementSheetPromise ??= import('./elementSheet.ts').then((mod) => {
+        this.elementSheetMod = mod;
+        return mod;
+      });
+      loads.push(this.elementSheetPromise);
+    }
+    if (this.planViewMode !== 'arch' && !this.electricalMod) {
+      loads.push(this.ensureElectricalLib());
+    }
+    if (loads.length > 0) {
+      await Promise.all(loads);
+    }
+  }
+
+  private async ensureWalkTourOverlay(): Promise<ReturnType<typeof createWalkTourOverlay>> {
+    if (this.walkTourOverlay) return this.walkTourOverlay;
+    if (!this.walkTourOverlayPromise) {
+      this.walkTourOverlayPromise = import('./walkTourOverlay.ts').then(({ createWalkTourOverlay }) => {
+        const overlay = createWalkTourOverlay({
+          onSelectRoom: (roomId) => {
+            this.interiorSubMode = 'walk';
+            this.currentCameraView = 'walk';
+            this.currentRoofCutaway = true;
+            this.scene?.focusRoom(roomId);
+            this.renderWalkHud();
+            this.updateViewVisibility();
+          },
+          onSelectFloor: (floorIndex) => {
+            const clamped = Math.max(0, Math.min(Math.max(1, this.currentFloorPlan.stories || 1) - 1, floorIndex));
+            this.maquetteFloorIndex = clamped;
+            this.currentRoofCutaway = true;
+            this.scene?.setActiveFloor(clamped);
+            this.renderWalkHud();
+          },
+          onChangeSubMode: (mode) => {
+            this.interiorSubMode = mode;
+            this.currentCameraView = mode;
+            this.currentRoofCutaway = true;
+            this.currentAutoRotate = false;
+            this.scene?.setCameraView(mode);
+            if (mode === 'interior' || mode === 'top') {
+              this.scene?.setActiveFloor(this.maquetteFloorIndex);
+            }
+            this.renderWalkHud();
+            this.updateViewVisibility();
+          },
+          onChangeBackground: (preset) => {
+            this.applyBackgroundPreset(preset);
+          },
+          onToggleDimensions: () => {
+            this.show3dDimensions = !this.show3dDimensions;
+            if (this.show3dDimensions && this.interiorSubMode === 'walk') {
+              this.interiorSubMode = 'interior';
+              this.currentCameraView = 'interior';
+              this.scene?.setCameraView('interior');
+            }
+            this.scene?.setShowRoomDimensions(this.show3dDimensions);
+            this.renderWalkHud();
+            this.updateViewVisibility();
+          },
+          onZoomBy: (delta) => {
+            this.scene?.zoomBy(delta);
+          },
+          onOpenMaquette: () => this.setPortal('user', 'maquette'),
+          onOpenFloorplan: () => this.setPortal('user', 'floorplan'),
+          onStepDirection: (right, forward) => {
+            this.scene?.walkStep(right, forward);
+            this.renderWalkHud();
+          },
+        });
+        this.walkTourOverlay = overlay;
+        this.root.append(overlay.topBarEl, overlay.minimapEl, overlay.bottomBarEl);
+        return overlay;
+      });
+    }
+    return this.walkTourOverlayPromise;
+  }
+
+  private applyCachedPublicPlanPrice() {
+    try {
+      const rawLifetime = window.localStorage.getItem(PUBLIC_PLAN_PRICE_STORAGE_KEY);
+      if (rawLifetime) {
+        const price = Number(rawLifetime);
+        if (Number.isFinite(price) && price >= 0) {
+          this.paymentSettings.planPriceKz = Math.round(price);
+        }
+      }
+      const rawMonthly = window.localStorage.getItem(PUBLIC_MONTHLY_PRICE_STORAGE_KEY);
+      if (rawMonthly) {
+        const price = Number(rawMonthly);
+        if (Number.isFinite(price) && price >= 0) {
+          this.paymentSettings.monthlyPlanPriceKz = Math.round(price);
+        }
+      }
+      const rawLimit = window.localStorage.getItem(PUBLIC_MONTHLY_LIMIT_STORAGE_KEY);
+      if (rawLimit) {
+        const lim = Number(rawLimit);
+        if (Number.isFinite(lim) && lim >= 1) {
+          this.paymentSettings.monthlyPlanLimit = Math.round(lim);
+        }
+      }
+      this.homeView.setPlanPricing(this.paymentSettings);
+    } catch {
+      // Keep default plan price display
+    }
+  }
+
+  private persistPublicPlanCache(settings: PaymentSettings) {
+    try {
+      window.localStorage.setItem(PUBLIC_PLAN_PRICE_STORAGE_KEY, String(settings.planPriceKz));
+      window.localStorage.setItem(
+        PUBLIC_MONTHLY_PRICE_STORAGE_KEY,
+        String(settings.monthlyPlanPriceKz ?? PLAN_DEFAULTS.monthlyPriceKz),
+      );
+      window.localStorage.setItem(
+        PUBLIC_MONTHLY_LIMIT_STORAGE_KEY,
+        String(settings.monthlyPlanLimit ?? PLAN_DEFAULTS.monthlyLimit),
+      );
+    } catch {
+      // Ignore storage unavailability
+    }
+  }
+
+  private async bootAuthIfNeeded(): Promise<void> {
+    try {
+      if (window.localStorage.getItem(AUTH_HINT_STORAGE_KEY) === '1') {
+        await this.initAuthSubscription();
+        return;
+      }
+    } catch {
+      // Ignore storage unavailability
+    }
+
+    const hrefSignals = `${window.location.search}${window.location.hash}`;
+    if (
+      hrefSignals.includes('__firebase_request_key') ||
+      hrefSignals.includes('apiKey=') ||
+      hrefSignals.includes('mode=signIn') ||
+      hrefSignals.includes('oobCode=')
+    ) {
+      await this.initAuthSubscription();
+      return;
+    }
+
+    try {
+      const idb = window.indexedDB as IDBFactory & {
+        databases?: () => Promise<Array<{ name?: string }>>;
+      };
+      if (typeof idb?.databases === 'function') {
+        const dbs = await idb.databases();
+        if (dbs.some((d) => d.name === 'firebaseLocalStorageDb')) {
+          await this.initAuthSubscription();
+        }
+      }
+    } catch {
+      // Keep guest landing page free of Firebase/Firestore bundles
+    }
   }
 
   private isSignedIn(): boolean {
@@ -340,13 +508,40 @@ export class HabitaUI {
     );
   }
 
+  private getMyQuotaStatus() {
+    return getPlanQuotaStatus({
+      role: this.serverRole,
+      approvalStatus: this.serverApprovalStatus,
+      planTier: this.serverPlanTier,
+      planExpiresAt: this.serverPlanExpiresAt,
+      generationsUsed: this.serverGenerationsUsed,
+      monthlyLimit: this.paymentSettings.monthlyPlanLimit ?? PLAN_DEFAULTS.monthlyLimit,
+    });
+  }
+
+  private isMonthlySubscriber(): boolean {
+    return (
+      this.serverRole !== 'admin' &&
+      this.serverApprovalStatus === 'aprovado' &&
+      this.serverPlanTier === 'mensal_1000'
+    );
+  }
+
+  private openUpgradeToVitalicio() {
+    this.preferredPaymentPlanTier = 'vitalicio_3500';
+    this.setPortal('payments');
+  }
+
   private getAccessGate(): AccessGate {
+    const quota = this.getMyQuotaStatus();
     return deriveAccessGate({
       isSignedIn: this.isSignedIn(),
       role: this.serverRole,
       approvalStatus: this.serverApprovalStatus,
       displayName: this.serverDisplayName || this.emailUser?.displayName || this.googleUser?.displayName || '',
       phone: this.serverPhone || this.emailUser?.phone || '',
+      profileCompleted: this.serverProfileCompleted,
+      planExpired: quota.reasonIfBlocked === 'expired',
     });
   }
 
@@ -365,7 +560,14 @@ export class HabitaUI {
     this.serverRole = 'user';
     this.serverDisplayName = '';
     this.serverPhone = '';
+    this.serverAuthProvider = 'google';
+    this.serverProfileCompleted = false;
     this.serverApprovalStatus = 'pendente';
+    this.serverPlanTier = 'mensal_1000';
+    this.serverRequestedPlanTier = null;
+    this.serverPlanExpiresAt = null;
+    this.serverGenerationsUsed = 0;
+    this.preferredPaymentPlanTier = null;
     this.serverSelectedPaymentMethod = null;
     this.serverPaymentConfirmedAt = null;
     this.managedUsers = [];
@@ -427,8 +629,11 @@ export class HabitaUI {
         }
         this.setPortal('user', subTab);
       },
-      onOpenAuthModal: (mode) => this.launchAuthModal(mode),
-      onOpenPaymentsPage: () => this.setPortal('payments'),
+      onOpenAuthModal: (mode, preferredPlanTier) => this.launchAuthModal(mode, preferredPlanTier),
+      onOpenPaymentsPage: (preferredPlanTier) => {
+        if (preferredPlanTier) this.preferredPaymentPlanTier = preferredPlanTier;
+        this.setPortal('payments');
+      },
       onOpenCompleteProfile: () => this.setPortal('complete_profile'),
       onSaveTemplate: (tpl) => this.saveTemplateToMyProjects(tpl),
     });
@@ -447,65 +652,10 @@ export class HabitaUI {
       'pointer-auto fixed bottom-3 left-1/2 z-30 w-[min(940px,95vw)] -translate-x-1/2 hidden';
     this.root.append(this.bottomDockEl);
 
-    // 7b. Dedicated Visita Interior 3D Overlay (top bar, live clickable mini-map, room navigator dock)
+    // 7b. Visita Interior 3D Overlay (lazy-loaded only when entering Visita Interior)
     this.walkHudEl = document.createElement('div');
     this.walkHudEl.className = 'hidden';
     this.root.append(this.walkHudEl);
-
-    this.walkTourOverlay = createWalkTourOverlay({
-      onSelectRoom: (roomId) => {
-        this.interiorSubMode = 'walk';
-        this.currentCameraView = 'walk';
-        this.currentRoofCutaway = true;
-        this.scene?.focusRoom(roomId);
-        this.renderWalkHud();
-        this.updateViewVisibility();
-      },
-      onSelectFloor: (floorIndex) => {
-        const clamped = Math.max(0, Math.min(Math.max(1, this.currentFloorPlan.stories || 1) - 1, floorIndex));
-        this.maquetteFloorIndex = clamped;
-        this.currentRoofCutaway = true;
-        this.scene?.setActiveFloor(clamped);
-        this.renderWalkHud();
-      },
-      onChangeSubMode: (mode) => {
-        this.interiorSubMode = mode;
-        this.currentCameraView = mode;
-        this.currentRoofCutaway = true;
-        this.currentAutoRotate = false;
-        this.scene?.setCameraView(mode);
-        if (mode === 'interior' || mode === 'top') {
-          this.scene?.setActiveFloor(this.maquetteFloorIndex);
-        }
-        this.renderWalkHud();
-        this.updateViewVisibility();
-      },
-      onToggleDimensions: () => {
-        this.show3dDimensions = !this.show3dDimensions;
-        if (this.show3dDimensions && this.interiorSubMode === 'walk') {
-          this.interiorSubMode = 'interior';
-          this.currentCameraView = 'interior';
-          this.scene?.setCameraView('interior');
-        }
-        this.scene?.setShowRoomDimensions(this.show3dDimensions);
-        this.renderWalkHud();
-        this.updateViewVisibility();
-      },
-      onZoomBy: (delta) => {
-        this.scene?.zoomBy(delta);
-      },
-      onOpenMaquette: () => this.setPortal('user', 'maquette'),
-      onOpenFloorplan: () => this.setPortal('user', 'floorplan'),
-      onStepDirection: (right, forward) => {
-        this.scene?.walkStep(right, forward);
-        this.renderWalkHud();
-      },
-    });
-    this.root.append(
-      this.walkTourOverlay.topBarEl,
-      this.walkTourOverlay.minimapEl,
-      this.walkTourOverlay.bottomBarEl,
-    );
 
     // 7c. Translucent Virtual Thumb Joystick (left thumb moves, right finger looks around)
     this.walkJoystickEl = document.createElement('div');
@@ -630,6 +780,7 @@ export class HabitaUI {
   private async syncPwaStatusToServer(payload: PwaSyncPayload) {
     if (!this.isSignedIn()) return;
     try {
+      const { updateMyPwaStatus } = await this.getFirestoreLib();
       const updated = await updateMyPwaStatus(payload);
       pwaManager.hydrateFromServer({
         pwaInstalled: updated.pwaInstalled,
@@ -646,18 +797,6 @@ export class HabitaUI {
     }
   }
 
-  private async loadPublicPlan() {
-    try {
-      const price = await fetchPublicPlanPrice();
-      if (Number.isFinite(price)) {
-        this.paymentSettings.planPriceKz = price;
-        this.homeView.setPlanPriceKz(price);
-      }
-    } catch {
-      // Keep default plan price display
-    }
-  }
-
   private async loadPaymentSettings(force = false) {
     if (!this.isSignedIn()) return;
     if (this.paymentSettingsLoaded && !force) return;
@@ -665,12 +804,16 @@ export class HabitaUI {
       this.paymentSettingsLoading = true;
       if (this.activePortal === 'admin') this.refreshAdminView();
       try {
+        const { fetchPaymentSettings } = await this.getFirestoreLib();
         const settings = await fetchPaymentSettings();
         this.paymentSettings = settings;
         this.paymentSettingsLoaded = true;
-        this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
+        this.persistPublicPlanCache(settings);
+        this.homeView.setPlanPricing(this.paymentSettings);
         if (this.activePortal === 'payments') this.refreshPaymentsView();
         if (this.activePortal === 'admin') this.refreshAdminView();
+        if (this.activePortal === 'user' && this.userSubTab === 'floorplan') this.renderFloorplanEditor();
+        if (this.activePortal === 'user' && this.userSubTab === 'account') this.renderAccountView();
       } catch {
         // Keep current settings
       } finally {
@@ -701,8 +844,15 @@ export class HabitaUI {
       this.renderMaquetteDock();
       if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
       else if (this.userSubTab === 'account') this.renderAccountView();
-      else if (this.userSubTab === 'maquette' || this.userSubTab === 'walk') void this.ensureXRScene();
-      else if (this.userSubTab === 'drive') void this.ensureDriveView();
+      else if (this.userSubTab === 'maquette' || this.userSubTab === 'walk') {
+        void this.ensureXRScene();
+        if (this.userSubTab === 'walk') {
+          void this.ensureWalkTourOverlay().then(() => {
+            this.updateViewVisibility();
+            this.renderWalkHud();
+          });
+        }
+      } else if (this.userSubTab === 'drive') void this.ensureDriveView();
     } else {
       this.activePortal = 'user';
       this.userSubTab = preferredStudioTab;
@@ -710,8 +860,15 @@ export class HabitaUI {
       this.renderMaquetteDock();
       if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
       else if (this.userSubTab === 'account') this.renderAccountView();
-      else if (this.userSubTab === 'maquette' || this.userSubTab === 'walk') void this.ensureXRScene();
-      else if (this.userSubTab === 'drive') void this.ensureDriveView();
+      else if (this.userSubTab === 'maquette' || this.userSubTab === 'walk') {
+        void this.ensureXRScene();
+        if (this.userSubTab === 'walk') {
+          void this.ensureWalkTourOverlay().then(() => {
+            this.updateViewVisibility();
+            this.renderWalkHud();
+          });
+        }
+      } else if (this.userSubTab === 'drive') void this.ensureDriveView();
     }
 
     this.updateViewVisibility();
@@ -748,7 +905,7 @@ export class HabitaUI {
         import('./paymentsView.ts'),
       ).then(({ createPaymentsView }) => {
         const view = createPaymentsView({
-          onConfirmPayment: (method) => this.submitPaymentConfirmation(method),
+          onConfirmPayment: (method, planTier) => this.submitPaymentConfirmation(method, planTier),
           onOpenStudio: () => this.setPortal('user', 'maquette'),
           onSignOut: () => {
             void this.handleSignOut();
@@ -816,6 +973,7 @@ export class HabitaUI {
                     : 'A atualizar status...';
               await withProcessing(label, async () => {
                 try {
+                  const { toggleAdminUserApproval } = await this.getFirestoreLib();
                   await toggleAdminUserApproval(user.id, nextStatus, billing);
                   this.adminBillingLoaded = false;
                   this.adminPwaLoaded = false;
@@ -834,11 +992,33 @@ export class HabitaUI {
               });
             });
           },
+          onUpdateUserPlan: async (user, params) => {
+            if (this.getAccessGate() !== 'admin') return;
+            await runLockedAction(`admin:plan:${user.id}`, async () => {
+              await withProcessing('A atualizar plano...', async () => {
+                try {
+                  const { updateAdminUserPlan } = await this.getFirestoreLib();
+                  await updateAdminUserPlan(user.id, params);
+                  this.adminBillingLoaded = false;
+                  await this.loadAdminBootstrap(true);
+                  await this.ensureAdminTabData(view.getActiveTab());
+                  this.showToast(
+                    params.planTier === 'vitalicio_3500'
+                      ? `${user.displayName || user.email} atualizado para o Plano Vitalício!`
+                      : `Plano Mensal de ${user.displayName || user.email} atualizado!`,
+                  );
+                } catch {
+                  this.showToast('Não foi possível atualizar o plano no Firestore.');
+                }
+              });
+            });
+          },
           onDeleteArchivedUser: async (user) => {
             if (this.getAccessGate() !== 'admin') return;
             await runLockedAction(`admin:delete:${user.id}`, async () => {
               await withProcessing('A eliminar registo...', async () => {
                 try {
+                  const { deleteAdminUser } = await this.getFirestoreLib();
                   await deleteAdminUser(user.id);
                   this.adminBillingLoaded = false;
                   this.adminPwaLoaded = false;
@@ -854,13 +1034,13 @@ export class HabitaUI {
           onCreateManualUser: async () => {
             return {
               ok: false,
-              error: 'Os utilizadores criam conta automaticamente ao entrar com Google via Firebase.',
+              error: 'Os utilizadores criam conta ao entrar com Google, Apple ou E-mail.',
             };
           },
           onResetUserPassword: async () => {
             return {
               ok: false,
-              error: 'As contas utilizam autenticação segura do Google. A palavra-passe é gerida pela Google.',
+              error: 'As contas com E-mail alteram a senha em "Minha Conta" na aplicação.',
             };
           },
           onSavePaymentSettings: async (nextSettings) => {
@@ -868,13 +1048,15 @@ export class HabitaUI {
             const resLocked = await runLockedAction('admin:save-settings', async () => {
               return withProcessing('A guardar configurações...', async () => {
                 try {
+                  const { savePaymentSettings } = await this.getFirestoreLib();
                   const saved = await savePaymentSettings(nextSettings);
                   this.paymentSettings = saved;
                   this.paymentSettingsLoaded = true;
-                  this.homeView.setPlanPriceKz(this.paymentSettings.planPriceKz);
+                  this.persistPublicPlanCache(saved);
+                  this.homeView.setPlanPricing(this.paymentSettings);
                   this.refreshPaymentsView();
                   this.refreshAdminView();
-                  this.showToast('Configurações de pagamento e WhatsApp salvas no Firestore!');
+                  this.showToast('Configurações de planos, pagamento e WhatsApp salvas no Firestore!');
                   return true;
                 } catch {
                   this.showToast('Erro ao salvar configurações no Firestore.');
@@ -1017,32 +1199,28 @@ export class HabitaUI {
     );
   }
 
-  private launchAuthModal(initialMode: 'login' | 'register') {
+  private launchAuthModal(initialMode: 'login' | 'register', preferredPlanTier?: PlanTier) {
+    if (preferredPlanTier) {
+      this.preferredPaymentPlanTier = preferredPlanTier;
+    }
     this.mobileMenuOpen = false;
     this.renderMobileDrawer();
 
     void runLockedAction('modal:auth', async () => {
+      void this.initAuthSubscription();
       const { openAuthModal } = await withProcessing('A abrir acesso...', () =>
         import('./authModal.ts'),
       );
       openAuthModal(initialMode, {
         onGoogleSignIn: () => this.handleGoogleSignIn(),
+        onAppleSignIn: () => this.handleAppleSignIn(),
         onEmailAuthenticated: (profile, isNewAccount) => {
-          this.emailUser = profile;
-          this.googleUser = null;
-          this.workspaceToken = null;
-          this.serverRole = profile.role;
-          this.serverDisplayName = profile.displayName || '';
-          this.serverPhone = profile.phone || '';
-          this.serverApprovalStatus = profile.approvalStatus;
-          this.serverSelectedPaymentMethod = (profile.selectedPaymentMethod as PaymentMethod | null) ?? null;
-          this.serverPaymentConfirmedAt = profile.paymentConfirmedAt ?? null;
-          this.driveView?.setAuthState(null, null);
-
+          this.applyEmailProfileSession(profile);
+          void this.loadPaymentSettings();
           this.routeByGate('floorplan');
           this.showToast(
             isNewAccount
-              ? `Conta criada! Agora escolha como deseja pagar para ativar o seu acesso.`
+              ? `Conta criada! Agora escolha o seu plano (1.000 Kz Mensal ou 3.500 Kz Vitalício).`
               : `Bem-vindo de volta, ${profile.displayName || profile.email}!`,
           );
         },
@@ -1057,66 +1235,97 @@ export class HabitaUI {
     this.serverRole = profile.role;
     this.serverDisplayName = profile.displayName || '';
     this.serverPhone = profile.phone || '';
+    this.serverAuthProvider = profile.authProvider ?? 'email';
+    this.serverProfileCompleted = profile.profileCompleted;
     this.serverApprovalStatus = profile.approvalStatus;
+    this.serverPlanTier = profile.planTier ?? 'mensal_1000';
+    this.serverRequestedPlanTier = profile.requestedPlanTier ?? null;
+    this.serverPlanExpiresAt = profile.planExpiresAt ?? null;
+    this.serverGenerationsUsed = profile.generationsUsed ?? 0;
     this.serverSelectedPaymentMethod = (profile.selectedPaymentMethod as PaymentMethod | null) ?? null;
     this.serverPaymentConfirmedAt = profile.paymentConfirmedAt ?? null;
     this.driveView?.setAuthState(null, null);
   }
 
-  private initAuthSubscription() {
-    void consumeGoogleRedirectResult()
-      .then((res) => {
-        if (res?.accessToken) {
-          this.workspaceToken = res.accessToken;
-        }
-      })
-      .catch((err) => {
-        this.showToast(formatGoogleAuthError(err));
-      });
+  private initAuthSubscription(): Promise<void> {
+    if (!this.authInitPromise) {
+      this.authInitPromise = this.getFirebaseLib().then(
+        ({
+          consumeGoogleRedirectResult,
+          detectFirebaseAuthProvider,
+          formatGoogleAuthError,
+          getWorkspaceAccessToken,
+          restoreEmailSession,
+          subscribeAuth,
+        }) => {
+          void consumeGoogleRedirectResult()
+            .then((res) => {
+              if (res?.accessToken) {
+                this.workspaceToken = res.accessToken;
+              }
+            })
+            .catch((err) => {
+              this.showToast(formatGoogleAuthError(err));
+            });
 
-    subscribeAuth(
-      async (user, token) => {
-        this.googleUser = user;
-        this.emailUser = null;
-        this.workspaceToken = token ?? getWorkspaceAccessToken();
-        this.driveView?.setAuthState(user, this.workspaceToken);
-        const syncRes = await this.syncProfileFromServer();
-        if (!syncRes.ok && syncRes.error) {
-          this.showToast(syncRes.error);
-        }
-        this.routeByGate('floorplan');
-      },
-      async () => {
-        if (!this.emailUser) {
-          const restored = await restoreEmailSession();
-          if (restored) {
-            this.applyEmailProfileSession(restored);
-            this.routeByGate('floorplan');
-            return;
-          }
-          this.googleUser = null;
-          this.workspaceToken = null;
-          this.resetServerProfileState();
-          this.driveView?.setAuthState(null, null);
-          this.routeByGate();
-        }
-      },
-    );
+          subscribeAuth(
+            async (user, token) => {
+              const detectedProvider = detectFirebaseAuthProvider(user);
+              this.googleUser = user;
+              this.emailUser = null;
+              this.serverAuthProvider = detectedProvider;
+              this.workspaceToken = detectedProvider === 'google' ? (token ?? getWorkspaceAccessToken()) : null;
+              this.driveView?.setAuthState(detectedProvider === 'google' ? user : null, this.workspaceToken);
+              const syncRes = await this.syncProfileFromServer();
+              if (!syncRes.ok && syncRes.error) {
+                this.showToast(syncRes.error);
+              }
+              this.routeByGate('floorplan');
+            },
+            async () => {
+              if (!this.emailUser) {
+                const restored = await restoreEmailSession();
+                if (restored) {
+                  this.applyEmailProfileSession(restored);
+                  this.routeByGate('floorplan');
+                  return;
+                }
+                this.googleUser = null;
+                this.workspaceToken = null;
+                this.resetServerProfileState();
+                this.driveView?.setAuthState(null, null);
+                this.routeByGate();
+              }
+            },
+          );
+        },
+      );
+    }
+    return this.authInitPromise;
   }
 
   private async syncProfileFromServer(): Promise<{ ok: boolean; error?: string }> {
     try {
+      const { ensureMyUserProfile } = await this.getFirestoreLib();
       const profile = await ensureMyUserProfile();
       this.serverRole = profile.role;
       this.serverDisplayName = profile.displayName;
       this.serverPhone = profile.phone;
+      this.serverAuthProvider = profile.authProvider;
+      this.serverProfileCompleted = profile.profileCompleted;
       this.serverApprovalStatus = profile.approvalStatus;
+      this.serverPlanTier = profile.planTier;
+      this.serverRequestedPlanTier = profile.requestedPlanTier;
+      this.serverPlanExpiresAt = profile.planExpiresAt;
+      this.serverGenerationsUsed = profile.generationsUsed;
       this.serverSelectedPaymentMethod = profile.selectedPaymentMethod;
       this.serverPaymentConfirmedAt = profile.paymentConfirmedAt;
       pwaManager.hydrateFromServer({
         pwaInstalled: profile.pwaInstalled,
         pwaNotificationsEnabled: profile.pwaNotificationsEnabled,
       });
+
+      void this.loadPaymentSettings();
 
       const snap = pwaManager.getSnapshot();
       if (!this.pwaStandaloneSynced && snap.isStandalone) {
@@ -1143,6 +1352,7 @@ export class HabitaUI {
       this.adminBootstrapLoading = true;
       this.refreshAdminView();
       try {
+        const { listAdminBootstrap } = await this.getFirestoreLib();
         const data = await listAdminBootstrap();
         this.managedUsers = data.users;
         this.totalProjectsCount = data.totalProjects;
@@ -1164,6 +1374,7 @@ export class HabitaUI {
       this.adminBillingLoading = true;
       this.refreshAdminView();
       try {
+        const { computeAdminBillingSummary } = await this.getFirestoreLib();
         const data = await computeAdminBillingSummary(this.paymentSettings.planPriceKz);
         this.billingSummary = data.billingSummary;
         this.paymentSettings.planPriceKz = data.planPriceKz;
@@ -1184,6 +1395,7 @@ export class HabitaUI {
       this.adminPwaLoading = true;
       this.refreshAdminView();
       try {
+        const { computeAdminPwaMetrics } = await this.getFirestoreLib();
         const pwaMetrics = await computeAdminPwaMetrics();
         this.pwaMetrics = pwaMetrics;
         this.adminPwaInstalledCount = pwaMetrics.installedCount;
@@ -1204,6 +1416,7 @@ export class HabitaUI {
       this.adminDownloadsLoading = true;
       this.refreshAdminView();
       try {
+        const { listAdminDownloadEvents } = await this.getFirestoreLib();
         this.downloadEvents = await listAdminDownloadEvents();
         this.adminDownloadsLoaded = true;
       } catch {
@@ -1217,14 +1430,16 @@ export class HabitaUI {
 
   private trackProjectDownload(spec: FloorPlanSpec, format: DownloadFormat) {
     this.adminDownloadsLoaded = false;
-    void recordDownloadEvent({
-      projectTitle: spec.title,
-      projectType: spec.buildingType,
-      format,
-      plotSummary: `${spec.plotWidth}×${spec.plotDepth}m · ${Math.max(1, spec.stories || 1)}p`,
-      userName: this.getSignedInDisplayName() || undefined,
-      userEmail: this.getSignedInEmail() || undefined,
-    });
+    void this.getFirestoreLib().then(({ recordDownloadEvent }) =>
+      recordDownloadEvent({
+        projectTitle: spec.title,
+        projectType: spec.buildingType,
+        format,
+        plotSummary: `${spec.plotWidth}×${spec.plotDepth}m · ${Math.max(1, spec.stories || 1)}p`,
+        userName: this.getSignedInDisplayName() || undefined,
+        userEmail: this.getSignedInEmail() || undefined,
+      }),
+    );
   }
 
   private async ensureAdminTabData(tab: AdminTab, force = false) {
@@ -1249,6 +1464,8 @@ export class HabitaUI {
 
   public async handleGoogleSignIn(): Promise<AuthSignInResult> {
     const locked = await runLockedAction<AuthSignInResult>('auth:google', async () => {
+      const { signInWithGoogleAccount, formatGoogleAuthError } = await this.getFirebaseLib();
+      await this.initAuthSubscription();
       try {
         const result = await signInWithGoogleAccount();
         if (result.redirected || !result.user) {
@@ -1256,6 +1473,7 @@ export class HabitaUI {
         }
         this.googleUser = result.user;
         this.emailUser = null;
+        this.serverAuthProvider = 'google';
         this.workspaceToken = result.accessToken;
         this.driveView?.setAuthState(result.user, result.accessToken);
         const syncRes = await this.syncProfileFromServer();
@@ -1269,7 +1487,7 @@ export class HabitaUI {
         if (gate === 'needs_profile') {
           this.showToast('Complete seu nome completo e telefone para continuar.');
         } else if (gate === 'pending_payment') {
-          this.showToast('Conta conectada! Finalize o pagamento para liberar o estúdio.');
+          this.showToast('Conta conectada! Escolha o seu plano para liberar o estúdio.');
         } else {
           this.showToast(`Conectado com Google como ${result.user.email ?? 'Usuário Google'}.`);
         }
@@ -1283,13 +1501,54 @@ export class HabitaUI {
     return locked ?? { ok: false, error: 'Aguarde o login em andamento.' };
   }
 
+  public async handleAppleSignIn(): Promise<AuthSignInResult> {
+    const locked = await runLockedAction<AuthSignInResult>('auth:apple', async () => {
+      const { signInWithAppleAccount, formatAuthError } = await this.getFirebaseLib();
+      await this.initAuthSubscription();
+      try {
+        const result = await signInWithAppleAccount();
+        if (result.redirected || !result.user) {
+          return { ok: false, redirected: true };
+        }
+        this.googleUser = result.user;
+        this.emailUser = null;
+        this.serverAuthProvider = 'apple';
+        this.workspaceToken = null;
+        this.driveView?.setAuthState(null, null);
+        const syncRes = await this.syncProfileFromServer();
+        if (!syncRes.ok) {
+          const msg = syncRes.error ?? 'Não foi possível validar sua conta Apple no servidor.';
+          this.showToast(msg);
+          return { ok: false, error: msg };
+        }
+        this.routeByGate('floorplan');
+        const gate = this.getAccessGate();
+        if (gate === 'needs_profile') {
+          this.showToast('Defina seu nome e telefone para continuar.');
+        } else if (gate === 'pending_payment') {
+          this.showToast('Conta Apple conectada! Escolha o seu plano para liberar o estúdio.');
+        } else {
+          this.showToast(`Conectado com Apple como ${result.user.email ?? 'Usuário Apple'}.`);
+        }
+        return { ok: true };
+      } catch (err) {
+        const message = formatAuthError(err, 'Apple');
+        this.showToast(message);
+        return { ok: false, error: message };
+      }
+    });
+    return locked ?? { ok: false, error: 'Aguarde o login em andamento.' };
+  }
+
   private async handleConnectGoogleWorkspace(): Promise<void> {
     await runLockedAction('auth:google-workspace', async () => {
       await withProcessing('A conectar Google Drive e Gmail...', async () => {
+        const { signInWithGoogleWorkspace, formatGoogleAuthError } = await this.getFirebaseLib();
         try {
           const result = await signInWithGoogleWorkspace();
           this.googleUser = result.user;
           this.emailUser = null;
+          this.serverAuthProvider = 'google';
           this.workspaceToken = result.accessToken;
           this.driveView?.setAuthState(result.user, result.accessToken);
           await this.syncProfileFromServer();
@@ -1307,18 +1566,23 @@ export class HabitaUI {
   ): Promise<{ ok: boolean; error?: string }> {
     return withProcessing('A guardar seus dados...', async () => {
       try {
+        const { completeMyProfile } = await this.getFirestoreLib();
         const profile = await completeMyProfile(displayName, phone);
         this.serverDisplayName = profile.displayName;
         this.serverPhone = profile.phone;
+        this.serverProfileCompleted = profile.profileCompleted;
         this.serverApprovalStatus = profile.approvalStatus;
         this.serverRole = profile.role;
+        this.serverPlanTier = profile.planTier;
+        this.serverRequestedPlanTier = profile.requestedPlanTier;
         if (this.emailUser) {
           this.emailUser.displayName = profile.displayName;
           this.emailUser.phone = profile.phone;
+          this.emailUser.profileCompleted = profile.profileCompleted;
         }
 
         this.routeByGate('floorplan');
-        this.showToast('Dados guardados! Escolha agora o seu método de pagamento.');
+        this.showToast('Dados guardados! Escolha agora o seu plano e método de pagamento.');
         return { ok: true };
       } catch {
         return { ok: false, error: 'Não foi possível salvar os dados no Firestore.' };
@@ -1328,12 +1592,17 @@ export class HabitaUI {
 
   private async submitPaymentConfirmation(
     method: PaymentMethod,
+    planTier: PlanTier = 'mensal_1000',
   ): Promise<ConfirmPaymentResult> {
     return withProcessing('A confirmar pagamento...', async () => {
       try {
-        const result = await confirmMyPayment(method, this.paymentSettings);
+        const { confirmMyPayment } = await this.getFirestoreLib();
+        const result = await confirmMyPayment(method, this.paymentSettings, planTier);
         this.serverSelectedPaymentMethod = result.profile.selectedPaymentMethod ?? method;
         this.serverPaymentConfirmedAt = result.profile.paymentConfirmedAt ?? new Date().toISOString();
+        this.serverPlanTier = result.profile.planTier;
+        this.serverRequestedPlanTier = result.profile.requestedPlanTier ?? planTier;
+        this.preferredPaymentPlanTier = null;
         this.showToast('Pagamento confirmado! Envie o talão no WhatsApp do suporte.');
         return {
           ok: true,
@@ -1393,7 +1662,10 @@ export class HabitaUI {
           this.scene?.setActiveFloor(this.maquetteFloorIndex);
         }
         void this.ensureXRScene();
-        this.renderWalkHud();
+        void this.ensureWalkTourOverlay().then(() => {
+          this.updateViewVisibility();
+          this.renderWalkHud();
+        });
       } else if (this.userSubTab === 'drive') {
         void this.ensureDriveView();
       }
@@ -1542,8 +1814,24 @@ export class HabitaUI {
       pose,
       floorCount,
       subMode: this.interiorSubMode,
+      background: this.currentBackground,
       showDimensions: this.show3dDimensions,
     };
+  }
+
+  private applyBackgroundPreset(nextBg: BackgroundPreset) {
+    this.currentBackground = nextBg;
+    if (this.scene) {
+      this.scene.setBackgroundPreset(nextBg);
+    } else {
+      try {
+        window.localStorage.setItem('habita_bg_preset', nextBg);
+      } catch {
+        // Ignore storage unavailability
+      }
+    }
+    this.renderMaquetteDock();
+    this.renderWalkHud();
   }
 
   private renderWalkHud() {
@@ -1561,17 +1849,25 @@ export class HabitaUI {
       displayName: this.serverDisplayName || this.emailUser?.displayName || this.googleUser?.displayName || '',
       phone: isValidPhoneNumber(this.serverPhone) ? this.serverPhone : '',
       email: this.getSignedInEmail() ?? '',
+      authProvider: this.serverAuthProvider,
     });
   }
 
   private refreshPaymentsView() {
     const gate = this.getAccessGate();
+    const quota = this.getMyQuotaStatus();
     this.paymentsView?.update({
       settings: this.paymentSettings,
       signedInName: this.getSignedInDisplayName() || 'Usuário',
       signedInPhone: this.serverPhone || this.emailUser?.phone || '',
       signedInEmail: this.getSignedInEmail() ?? '',
       approvalStatus: this.serverApprovalStatus === 'aprovado' || gate === 'admin' ? 'aprovado' : 'pendente',
+      planTier: this.serverPlanTier,
+      requestedPlanTier: this.serverRequestedPlanTier,
+      planExpiresAt: this.serverPlanExpiresAt,
+      generationsUsed: quota.used,
+      quotaReason: quota.reasonIfBlocked ?? 'ok',
+      preferredPlanTier: this.preferredPaymentPlanTier,
       selectedPaymentMethod: this.serverSelectedPaymentMethod,
       paymentConfirmedAt: this.serverPaymentConfirmedAt,
       canAccessStudio: gate === 'approved' || gate === 'admin',
@@ -1760,8 +2056,22 @@ export class HabitaUI {
       stack.append(divider);
     }
 
-    // Subtle mobile menu item for App Install / Status
+    // In-app Upgrade CTA for Monthly Plan Subscribers inside Mobile Drawer
     const gate = this.getAccessGate();
+    if (gate === 'approved' && this.isMonthlySubscriber()) {
+      const upgBtn = document.createElement('button');
+      upgBtn.type = 'button';
+      upgBtn.className =
+        'min-h-[44px] w-full flex items-center justify-between rounded-lg border border-[#E7CFAF] bg-[#FFF8EB] px-3.5 py-2 text-left text-xs font-bold text-[#9A5A16] hover:bg-[#FCEFD8] normal-case';
+      upgBtn.innerHTML = `
+        <span>Atualizar para o Plano Vitalício</span>
+        <span class="font-mono-tech text-[11px] font-bold">${formatKwanza(this.paymentSettings.planPriceKz)}</span>
+      `;
+      upgBtn.addEventListener('click', () => this.openUpgradeToVitalicio());
+      stack.append(upgBtn);
+    }
+
+    // Subtle mobile menu item for App Install / Status
     if (gate === 'approved' || gate === 'admin') {
       const snap = pwaManager.getSnapshot();
       const installRow = document.createElement('button');
@@ -1808,7 +2118,10 @@ export class HabitaUI {
   }
 
   private async handleSignOut() {
-    await withProcessing('A encerrar sessão...', () => signOutGoogle());
+    await withProcessing('A encerrar sessão...', async () => {
+      const { signOutGoogle } = await this.getFirebaseLib();
+      await signOutGoogle();
+    });
     this.googleUser = null;
     this.emailUser = null;
     this.workspaceToken = null;
@@ -1863,6 +2176,17 @@ export class HabitaUI {
     right.className = 'flex items-center gap-2.5 shrink-0';
 
     if (this.isSignedIn()) {
+      if (gate === 'approved' && this.isMonthlySubscriber()) {
+        const upgHeaderBtn = document.createElement('button');
+        upgHeaderBtn.type = 'button';
+        upgHeaderBtn.setAttribute('data-header-upgrade-vitalicio', 'true');
+        upgHeaderBtn.className =
+          'inline-flex min-h-[34px] items-center rounded-lg border border-[#E7CFAF] bg-[#FFF8EB] px-2.5 sm:px-3 py-1 text-[11px] font-bold text-[#9A5A16] hover:bg-[#FCEFD8] normal-case whitespace-nowrap shrink-0';
+        upgHeaderBtn.textContent = 'Atualizar Vitalício';
+        upgHeaderBtn.addEventListener('click', () => this.openUpgradeToVitalicio());
+        right.append(upgHeaderBtn);
+      }
+
       const nameSpan = document.createElement('span');
       nameSpan.className = 'hidden xl:inline max-w-[150px] truncate text-xs font-medium text-[#1D232A]';
       nameSpan.textContent = this.getSignedInDisplayName() || 'Minha Conta';
@@ -2174,17 +2498,7 @@ export class HabitaUI {
       btn.addEventListener('click', () => {
         const nextBg = btn.dataset.bgPreset as BackgroundPreset;
         if (nextBg !== 'padrao' && nextBg !== 'branco' && nextBg !== 'preto') return;
-        this.currentBackground = nextBg;
-        if (this.scene) {
-          this.scene.setBackgroundPreset(nextBg);
-        } else {
-          try {
-            window.localStorage.setItem('habita_bg_preset', nextBg);
-          } catch {
-            // Ignore storage unavailability
-          }
-        }
-        this.renderMaquetteDock();
+        this.applyBackgroundPreset(nextBg);
       });
     });
 
@@ -2224,18 +2538,19 @@ export class HabitaUI {
   }
 
   private buildActive2DSvg(selectedId: string | null = this.selectedElement?.id ?? null, interactive = true): string {
-    if (this.planViewMode === 'electrical_locacao') {
-      return buildElectricalLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
-        mode: 'locacao',
-        selectedId,
-        interactive,
-      });
-    }
-    if (this.planViewMode === 'electrical_circuitos') {
-      return buildElectricalLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
-        mode: 'circuitos',
-        selectedId,
-        interactive,
+    if (this.planViewMode === 'electrical_locacao' || this.planViewMode === 'electrical_circuitos') {
+      if (this.electricalMod) {
+        return this.electricalMod.buildElectricalLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
+          mode: this.planViewMode === 'electrical_locacao' ? 'locacao' : 'circuitos',
+          selectedId,
+          interactive,
+        });
+      }
+      void this.ensureElectricalLib().then(() => {
+        if (this.activePortal === 'user' && this.userSubTab === 'floorplan') {
+          this.currentSvgMarkup = this.buildActive2DSvg(this.selectedElement?.id ?? null, true);
+          this.renderFloorplanEditor();
+        }
       });
     }
     return buildEditableLayeredSvg(this.currentFloorPlan, this.activeFloorIndex, {
@@ -2303,6 +2618,7 @@ export class HabitaUI {
     await runLockedAction('projects:load', async () => {
       this.projectsLoading = true;
       try {
+        const { listMyProjects } = await this.getFirestoreLib();
         const projects = await listMyProjects();
         this.savedProjects = projects.map((p) => ({
           id: p.id,
@@ -2390,6 +2706,7 @@ export class HabitaUI {
 
     try {
       return await withProcessing('A salvar em Meus Projetos...', async () => {
+        const { createMyProject } = await this.getFirestoreLib();
         const spec = instantiateProjectTemplate(tpl);
         const specWithSource = { ...spec, sourceTemplateId: tpl.id };
         const saved = await createMyProject({
@@ -2439,6 +2756,7 @@ export class HabitaUI {
       };
       await withProcessing('A guardar projeto...', async () => {
         try {
+          const { createMyProject, updateMyProject } = await this.getFirestoreLib();
           const existingId = this.currentFloorPlan.savedProjectId;
           const saved = existingId
             ? await updateMyProject(existingId, payload)
@@ -2497,6 +2815,7 @@ export class HabitaUI {
         await runLockedAction(`projects:rename:${id}`, async () => {
           await withProcessing('A atualizar nome do projeto...', async () => {
             try {
+              const { updateMyProject } = await this.getFirestoreLib();
               await updateMyProject(id, { title: nextTitle });
               if (this.currentFloorPlan.savedProjectId === id) {
                 this.currentFloorPlan.title = nextTitle;
@@ -2522,6 +2841,7 @@ export class HabitaUI {
           async () => {
             await withProcessing('A apagar projeto...', async () => {
               try {
+                const { deleteMyProject } = await this.getFirestoreLib();
                 await deleteMyProject(id);
                 if (this.currentFloorPlan.savedProjectId === id) {
                   this.currentFloorPlan.savedProjectId = undefined;
@@ -2547,6 +2867,83 @@ export class HabitaUI {
       .join('; ');
   }
 
+  private renderPlanUpgradeStripHtml(): string {
+    if (!this.isMonthlySubscriber()) return '';
+    const quota = this.getMyQuotaStatus();
+    const limit = quota.limit ?? (this.paymentSettings.monthlyPlanLimit ?? PLAN_DEFAULTS.mensalLimit);
+    const expiryText = this.serverPlanExpiresAt
+      ? ` · válido até ${formatShortPlanDate(this.serverPlanExpiresAt)}`
+      : '';
+    const vitalicioPrice = formatKwanza(this.paymentSettings.planPriceKz);
+
+    return `
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#E7CFAF] bg-[#FFF8EB] px-4 py-3">
+        <div class="space-y-0.5 text-xs">
+          <div class="font-semibold text-[#7A4B11]">
+            Plano Mensal ativo: ${quota.used} de ${limit} plantas usadas${expiryText}
+          </div>
+          <p class="text-[11px] text-[#8E5B1A]">
+            ${
+              quota.remaining === 0
+                ? 'Atingiu o limite deste mês. Atualize agora para gerar plantas ilimitadas sem validade.'
+                : `Restam ${quota.remaining ?? 0} gerações neste período. Passe para o Plano Vitalício por ${vitalicioPrice} e gere sem limites.`
+            }
+          </p>
+        </div>
+        <button
+          type="button"
+          data-upgrade-vitalicio
+          class="min-h-[40px] shrink-0 rounded-lg bg-[#9A5A16] px-4 py-2 text-xs font-semibold text-white hover:bg-[#7D4912] normal-case whitespace-nowrap"
+        >
+          Atualizar para o Plano Vitalício
+        </button>
+      </div>
+    `;
+  }
+
+  private async ensureCanConsumeGeneration(actionLabel: string): Promise<boolean> {
+    const quota = this.getMyQuotaStatus();
+    if (quota.canGenerate) return true;
+
+    if (quota.reasonIfBlocked === 'expired') {
+      this.showToast('O seu Plano Mensal de 30 dias expirou. Renove ou atualize para o Plano Vitalício.');
+      this.routeByGate();
+      return false;
+    }
+
+    if (quota.reasonIfBlocked === 'limit_reached') {
+      const lim = quota.limit ?? PLAN_DEFAULTS.mensalLimit;
+      this.showToast(
+        `Limite de ${lim} plantas do Plano Mensal atingido! Atualize para o Plano Vitalício para continuar a ${actionLabel}.`,
+      );
+      this.openUpgradeToVitalicio();
+      return false;
+    }
+
+    this.showToast(`Conclua a liberação da sua conta para ${actionLabel}.`);
+    this.routeByGate();
+    return false;
+  }
+
+  private async recordConsumedGeneration(): Promise<void> {
+    if (!this.isSignedIn()) return;
+    if (this.serverRole === 'admin' || this.serverPlanTier === 'vitalicio_3500') return;
+    this.serverGenerationsUsed += 1;
+    try {
+      const { incrementMyGenerationCount } = await this.getFirestoreLib();
+      const updated = await incrementMyGenerationCount();
+      this.serverGenerationsUsed = updated;
+      if (this.emailUser) {
+        this.emailUser.generationsUsed = updated;
+      }
+      if (this.activePortal === 'user' && this.userSubTab === 'account') {
+        this.renderAccountView();
+      }
+    } catch {
+      // Non-fatal counter sync failure; keep local count in sync for UI feedback
+    }
+  }
+
   private async generateAiVariation(options: {
     promptText: string;
     isAnotherIdea: boolean;
@@ -2556,6 +2953,7 @@ export class HabitaUI {
     buttonEl?: HTMLButtonElement | null;
     otherBtnEl?: HTMLButtonElement | null;
   }) {
+    if (!(await this.ensureCanConsumeGeneration('gerar planta'))) return;
     const { promptText, isAnotherIdea, plotWidth, plotDepth, stories, buttonEl, otherBtnEl } = options;
     const prevSummary = isAnotherIdea ? this.buildRoomSummary(this.currentFloorPlan) : '';
     const nextIndex = isAnotherIdea ? this.variationCounter + 1 : 0;
@@ -2571,6 +2969,7 @@ export class HabitaUI {
       const data = await withProcessing(
         isAnotherIdea ? 'A criar nova ideia de planta...' : 'A desenhar projeto sob medida...',
         async () => {
+          const { authFetch } = await this.getFirebaseLib();
           const res = await authFetch('/api/ai/floorplan', {
             method: 'POST',
             body: JSON.stringify({
@@ -2608,6 +3007,7 @@ export class HabitaUI {
         'A calcular divisões e medidas',
       );
       this.variationCounter = nextIndex;
+      await this.recordConsumedGeneration();
       // Preserve savedProjectId only if user explicitly updates; new variations start fresh until saved
       this.applyNewFloorPlan(data.floorplan!, { pushHistory: true });
       const stratNote = data.strategy ? ` (${data.strategy})` : '';
@@ -2632,6 +3032,7 @@ export class HabitaUI {
   private async sendChatMessage(rawText: string) {
     const text = rawText.trim();
     if (!text || this.chatSending) return;
+    if (!(await this.ensureCanConsumeGeneration('gerar alterações'))) return;
 
     this.chatDraft = '';
     this.chatMessages.push({ role: 'user', text });
@@ -2642,6 +3043,7 @@ export class HabitaUI {
       const data = await withProcessing(
         'A processar pedido na planta...',
         async () => {
+          const { authFetch } = await this.getFirebaseLib();
           const res = await authFetch('/api/ai/chat-floorplan', {
             method: 'POST',
             body: JSON.stringify({
@@ -2668,6 +3070,7 @@ export class HabitaUI {
       this.chatMessages.push({ role: 'assistant', text: replyText });
 
       if (data.shouldUpdatePlan && data.floorplan) {
+        await this.recordConsumedGeneration();
         this.applyNewFloorPlan(data.floorplan, { pushHistory: true });
         this.showToast('Planta 2D e maquete 3D atualizadas pelo chat!');
       } else {
@@ -2696,7 +3099,11 @@ export class HabitaUI {
     ) {
       return;
     }
-    const sheetEl = renderElementBottomSheet(this.currentFloorPlan, this.selectedElement, {
+    if (!this.elementSheetMod) {
+      void this.ensureFloorplanEditorLibs().then(() => this.renderElementSheet());
+      return;
+    }
+    const sheetEl = this.elementSheetMod.renderElementBottomSheet(this.currentFloorPlan, this.selectedElement, {
       onUpdateSpec: (mutator) => {
         mutator(this.currentFloorPlan);
         this.currentSvgMarkup = this.buildActive2DSvg(this.selectedElement?.id ?? null, true);
@@ -2718,8 +3125,13 @@ export class HabitaUI {
     }
   }
 
-  private openOfficialA3PdfModal() {
+  private async openOfficialA3PdfModal() {
     this.pdfModalHostEl.innerHTML = '';
+    await withProcessing('A preparar pranchas A3...', async () => {
+      await Promise.all([this.ensureFloorplanEditorLibs(), this.ensureElectricalLib()]);
+    });
+    const svgEditorMod = this.svgEditorMod!;
+    const electricalMod = this.electricalMod!;
     const spec = this.currentFloorPlan;
     let clientName = this.getSignedInDisplayName() || '';
     let clientPhone = this.serverPhone || this.emailUser?.phone || '';
@@ -2844,7 +3256,7 @@ export class HabitaUI {
     previewBox.className = 'w-full overflow-hidden rounded-xl border border-[#D8D3C8] bg-white p-2';
     const svgPreviewHost = document.createElement('div');
     svgPreviewHost.className = 'w-full';
-    const previewController = new LayeredSvgController(svgPreviewHost);
+    const previewController = new svgEditorMod.LayeredSvgController(svgPreviewHost);
 
     const extPreviewHost = document.createElement('div');
     extPreviewHost.className = 'w-full rounded-lg border-2 border-[#1E252B] bg-white p-2 sm:p-2.5 text-[#111820]';
@@ -2942,7 +3354,7 @@ export class HabitaUI {
               clientName: cName,
               clientPhone: cPhone,
             })
-          : buildElectricalA3Svg(spec, {
+          : electricalMod.buildElectricalA3Svg(spec, {
               floorIndex: this.activeFloorIndex,
               mode: previewTab,
               clientName: cName,
@@ -3534,7 +3946,11 @@ export class HabitaUI {
             </div>
           </div>
 
-          ${projectsListHtml}
+          ${this.renderPlanUpgradeStripHtml()}
+
+          ${this.renderPlanUpgradeStripHtml()}
+
+        ${projectsListHtml}
 
           <div class="space-y-2.5 sm:space-y-3">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -3906,6 +4322,10 @@ export class HabitaUI {
           if (!tpl) return;
           this.openTemplateIn3D(tpl);
         });
+      });
+
+      this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-upgrade-vitalicio]').forEach((btn) => {
+        btn.addEventListener('click', () => this.openUpgradeToVitalicio());
       });
 
       return;
@@ -4406,8 +4826,17 @@ export class HabitaUI {
             ${
               this.planViewMode !== 'arch'
                 ? (() => {
-                    const elecPts = getEffectiveElectricalPoints(spec, this.activeFloorIndex, false);
-                    const sched = computeElectricalLoadSchedule(elecPts);
+                    if (!this.electricalMod) {
+                      void this.ensureElectricalLib().then(() => {
+                        if (this.activePortal === 'user' && this.userSubTab === 'floorplan') {
+                          this.currentSvgMarkup = this.buildActive2DSvg(this.selectedElement?.id ?? null, true);
+                          this.renderFloorplanEditor();
+                        }
+                      });
+                      return `<div class="rounded-2xl border border-[#DED9CF] bg-white p-4 text-xs text-[#606B76]">A carregar Quadro de Cargas (220V)...</div>`;
+                    }
+                    const elecPts = this.electricalMod.getEffectiveElectricalPoints(spec, this.activeFloorIndex, false);
+                    const sched = this.electricalMod.computeElectricalLoadSchedule(elecPts);
                     return `<div class="rounded-2xl border border-[#DED9CF] bg-white p-4 space-y-3">
                       <div class="flex items-baseline justify-between gap-2 border-b border-[#EFEAE0] pb-2">
                         <div>
@@ -4859,7 +5288,7 @@ export class HabitaUI {
       });
     });
 
-    terrainForm.addEventListener('submit', (e) => {
+    terrainForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const rawArchetype = archSelect.value as BuildingArchetype | '';
       if (!rawArchetype) {
@@ -4879,6 +5308,8 @@ export class HabitaUI {
         this.showToast('Informe o comprimento/fundo real do terreno (entre 8m e 80m).');
         return;
       }
+
+      if (!(await this.ensureCanConsumeGeneration('gerar projeto'))) return;
 
       const desiredTitle = this.isNewProjectMode
         ? this.newProjectTitleDraft.trim() || undefined
@@ -4918,6 +5349,7 @@ export class HabitaUI {
       const wasNew = this.isNewProjectMode;
       this.configPanelOpen = false;
       this.isNewProjectMode = false;
+      await this.recordConsumedGeneration();
       this.applyNewFloorPlan(generated, { pushHistory: wasNew });
       this.showToast(
         wasNew
@@ -4927,12 +5359,13 @@ export class HabitaUI {
     });
 
     this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-plan-layer]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const nextMode = (btn.dataset.planLayer ?? 'arch') as ElectricalViewMode;
         this.planViewMode = nextMode;
         this.selectedElement = null;
         if (nextMode !== 'arch') {
-          getEffectiveElectricalPoints(this.currentFloorPlan, this.activeFloorIndex, true);
+          const elec = await this.ensureElectricalLib();
+          elec.getEffectiveElectricalPoints(this.currentFloorPlan, this.activeFloorIndex, true);
         }
         this.currentSvgMarkup = this.buildActive2DSvg(null, true);
         this.renderFloorplanEditor();
@@ -4953,10 +5386,11 @@ export class HabitaUI {
     };
 
     this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-add-elec]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
+        const elec = await this.ensureElectricalLib();
         const kind = (btn.dataset.addElec ?? 'tomada_baixa') as ElectricalPointKind;
         const targetId = this.selectedTargetRoomId || undefined;
-        const added = addElectricalPointToFloor(this.currentFloorPlan, kind, this.activeFloorIndex, targetId);
+        const added = elec.addElectricalPointToFloor(this.currentFloorPlan, kind, this.activeFloorIndex, targetId);
         if (!added) return;
         this.selectedElement = { kind: 'electrical', id: added.id };
         this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
@@ -4966,8 +5400,9 @@ export class HabitaUI {
       });
     });
 
-    this.floorplanModalEl.querySelector('[data-reset-elec-auto]')?.addEventListener('click', () => {
-      resetElectricalFloorToAuto(this.currentFloorPlan, this.activeFloorIndex);
+    this.floorplanModalEl.querySelector('[data-reset-elec-auto]')?.addEventListener('click', async () => {
+      const elec = await this.ensureElectricalLib();
+      elec.resetElectricalFloorToAuto(this.currentFloorPlan, this.activeFloorIndex);
       this.selectedElement = null;
       this.currentSvgMarkup = this.buildActive2DSvg(null, true);
       this.renderFloorplanEditor();
@@ -4987,11 +5422,14 @@ export class HabitaUI {
       });
     });
 
-    this.floorplanModalEl.querySelector('[data-rearrange-layout]')?.addEventListener('click', () => {
+    this.floorplanModalEl.querySelector('[data-rearrange-layout]')?.addEventListener('click', async () => {
       if (!this.layoutVariationBase) {
         this.layoutVariationBase = JSON.parse(JSON.stringify(this.currentFloorPlan)) as FloorPlanSpec;
       }
       const nextStep = (this.layoutVariationStep + 1) % 4;
+      if (nextStep !== 0 && !(await this.ensureCanConsumeGeneration('gerar nova disposição'))) {
+        return;
+      }
       this.layoutVariationStep = nextStep;
       let nextSpec: FloorPlanSpec;
       let label: string;
@@ -4999,17 +5437,20 @@ export class HabitaUI {
         nextSpec = JSON.parse(JSON.stringify(this.layoutVariationBase)) as FloorPlanSpec;
         label = 'Disposição Original';
       } else {
+        const { rearrangeFloorPlanRooms } = await import('../logic/layoutVariation.ts');
         const variation = rearrangeFloorPlanRooms(this.layoutVariationBase, nextStep);
         nextSpec = variation.spec;
         label = variation.label;
+        await this.recordConsumedGeneration();
       }
       this.applyNewFloorPlan(nextSpec, { pushHistory: true, fromVariation: true });
       this.showToast(`Nova disposição: ${label} (mesmas medidas)`);
     });
 
-    this.floorplanModalEl.querySelector('[data-add-door]')?.addEventListener('click', () => {
+    this.floorplanModalEl.querySelector('[data-add-door]')?.addEventListener('click', async () => {
+      await this.ensureFloorplanEditorLibs();
       const targetId = this.selectedTargetRoomId || undefined;
-      const added = addOpeningToFirstRoom(this.currentFloorPlan, 'door', this.activeFloorIndex, targetId);
+      const added = this.elementSheetMod?.addOpeningToFirstRoom(this.currentFloorPlan, 'door', this.activeFloorIndex, targetId);
       if (!added) return;
       this.selectedElement = { kind: 'door', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
@@ -5019,9 +5460,10 @@ export class HabitaUI {
       this.showToast(`Nova porta adicionada em "${getChosenTargetRoomLabel()}"! Use o painel abaixo para ajustar.`);
     });
 
-    this.floorplanModalEl.querySelector('[data-add-window]')?.addEventListener('click', () => {
+    this.floorplanModalEl.querySelector('[data-add-window]')?.addEventListener('click', async () => {
+      await this.ensureFloorplanEditorLibs();
       const targetId = this.selectedTargetRoomId || undefined;
-      const added = addOpeningToFirstRoom(this.currentFloorPlan, 'window', this.activeFloorIndex, targetId);
+      const added = this.elementSheetMod?.addOpeningToFirstRoom(this.currentFloorPlan, 'window', this.activeFloorIndex, targetId);
       if (!added) return;
       this.selectedElement = { kind: 'window', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
@@ -5031,10 +5473,11 @@ export class HabitaUI {
       this.showToast(`Nova janela adicionada em "${getChosenTargetRoomLabel()}"! Use o painel abaixo para ajustar.`);
     });
 
-    this.floorplanModalEl.querySelector('[data-add-furniture]')?.addEventListener('click', () => {
+    this.floorplanModalEl.querySelector('[data-add-furniture]')?.addEventListener('click', async () => {
+      await this.ensureFloorplanEditorLibs();
       this.showFurniture2D = true;
       const targetId = this.selectedTargetRoomId || undefined;
-      const added = addFurnitureToFirstRoom(this.currentFloorPlan, 'sofa', this.activeFloorIndex, targetId);
+      const added = this.elementSheetMod?.addFurnitureToFirstRoom(this.currentFloorPlan, 'sofa', this.activeFloorIndex, targetId);
       if (!added) return;
       this.selectedElement = { kind: 'furniture', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
@@ -5046,17 +5489,18 @@ export class HabitaUI {
 
     this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-open-pdf-a3]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.openOfficialA3PdfModal();
+        void this.openOfficialA3PdfModal();
       });
     });
 
     this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-floor-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const idx = Number.parseInt(btn.dataset.floorTab ?? '0', 10);
         this.activeFloorIndex = Math.max(0, Math.min(this.currentFloorPlan.stories - 1, idx));
         this.selectedElement = null;
         if (this.planViewMode !== 'arch') {
-          getEffectiveElectricalPoints(this.currentFloorPlan, this.activeFloorIndex, true);
+          const elec = await this.ensureElectricalLib();
+          elec.getEffectiveElectricalPoints(this.currentFloorPlan, this.activeFloorIndex, true);
         }
         this.currentSvgMarkup = this.buildActive2DSvg(null, true);
         this.renderFloorplanEditor();
@@ -5111,18 +5555,30 @@ export class HabitaUI {
 
     const svgStage = this.floorplanModalEl.querySelector('[data-svg-stage]') as HTMLElement | null;
     if (svgStage && !this.isNewProjectMode) {
-      this.svgController = new LayeredSvgController(svgStage);
-      this.svgController.setOnElementTap((kind, id) => {
-        if (kind === 'electrical') {
-          getEffectiveElectricalPoints(this.currentFloorPlan, this.activeFloorIndex, true);
-        }
-        this.selectedElement = { kind, id };
-        this.currentSvgMarkup = this.buildActive2DSvg(id, true);
-        this.renderFloorplanEditor();
-        this.renderElementSheet();
-      });
-      this.svgController.setOnCanvasTap(openCurrentPlanLightbox);
-      this.svgController.mountSvg(this.currentSvgMarkup);
+      if (!this.currentSvgMarkup) {
+        this.currentSvgMarkup = this.buildActive2DSvg(this.selectedElement?.id ?? null, true);
+      }
+      if (!this.svgEditorMod) {
+        svgStage.innerHTML = '<div class="py-16 text-center text-xs text-[#606B76]">A carregar editor de planta 2D...</div>';
+        void this.ensureFloorplanEditorLibs().then(() => {
+          if (this.activePortal === 'user' && this.userSubTab === 'floorplan') {
+            this.renderFloorplanEditor();
+          }
+        });
+      } else {
+        this.svgController = new this.svgEditorMod.LayeredSvgController(svgStage);
+        this.svgController.setOnElementTap(async (kind, id) => {
+          if (kind === 'electrical') {
+            const elec = await this.ensureElectricalLib();
+            elec.getEffectiveElectricalPoints(this.currentFloorPlan, this.activeFloorIndex, true);
+          }
+          this.selectedElement = { kind, id };
+          this.currentSvgMarkup = this.buildActive2DSvg(id, true);
+          this.renderFloorplanEditor();
+          this.renderElementSheet();
+        });
+        this.svgController.setOnCanvasTap(openCurrentPlanLightbox);
+        this.svgController.mountSvg(this.currentSvgMarkup);
 
       const refreshSvgControls = () => {
         if (!this.svgController) return;
@@ -5205,6 +5661,7 @@ export class HabitaUI {
       };
 
       refreshSvgControls();
+      }
     } else {
       this.svgController = null;
     }
@@ -5283,6 +5740,10 @@ export class HabitaUI {
       });
     });
 
+    this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-upgrade-vitalicio]').forEach((btn) => {
+      btn.addEventListener('click', () => this.openUpgradeToVitalicio());
+    });
+
     const chatLog = this.floorplanModalEl.querySelector('[data-chat-log]');
     if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
   }
@@ -5291,6 +5752,14 @@ export class HabitaUI {
     const signedName = this.getSignedInDisplayName();
     const signedEmail = this.getSignedInEmail() ?? '';
     const phone = this.serverPhone || this.emailUser?.phone || '—';
+    const quota = this.getMyQuotaStatus();
+    const monthlyLimit = quota.limit ?? (this.paymentSettings.monthlyPlanLimit ?? PLAN_DEFAULTS.mensalLimit);
+    const providerLabel =
+      this.serverAuthProvider === 'apple'
+        ? 'Apple Sign-In'
+        : this.serverAuthProvider === 'email'
+          ? 'E-mail e Senha'
+          : 'Google OAuth (+ Drive)';
     const pwa = pwaManager.getSnapshot();
     const statusDotColor = pwa.isInstalled ? '#15803D' : '#DC2626';
     const statusLabel = pwa.isInstalled
@@ -5303,6 +5772,49 @@ export class HabitaUI {
         : pwa.notificationsEnabled
           ? 'Ativadas'
           : 'Desativadas';
+
+    const planCardHtml =
+      this.serverRole === 'admin'
+        ? `<div class="rounded-2xl border border-[#BFD9DF] bg-[#EEF6F8] p-5 sm:p-6">
+            <div class="text-xs font-semibold text-[#165B68]">Plano Atual</div>
+            <div class="mt-1 font-display text-lg font-bold text-[#1D232A]">Administrador · Acesso Total Ilimitado</div>
+          </div>`
+        : quota.isLifetime
+          ? `<div class="rounded-2xl border border-[#C6DFCF] bg-[#F1F8F3] p-5 sm:p-6 space-y-1">
+              <div class="font-mono-tech text-[11px] font-semibold uppercase tracking-[0.12em] text-[#14533C]">Plano Atual</div>
+              <div class="font-display text-lg font-bold text-[#1D232A]">Plano Vitalício · Plantas Ilimitadas</div>
+              <p class="text-xs text-[#2B593F]">Acesso permanente sem mensalidades e sem limite de geração de plantas.</p>
+            </div>`
+          : `<div class="rounded-2xl border border-[#E7CFAF] bg-[#FFF8EB] p-5 sm:p-6 space-y-3">
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="space-y-1">
+                  <div class="font-mono-tech text-[11px] font-semibold uppercase tracking-[0.12em] text-[#9A5A16]">
+                    Plano Mensal (${formatKwanza(this.paymentSettings.monthlyPlanPriceKz ?? PLAN_DEFAULTS.mensalPriceKz)})
+                  </div>
+                  <div class="font-display text-lg font-bold text-[#1D232A]">
+                    ${quota.used} de ${monthlyLimit} plantas geradas
+                  </div>
+                  <p class="text-xs text-[#6B4A1E]">
+                    ${this.serverPlanExpiresAt ? `Válido até <strong>${formatShortPlanDate(this.serverPlanExpiresAt)}</strong>${quota.daysRemaining !== null ? ` (${quota.daysRemaining} ${quota.daysRemaining === 1 ? 'dia restante' : 'dias restantes'})` : ''}. ` : ''}
+                    ${
+                      quota.remaining === 0
+                        ? 'Limite deste mês atingido.'
+                        : `Ainda pode gerar <strong>${quota.remaining ?? 0}</strong> plantas neste ciclo.`
+                    }
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-acc-upgrade-vitalicio
+                  class="min-h-[44px] shrink-0 rounded-lg bg-[#9A5A16] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#7D4912] normal-case whitespace-nowrap"
+                >
+                  Atualizar para o Plano Vitalício (${formatKwanza(this.paymentSettings.planPriceKz)})
+                </button>
+              </div>
+              <div class="h-2 w-full overflow-hidden rounded-full bg-[#F2DEC0]">
+                <div class="h-full bg-[#9A5A16] transition-all" style="width: ${Math.min(100, Math.round((quota.used / Math.max(1, monthlyLimit)) * 100))}%"></div>
+              </div>
+            </div>`;
 
     this.accountViewEl.innerHTML = `
       <div class="mx-auto max-w-3xl px-4 py-6 sm:px-5 md:px-10 space-y-6">
@@ -5317,6 +5829,8 @@ export class HabitaUI {
             ${this.serverRole === 'admin' ? 'ADMINISTRADOR' : 'CONTA APROVADA'}
           </span>
         </div>
+
+        ${planCardHtml}
 
         <div class="rounded-2xl border border-[#DED9CF] bg-white p-5 sm:p-6 space-y-4">
           <h2 class="font-display text-base font-bold text-[#1D232A]">Seus Dados</h2>
@@ -5336,7 +5850,7 @@ export class HabitaUI {
             <div class="rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-3.5 space-y-1">
               <div class="text-[#606B76]">Autenticação</div>
               <div class="font-mono-tech text-xs font-semibold text-[#165B68]">
-                ${this.emailUser ? 'E-mail e Senha' : 'Google OAuth (+ Drive)'}
+                ${providerLabel}
               </div>
             </div>
           </div>
@@ -5481,7 +5995,7 @@ export class HabitaUI {
             </p>
           </div>
           ${
-            this.emailUser
+            this.serverAuthProvider === 'email'
               ? `<form data-change-password-form class="space-y-3">
                   <div class="grid gap-3 sm:grid-cols-2">
                     <div class="sm:col-span-2">
@@ -5513,14 +6027,14 @@ export class HabitaUI {
                     </div>
                   </div>
                   <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <span class="text-[11px] text-[#606B76]">Envio automático de código por e-mail pode ser ativado quando um servidor de e-mail for conectado.</span>
+                    <span class="text-[11px] text-[#606B76]">Altere sua senha sempre que desejar com segurança.</span>
                     <button type="submit" data-change-pass-btn class="min-h-[42px] rounded-lg bg-[#165B68] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap">
                       Alterar Senha
                     </button>
                   </div>
                 </form>`
               : `<div class="rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-3.5 text-xs text-[#4E5A65]">
-                  Sua conta utiliza <strong>Login com Google</strong>. A senha e a verificação em duas etapas são gerenciadas diretamente na sua conta Google.
+                  Sua conta utiliza <strong>${this.serverAuthProvider === 'apple' ? 'Iniciar com Apple' : 'Login com Google'}</strong>. A senha e a verificação em duas etapas são gerenciadas diretamente na sua conta ${this.serverAuthProvider === 'apple' ? 'Apple' : 'Google'}.
                 </div>`
           }
         </div>
@@ -5595,10 +6109,45 @@ export class HabitaUI {
       });
     });
 
+    this.accountViewEl.querySelector('[data-acc-upgrade-vitalicio]')?.addEventListener('click', () => {
+      this.openUpgradeToVitalicio();
+    });
+
     const changeForm = this.accountViewEl.querySelector('[data-change-password-form]') as HTMLFormElement | null;
     changeForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      this.showToast('A sua conta usa autenticação Google. Altere a palavra-passe diretamente na sua conta Google.');
+      const currInp = changeForm.querySelector('#acc-curr-pass') as HTMLInputElement | null;
+      const newInp = changeForm.querySelector('#acc-new-pass') as HTMLInputElement | null;
+      const confirmInp = changeForm.querySelector('#acc-confirm-pass') as HTMLInputElement | null;
+      const submitBtn = changeForm.querySelector('[data-change-pass-btn]') as HTMLButtonElement | null;
+      const currPass = currInp?.value ?? '';
+      const nextPass = newInp?.value ?? '';
+      const confirmPass = confirmInp?.value ?? '';
+
+      if (nextPass.length < 6) {
+        this.showToast('A nova senha deve ter pelo menos 6 caracteres.');
+        return;
+      }
+      if (nextPass !== confirmPass) {
+        this.showToast('As novas senhas não coincidem.');
+        return;
+      }
+
+      if (submitBtn) submitBtn.disabled = true;
+      await withProcessing('A atualizar senha...', async () => {
+        try {
+          const { changeCurrentUserPassword, formatAuthError } = await this.getFirebaseLib();
+          try {
+            await changeCurrentUserPassword(currPass, nextPass);
+            changeForm.reset();
+            this.showToast('Senha atualizada com sucesso!');
+          } catch (err) {
+            this.showToast(formatAuthError(err, 'E-mail'));
+          }
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      });
     });
 
     this.accountViewEl.querySelector('[data-acc-signout]')?.addEventListener('click', () => {

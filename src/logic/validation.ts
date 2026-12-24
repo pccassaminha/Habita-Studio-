@@ -59,9 +59,14 @@ export function isValidPhoneNumber(raw: string): boolean {
 }
 
 export function isProfileComplete(
-  profile: { displayName?: string | null; phone?: string | null } | null | undefined,
+  profile: {
+    displayName?: string | null;
+    phone?: string | null;
+    profileCompleted?: boolean | null;
+  } | null | undefined,
 ): boolean {
   if (!profile) return false;
+  if (profile.profileCompleted === false) return false;
   return hasFirstAndLastName(profile.displayName ?? '') && isValidPhoneNumber(profile.phone ?? '');
 }
 
@@ -71,13 +76,21 @@ export function deriveAccessGate(params: {
   approvalStatus?: string | null;
   displayName?: string | null;
   phone?: string | null;
+  profileCompleted?: boolean | null;
+  planExpired?: boolean;
 }): AccessGate {
   if (!params.isSignedIn) return 'guest';
   if (params.role === 'admin') return 'admin';
-  if (!isProfileComplete({ displayName: params.displayName, phone: params.phone })) {
+  if (
+    !isProfileComplete({
+      displayName: params.displayName,
+      phone: params.phone,
+      profileCompleted: params.profileCompleted,
+    })
+  ) {
     return 'needs_profile';
   }
-  if (params.approvalStatus !== 'aprovado') {
+  if (params.approvalStatus !== 'aprovado' || params.planExpired) {
     return 'pending_payment';
   }
   return 'approved';

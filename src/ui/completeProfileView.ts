@@ -11,14 +11,24 @@ export interface CompleteProfileCallbacks {
 
 export function createCompleteProfileView(callbacks: CompleteProfileCallbacks): {
   element: HTMLElement;
-  update: (state: { displayName: string; phone: string; email: string }) => void;
+  update: (state: {
+    displayName: string;
+    phone: string;
+    email: string;
+    authProvider?: 'google' | 'apple' | 'email';
+  }) => void;
 } {
   const wrapper = document.createElement('section');
   wrapper.className =
     'pointer-auto fixed inset-x-0 top-14 bottom-0 z-30 overflow-y-auto bg-[#F6F4EF] text-[#1D232A] flex items-start md:items-center justify-center p-4';
   wrapper.setAttribute('aria-label', 'Completar cadastro obrigatório');
 
-  let state = { displayName: '', phone: '', email: '' };
+  let state: {
+    displayName: string;
+    phone: string;
+    email: string;
+    authProvider?: 'google' | 'apple' | 'email';
+  } = { displayName: '', phone: '', email: '', authProvider: 'google' };
   let busy = false;
   let errorMsg = '';
 
@@ -37,15 +47,35 @@ export function createCompleteProfileView(callbacks: CompleteProfileCallbacks): 
     const h1 = document.createElement('h1');
     h1.className = 'font-display text-2xl font-bold text-[#1D232A]';
     h1.textContent = 'Complete seus dados';
+    const providerName =
+      state.authProvider === 'apple'
+        ? 'Apple'
+        : state.authProvider === 'email'
+          ? 'E-mail'
+          : 'Google';
     const desc = document.createElement('p');
     desc.className = 'text-sm text-[#55606B] leading-relaxed';
     desc.textContent =
-      'Para continuar para a página de pagamento e ativação, informe seu primeiro e último nome numa única linha e seu número de telefone / WhatsApp.';
+      `O seu e-mail da conta ${providerName} já foi associado automaticamente. Defina abaixo seu nome (primeiro e último) e seu número de telefone / WhatsApp para escolher o seu plano.`;
     head.append(kicker, h1, desc);
 
     const accountLine = document.createElement('div');
-    accountLine.className = 'rounded-lg bg-[#FAF8F3] border border-[#EAE5DA] px-3 py-2 text-xs text-[#4E5A65]';
-    accountLine.textContent = `Conta: ${state.email || 'Conectada'}`;
+    accountLine.className =
+      'rounded-xl bg-[#FAF8F3] border border-[#EAE5DA] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs';
+    const accLeft = document.createElement('div');
+    accLeft.className = 'min-w-0';
+    const accLbl = document.createElement('div');
+    accLbl.className = 'text-[10px] font-semibold uppercase tracking-wide text-[#64707C]';
+    accLbl.textContent = `E-mail conectado (${providerName})`;
+    const accVal = document.createElement('div');
+    accVal.className = 'font-medium text-[#1D232A] truncate';
+    accVal.textContent = state.email || 'Conectada';
+    accLeft.append(accLbl, accVal);
+    const accBadge = document.createElement('span');
+    accBadge.className =
+      'shrink-0 rounded-md bg-[#EEF6F8] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#165B68]';
+    accBadge.textContent = 'Confirmado';
+    accountLine.append(accLeft, accBadge);
 
     const form = document.createElement('form');
     form.className = 'space-y-4';
@@ -100,7 +130,7 @@ export function createCompleteProfileView(callbacks: CompleteProfileCallbacks): 
     saveBtn.disabled = busy;
     saveBtn.className =
       'w-full rounded-xl bg-[#165B68] py-3 text-sm font-semibold text-white hover:bg-[#0F434D] disabled:opacity-60 normal-case';
-    saveBtn.textContent = busy ? 'Salvando...' : 'Salvar e ir para Pagamento';
+    saveBtn.textContent = busy ? 'Salvando...' : 'Salvar e Escolher Plano';
 
     const outBtn = document.createElement('button');
     outBtn.type = 'button';

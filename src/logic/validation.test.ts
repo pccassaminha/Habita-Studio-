@@ -95,4 +95,29 @@ test('deriveAccessGate strictly separates guest, needs_profile, pending_payment,
     }),
     'admin',
   );
+  // Google/Apple account with OAuth name & dummy phone still requires explicit profileCompleted when false
+  assert.equal(
+    deriveAccessGate({
+      isSignedIn: true,
+      role: 'user',
+      approvalStatus: 'pendente',
+      displayName: 'João Silva',
+      phone: '923 000 410',
+      profileCompleted: false,
+    }),
+    'needs_profile',
+  );
+  // Expired monthly plan returns user to pending_payment for renewal/upgrade
+  assert.equal(
+    deriveAccessGate({
+      isSignedIn: true,
+      role: 'user',
+      approvalStatus: 'aprovado',
+      displayName: 'João Silva',
+      phone: '923 000 410',
+      profileCompleted: true,
+      planExpired: true,
+    }),
+    'pending_payment',
+  );
 });

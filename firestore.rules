@@ -48,6 +48,10 @@ service cloud.firestore {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
+    function isValidPlanTierValue(val) {
+      return val is string && (val == 'mensal_1000' || val == 'vitalicio_3500');
+    }
+
     // ─── Validation Blueprints ────────────────────────────────────────────────
     function isValidUserProfile(data, expectedUid) {
       return data.keys().hasAll([
@@ -57,8 +61,9 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'email', 'displayName', 'phone', 'authProvider',
-          'role', 'approvalStatus', 'selectedPaymentMethod', 'paymentConfirmedAt',
+          'uid', 'email', 'displayName', 'phone', 'authProvider', 'profileCompleted',
+          'role', 'approvalStatus', 'planTier', 'requestedPlanTier', 'planExpiresAt',
+          'generationsUsed', 'selectedPaymentMethod', 'paymentConfirmedAt',
           'paymentReference', 'driveFolderId', 'pwaInstalled', 'pwaPlatform',
           'pwaInstalledAt', 'pwaLastSeenAt', 'pwaNotificationsEnabled',
           'createdAt', 'updatedAt'
@@ -67,9 +72,18 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.displayName is string && data.displayName.size() <= 120
         && data.phone is string && data.phone.size() <= 32
-        && data.authProvider is string && (data.authProvider == 'google' || data.authProvider == 'email')
+        && data.authProvider is string && (
+          data.authProvider == 'google'
+          || data.authProvider == 'apple'
+          || data.authProvider == 'email'
+        )
+        && (!('profileCompleted' in data) || data.profileCompleted is bool)
         && data.role is string && (data.role == 'user' || data.role == 'admin')
         && data.approvalStatus is string && (data.approvalStatus == 'pendente' || data.approvalStatus == 'aprovado' || data.approvalStatus == 'arquivado')
+        && (!('planTier' in data) || isValidPlanTierValue(data.planTier))
+        && (!('requestedPlanTier' in data) || isValidPlanTierValue(data.requestedPlanTier))
+        && (!('planExpiresAt' in data) || data.planExpiresAt == null || (data.planExpiresAt is string && data.planExpiresAt.size() <= 40))
+        && (!('generationsUsed' in data) || (data.generationsUsed is int && data.generationsUsed >= 0 && data.generationsUsed <= 100000))
         && data.selectedPaymentMethod is string && data.selectedPaymentMethod.size() <= 48
         && isOptionalString(data, 'paymentConfirmedAt', 40)
         && data.paymentReference is string && data.paymentReference.size() <= 120
@@ -113,8 +127,10 @@ service cloud.firestore {
 
     function isValidPublicPlan(data) {
       return data.keys().hasAll(['planPriceKz', 'updatedAt'])
-        && data.keys().hasOnly(['planPriceKz', 'updatedAt'])
+        && data.keys().hasOnly(['planPriceKz', 'monthlyPlanPriceKz', 'monthlyPlanLimit', 'updatedAt'])
         && data.planPriceKz is int && data.planPriceKz >= 0 && data.planPriceKz <= 50000000
+        && (!('monthlyPlanPriceKz' in data) || (data.monthlyPlanPriceKz is int && data.monthlyPlanPriceKz >= 0 && data.monthlyPlanPriceKz <= 50000000))
+        && (!('monthlyPlanLimit' in data) || (data.monthlyPlanLimit is int && data.monthlyPlanLimit >= 1 && data.monthlyPlanLimit <= 1000))
         && data.updatedAt is timestamp;
     }
 
@@ -125,11 +141,13 @@ service cloud.firestore {
           'referenceNumber', 'whatsappSupportNumber', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'planPriceKz', 'iban', 'ibanHolder', 'bankName',
+          'planPriceKz', 'monthlyPlanPriceKz', 'monthlyPlanLimit', 'iban', 'ibanHolder', 'bankName',
           'multicaixaExpressNumber', 'referenceEntityCode', 'referenceEntityName',
           'referenceNumber', 'whatsappSupportNumber', 'updatedAt'
         ])
         && data.planPriceKz is int && data.planPriceKz >= 0 && data.planPriceKz <= 50000000
+        && (!('monthlyPlanPriceKz' in data) || (data.monthlyPlanPriceKz is int && data.monthlyPlanPriceKz >= 0 && data.monthlyPlanPriceKz <= 50000000))
+        && (!('monthlyPlanLimit' in data) || (data.monthlyPlanLimit is int && data.monthlyPlanLimit >= 1 && data.monthlyPlanLimit <= 1000))
         && data.iban is string && data.iban.size() <= 80
         && data.ibanHolder is string && data.ibanHolder.size() <= 140
         && data.bankName is string && data.bankName.size() <= 100
@@ -214,9 +232,10 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
+        && (!('generationsUsed' in incoming()) || incoming().generationsUsed == 0)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
@@ -228,28 +247,53 @@ service cloud.firestore {
           || isAdmin()
         );
 
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Admin may manage approvalStatus / role / profile fields
+          // Tier 1: Admin may manage approvalStatus / role / plans / quotas / profile fields
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'phone', 'role', 'approvalStatus', 'selectedPaymentMethod',
-            'paymentConfirmedAt', 'paymentReference', 'driveFolderId',
-            'pwaInstalled', 'pwaPlatform', 'pwaInstalledAt', 'pwaLastSeenAt',
-            'pwaNotificationsEnabled', 'updatedAt'
+            'displayName', 'phone', 'profileCompleted', 'role', 'approvalStatus',
+            'planTier', 'requestedPlanTier', 'planExpiresAt', 'generationsUsed',
+            'selectedPaymentMethod', 'paymentConfirmedAt', 'paymentReference',
+            'driveFolderId', 'pwaInstalled', 'pwaPlatform', 'pwaInstalledAt',
+            'pwaLastSeenAt', 'pwaNotificationsEnabled', 'updatedAt'
           ]))
-          // Tier 2: Owner updates own profile details (no privilege/approval changes)
+          // Tier 2: Owner updates own profile details and marks profileCompleted
           || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'phone', 'updatedAt'
+            'displayName', 'phone', 'profileCompleted', 'updatedAt'
           ]))
-          // Tier 2: Owner confirms payment intent (cannot self-approve)
-          || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'selectedPaymentMethod', 'paymentConfirmedAt', 'paymentReference', 'updatedAt'
-          ]))
+          // Tier 2: Unapproved owner chooses initial plan & confirms payment intent (cannot self-approve)
+          || (isOwner(userId)
+            && existing().approvalStatus != 'aprovado'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'planTier', 'requestedPlanTier', 'selectedPaymentMethod',
+              'paymentConfirmedAt', 'paymentReference', 'updatedAt'
+            ]))
+          // Tier 2: Approved owner requests plan renewal or Lifetime upgrade (active planTier stays locked until Admin approves)
+          || (isOwner(userId)
+            && existing().approvalStatus == 'aprovado'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'requestedPlanTier', 'selectedPaymentMethod',
+              'paymentConfirmedAt', 'paymentReference', 'updatedAt'
+            ]))
+          // Tier 2: Approved owner atomically increments floorplan generation count by +1
+          || (isOwner(userId)
+            && existing().approvalStatus == 'aprovado'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'generationsUsed', 'updatedAt'
+            ])
+            && incoming().generationsUsed is int
+            && incoming().generationsUsed <= 100000
+            && (
+              (!('generationsUsed' in existing()) && incoming().generationsUsed == 1)
+              || (('generationsUsed' in existing())
+                && existing().generationsUsed is int
+                && incoming().generationsUsed == existing().generationsUsed + 1)
+            ))
           // Tier 2: Owner saves own Google Drive folder ID
           || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'driveFolderId', 'updatedAt'
@@ -268,7 +312,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(projectId) && (isOwner(userId) || isAdmin());
         allow list: if isSignedIn() && (isOwner(userId) || isAdmin());
 
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(userId)
           && isValidId(projectId)
           && isValidProject(incoming(), userId)
@@ -277,7 +321,7 @@ service cloud.firestore {
           && (isOwner(userId) || isAdmin())
           && exists(/databases/$(database)/documents/users/$(userId));
 
-        allow update: if isVerified()
+        allow update: if isSignedIn()
           && isValidId(userId)
           && isValidId(projectId)
           && isValidProject(incoming(), userId)
@@ -290,7 +334,7 @@ service cloud.firestore {
             'summary', 'payloadJson', 'updatedAt'
           ]);
 
-        allow delete: if isVerified() && isValidId(userId) && isValidId(projectId) && (isOwner(userId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(projectId) && (isOwner(userId) || isAdmin());
       }
     }
 
@@ -336,7 +380,7 @@ service cloud.firestore {
     match /app_install_events/{eventId} {
       allow get: if isAdmin() && isValidId(eventId);
       allow list: if isAdmin();
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(eventId)
         && isValidAppInstallEvent(incoming(), request.auth.uid)
         && incoming().createdAt == request.time
@@ -349,7 +393,7 @@ service cloud.firestore {
     match /download_events/{eventId} {
       allow get: if isAdmin() && isValidId(eventId);
       allow list: if isAdmin();
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(eventId)
         && isValidDownloadEvent(incoming(), request.auth.uid)
         && incoming().createdAt == request.time

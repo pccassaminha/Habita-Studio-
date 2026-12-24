@@ -76,3 +76,26 @@ test('buildWhatsAppPaymentMessage and URL include user summary and chosen method
   assert.equal(isValidPaymentMethod('referencia'), true);
   assert.equal(isValidPaymentMethod('outro'), false);
 });
+
+test('sanitizePaymentSettingsInput and WhatsApp message handle 1.000 Kz monthly plan limits', () => {
+  const res = sanitizePaymentSettingsInput({
+    ...DEFAULT_PAYMENT_SETTINGS,
+    monthlyPlanPriceKz: 1000,
+    monthlyPlanLimit: 10,
+  });
+  assert.equal(res.valid, true);
+  assert.equal(res.data.monthlyPlanPriceKz, 1000);
+  assert.equal(res.data.monthlyPlanLimit, 10);
+
+  const msg = buildWhatsAppPaymentMessage({
+    displayName: 'Maria Fernandes',
+    phone: '+244 923 555 666',
+    email: 'maria@icloud.com',
+    method: 'multicaixa_express',
+    planPriceKz: 1000,
+    planTier: 'mensal_1000',
+    monthlyPlanLimit: 10,
+  });
+  assert.match(msg, /Plano Mensal \(1 mês · até 10 plantas\)/);
+  assert.match(msg, /1\.000 Kz \(assinatura mensal\)/);
+});

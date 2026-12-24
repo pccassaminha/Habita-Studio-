@@ -11,6 +11,11 @@ import {
   getStoryLabel,
   type ArchitecturalStyle,
 } from '../logic/floorplan.ts';
+import {
+  PLAN_DEFAULTS,
+  type PlanPricingConfig,
+  type PlanTier,
+} from '../logic/plans.ts';
 import type { AccessGate } from '../logic/validation.ts';
 import { IsoPreviewCanvas } from './isoPreviewCanvas.ts';
 import {
@@ -36,8 +41,8 @@ export interface HomeViewCallbacks {
     presetKey?: HomeDemoPresetKey,
     template?: CatalogProjectTemplate,
   ) => void;
-  onOpenAuthModal: (mode: 'login' | 'register') => void;
-  onOpenPaymentsPage: () => void;
+  onOpenAuthModal: (mode: 'login' | 'register', preferredPlanTier?: PlanTier) => void;
+  onOpenPaymentsPage: (preferredPlanTier?: PlanTier) => void;
   onOpenCompleteProfile: () => void;
   onSaveTemplate?: (tpl: CatalogProjectTemplate) => Promise<boolean> | boolean;
 }
@@ -46,6 +51,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
   element: HTMLElement;
   setAccessGate: (gate: AccessGate) => void;
   setPlanPriceKz: (priceKz: number) => void;
+  setPlanPricing: (pricing: Partial<PlanPricingConfig>) => void;
   setSavedTemplateIds: (ids: string[]) => void;
 } {
   const wrapper = document.createElement('section');
@@ -55,6 +61,8 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
 
   let accessGate: AccessGate = 'guest';
   let planPriceKz: number = PLAN_PRICES_KZ.acessoCompleto;
+  let monthlyPlanPriceKz: number = PLAN_DEFAULTS.mensalPriceKz;
+  let monthlyPlanLimit: number = PLAN_DEFAULTS.mensalLimit;
   let activePreset: HomeDemoPresetKey = 'casa_terrea';
   let activeStyle: ArchitecturalStyle = 'livre';
   let stageMode: '3d' | '2d' = '3d';
@@ -95,8 +103,13 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
     subTab: 'maquette' | 'floorplan' = 'maquette',
     template?: CatalogProjectTemplate,
     useDemoPreset = false,
+    preferredPlanTier?: PlanTier,
   ) => {
     if (canEnterStudio()) {
+      if (preferredPlanTier && accessGate === 'approved') {
+        callbacks.onOpenPaymentsPage(preferredPlanTier);
+        return;
+      }
       callbacks.onOpenUserArea(
         subTab,
         template || !useDemoPreset ? undefined : activePreset,
@@ -109,10 +122,10 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
       return;
     }
     if (accessGate === 'pending_payment') {
-      callbacks.onOpenPaymentsPage();
+      callbacks.onOpenPaymentsPage(preferredPlanTier);
       return;
     }
-    callbacks.onOpenAuthModal('register');
+    callbacks.onOpenAuthModal('register', preferredPlanTier);
   };
 
   const getStyledDemoSpec = () => {
@@ -320,6 +333,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
     isoPreview = null;
 
     const lowTicket = formatKwanza(planPriceKz);
+    const monthlyTicket = formatKwanza(monthlyPlanPriceKz);
     const editLabel = canEnterStudio() ? 'Editar em 2D' : 'Personalizar este projeto';
     const xrLabel = canEnterStudio() ? 'Abrir em XR 3D' : 'Criar conta para salvar';
 
@@ -524,9 +538,9 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
             <div class="grid gap-7 md:grid-cols-3">
               <div class="space-y-1.5">
                 <div class="font-mono-tech text-xs font-semibold text-[#165B68]">01.</div>
-                <h2 class="font-display text-base font-bold text-[#1D232A]">Crie sua conta e ative em Kz</h2>
+                <h2 class="font-display text-base font-bold text-[#1D232A]">Crie sua conta e escolha o plano</h2>
                 <p class="text-sm leading-relaxed text-[#55606B]">
-                  Cadastre-se com Google ou E-mail informando nome completo e telefone, escolha o método de pagamento e confirme direto no WhatsApp.
+                  Entre com Google, Apple ou E-mail informando seu nome e telefone, escolha entre o Plano Mensal (${monthlyTicket}) ou Vitalício (${lowTicket}) e confirme no WhatsApp.
                 </p>
               </div>
               <div class="space-y-1.5">
@@ -546,41 +560,114 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
             </div>
           </div>
 
-          <!-- Simple Single Offer Strip -->
-          <div class="rounded-2xl border border-[#DED9CF] bg-white p-6 md:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
-            <div class="space-y-2 max-w-xl">
-              <div class="text-xs font-semibold text-[#165B68]">Acesso Vitalício · Pagamento Único</div>
-              <h2 class="font-display text-2xl font-bold text-[#1D232A]">
-                +${DEFAULT_PROJECT_TEMPLATES.length} plantas prontas + personalização total
+          <!-- Two-Tier Pricing Comparison -->
+          <div class="space-y-5" id="planos-habita">
+            <div class="space-y-1.5 max-w-2xl">
+              <div class="text-xs font-semibold text-[#165B68]">Planos em Kwanza (Kz) · Ativação Rápida</div>
+              <h2 class="font-display text-2xl sm:text-3xl font-bold text-[#1D232A]" style="text-wrap: balance;">
+                Comece com o Plano Mensal ou garanta acesso Vitalício
               </h2>
               <p class="text-sm text-[#55606B]">
-                Pagamento único em Kwanzas, sem mensalidades. Muito além de PDFs parados: adapte o projeto ao seu terreno real, escolha sala aberta ou corredor, portas, janelas, móveis, fachada em 3D e gere o PDF A3 limpo com o seu nome.
+                Escolha experimentar por 1 mês com até ${monthlyPlanLimit} plantas ou desbloqueie plantas ilimitadas para sempre com pagamento único.
               </p>
             </div>
-          <div class="flex flex-col items-center gap-2.5 shrink-0 w-full md:w-auto">
-            <div class="font-display text-3xl font-bold text-[#1D232A] tabular-nums text-center">
-              ${lowTicket}
-            </div>
-            <button
-              type="button"
-              data-home-offer-cta
-              class="w-full md:w-auto min-w-[220px] min-h-[44px] rounded-xl bg-[#165B68] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap text-center"
-            >
-              ${
-                canEnterStudio()
-                  ? 'Abrir Meu Estúdio'
-                  : accessGate === 'pending_payment'
-                    ? 'Continuar para Pagamento'
-                    : accessGate === 'needs_profile'
-                      ? 'Completar Cadastro'
-                      : 'Criar Conta e Começar'
-              }
-            </button>
-            <div class="text-sm font-normal text-[#606B76] text-center">
-              pagamento único
+
+            <div class="grid gap-4 md:grid-cols-2">
+              <!-- Plano Mensal 1.000 Kz -->
+              <div class="flex flex-col justify-between gap-5 rounded-2xl border border-[#DED9CF] bg-white p-6">
+                <div class="space-y-4">
+                  <div class="flex items-start justify-between gap-3">
+                    <div>
+                      <div class="text-xs font-semibold text-[#55606B]">Plano Mensal · 30 dias</div>
+                      <h3 class="mt-0.5 font-display text-xl font-bold text-[#1D232A]">Acesso Mensal</h3>
+                    </div>
+                    <span class="rounded-md bg-[#F1EEE7] px-2.5 py-1 font-mono-tech text-[11px] font-semibold text-[#2E3740]">
+                      Até ${monthlyPlanLimit} plantas
+                    </span>
+                  </div>
+
+                  <div class="flex items-baseline gap-2">
+                    <span class="font-display text-3xl font-bold text-[#1D232A] tabular-nums" data-home-monthly-price>
+                      ${monthlyTicket}
+                    </span>
+                    <span class="text-xs text-[#606B76]">/ 1 mês (30 dias)</span>
+                  </div>
+
+                  <ul class="space-y-2 text-xs sm:text-sm text-[#4E5A65]">
+                    <li>• Válido por 1 mês completo (30 dias de acesso)</li>
+                    <li>• Gere ou personalize até <strong>${monthlyPlanLimit} plantas</strong> no período</li>
+                    <li>• Editor 2D, Maquete 3D e Visita Interior</li>
+                    <li>• Exportação em PDF A3 com o seu nome</li>
+                  </ul>
+                </div>
+
+                <button
+                  type="button"
+                  data-home-offer-cta
+                  data-home-offer-tier="mensal_1000"
+                  class="w-full min-h-[44px] rounded-xl border border-[#165B68] bg-[#FAF8F3] px-5 py-3 text-sm font-semibold text-[#165B68] hover:bg-[#165B68] hover:text-white transition-colors normal-case whitespace-nowrap text-center"
+                >
+                  ${
+                    canEnterStudio()
+                      ? 'Abrir Meu Estúdio'
+                      : accessGate === 'pending_payment'
+                        ? `Escolher Mensal (${monthlyTicket})`
+                        : accessGate === 'needs_profile'
+                          ? 'Completar Cadastro'
+                          : `Começar com Mensal (${monthlyTicket})`
+                  }
+                </button>
+              </div>
+
+              <!-- Plano Vitalício 3.500 Kz -->
+              <div class="flex flex-col justify-between gap-5 rounded-2xl border-2 border-[#165B68] bg-white p-6 shadow-sm">
+                <div class="space-y-4">
+                  <div class="flex items-start justify-between gap-3">
+                    <div>
+                      <div class="text-xs font-semibold text-[#165B68]">Acesso Vitalício · Pagamento Único</div>
+                      <h3 class="mt-0.5 font-display text-xl font-bold text-[#1D232A]">Plano Vitalício</h3>
+                    </div>
+                    <span class="rounded-md bg-[#EEF6F8] px-2.5 py-1 font-mono-tech text-[11px] font-semibold text-[#165B68]">
+                      Mais Vantajoso
+                    </span>
+                  </div>
+
+                  <div class="flex items-baseline gap-2">
+                    <span class="font-display text-3xl font-bold text-[#165B68] tabular-nums" data-home-lifetime-price>
+                      ${lowTicket}
+                    </span>
+                    <span class="text-xs text-[#606B76]">pagamento único · sem validade</span>
+                  </div>
+
+                  <ul class="space-y-2 text-xs sm:text-sm text-[#4E5A65]">
+                    <li>• <strong>Plantas ilimitadas</strong> sem restrição mensal</li>
+                    <li>• Acesso vitalício, sem renovação nem mensalidades</li>
+                    <li>• +${DEFAULT_PROJECT_TEMPLATES.length} modelos prontos + personalização completa</li>
+                    <li>• PDF A3 limpo, 3D XR, Planta Elétrica e Google Drive</li>
+                  </ul>
+                </div>
+
+                <button
+                  type="button"
+                  data-home-offer-cta
+                  data-home-offer-tier="vitalicio_3500"
+                  class="w-full min-h-[44px] rounded-xl bg-[#165B68] px-5 py-3 text-sm font-semibold text-white hover:bg-[#0F434D] transition-colors normal-case whitespace-nowrap text-center"
+                >
+                  ${
+                    accessGate === 'admin'
+                      ? 'Abrir Meu Estúdio'
+                      : accessGate === 'approved'
+                        ? `Atualizar para Vitalício (${lowTicket})`
+                        : accessGate === 'pending_payment'
+                          ? `Escolher Vitalício (${lowTicket})`
+                          : accessGate === 'needs_profile'
+                            ? 'Completar Cadastro'
+                            : `Garantir Vitalício (${lowTicket})`
+                  }
+                </button>
+              </div>
             </div>
           </div>
-        </div>
 
         <!-- Quiet Minimal Footer -->
         <footer class="border-t border-[#DED9CF] pt-6 pb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-[#64707C]">
@@ -779,8 +866,11 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
       handleRestrictedAction('maquette', undefined, true);
     });
 
-    wrapper.querySelector('[data-home-offer-cta]')?.addEventListener('click', () => {
-      handleRestrictedAction('maquette');
+    wrapper.querySelectorAll<HTMLButtonElement>('[data-home-offer-cta]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tier = btn.dataset.homeOfferTier as PlanTier | undefined;
+        handleRestrictedAction('maquette', undefined, false, tier);
+      });
     });
 
     wrapper.querySelector('[data-footer-login]')?.addEventListener('click', () => {
@@ -817,6 +907,28 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
         planPriceKz = priceKz;
         rerender();
       }
+    },
+    setPlanPricing(pricing) {
+      let changed = false;
+      if (typeof pricing.planPriceKz === 'number' && pricing.planPriceKz !== planPriceKz) {
+        planPriceKz = pricing.planPriceKz;
+        changed = true;
+      }
+      if (
+        typeof pricing.monthlyPlanPriceKz === 'number' &&
+        pricing.monthlyPlanPriceKz !== monthlyPlanPriceKz
+      ) {
+        monthlyPlanPriceKz = pricing.monthlyPlanPriceKz;
+        changed = true;
+      }
+      if (
+        typeof pricing.monthlyPlanLimit === 'number' &&
+        pricing.monthlyPlanLimit !== monthlyPlanLimit
+      ) {
+        monthlyPlanLimit = pricing.monthlyPlanLimit;
+        changed = true;
+      }
+      if (changed) rerender();
     },
     setSavedTemplateIds(ids) {
       savedTemplateIds = new Set(ids);

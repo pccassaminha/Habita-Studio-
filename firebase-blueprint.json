@@ -31,8 +31,12 @@
         },
         "authProvider": {
           "type": "string",
-          "enum": ["google", "email"],
+          "enum": ["google", "apple", "email"],
           "description": "Authentication provider identifier."
+        },
+        "profileCompleted": {
+          "type": "boolean",
+          "description": "Explicit profile completion flag forcing Google and Apple sign-ups to define Name and Phone."
         },
         "role": {
           "type": "string",
@@ -43,6 +47,25 @@
           "type": "string",
           "enum": ["pendente", "aprovado", "arquivado"],
           "description": "Paid access gate controlled exclusively by admins."
+        },
+        "planTier": {
+          "type": "string",
+          "enum": ["mensal_1000", "vitalicio_3500"],
+          "description": "Active or assigned subscription plan (1.000 Kz Monthly vs 3.500 Kz Lifetime)."
+        },
+        "requestedPlanTier": {
+          "type": "string",
+          "enum": ["mensal_1000", "vitalicio_3500"],
+          "description": "Requested plan tier submitted by the user during payment or upgrade confirmation."
+        },
+        "planExpiresAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO expiration timestamp for monthly plans (omitted/null for lifetime plans)."
+        },
+        "generationsUsed": {
+          "type": "integer",
+          "description": "Count of generated/updated floorplans tracked against the monthly quota."
         },
         "selectedPaymentMethod": {
           "type": "string",
@@ -206,7 +229,15 @@
       "properties": {
         "planPriceKz": {
           "type": "integer",
-          "description": "Single-payment launch price in Angolan Kwanza."
+          "description": "Lifetime plan price in Angolan Kwanza (3.500 Kz)."
+        },
+        "monthlyPlanPriceKz": {
+          "type": "integer",
+          "description": "Monthly plan price in Angolan Kwanza (1.000 Kz)."
+        },
+        "monthlyPlanLimit": {
+          "type": "integer",
+          "description": "Maximum floorplan generations included in the monthly plan (10)."
         },
         "updatedAt": {
           "type": "string",
@@ -221,6 +252,12 @@
       "type": "object",
       "properties": {
         "planPriceKz": {
+          "type": "integer"
+        },
+        "monthlyPlanPriceKz": {
+          "type": "integer"
+        },
+        "monthlyPlanLimit": {
           "type": "integer"
         },
         "iban": {

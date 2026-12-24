@@ -9,7 +9,8 @@ import {
   validateLoginInput,
   validateRegisterInput,
 } from '../logic/validation.ts';
-import { createOfficialGoogleButton } from './driveGmailView.ts';
+import { createOfficialGoogleButton } from './googleButton.ts';
+import { createOfficialAppleButton } from './appleButton.ts';
 import { withProcessing } from '../lib/loadingOverlay.ts';
 
 export interface AuthSignInResult {
@@ -20,6 +21,7 @@ export interface AuthSignInResult {
 
 export interface AuthModalCallbacks {
   onGoogleSignIn: () => Promise<AuthSignInResult>;
+  onAppleSignIn: () => Promise<AuthSignInResult>;
   onEmailAuthenticated: (profile: EmailAccountProfile, isNewAccount: boolean) => void;
 }
 
@@ -113,9 +115,10 @@ export function openAuthModal(
     tabs.append(loginTab, regTab);
     card.append(tabs);
 
-    // Official Google button
-    const googleWrap = document.createElement('div');
-    googleWrap.className = 'mt-4 space-y-1.5';
+    // Social Sign-In buttons (Google & Apple)
+    const socialWrap = document.createElement('div');
+    socialWrap.className = 'mt-4 space-y-2';
+
     const googleBtn = createOfficialGoogleButton(
       mode === 'login' ? 'Continuar com Google' : 'Criar conta com Google',
     );
@@ -151,16 +154,49 @@ export function openAuthModal(
         if (document.body.contains(backdrop)) render();
       }
     });
-    googleWrap.append(googleBtn);
 
-    if (mode === 'register') {
-      const gNote = document.createElement('p');
-      gNote.className = 'text-[11px] text-[#606B76]';
-      gNote.textContent =
-        'Se entrar com Google pela primeira vez, pediremos seu nome (primeiro e último) e telefone logo em seguida.';
-      googleWrap.append(gNote);
-    }
-    card.append(googleWrap);
+    const appleBtn = createOfficialAppleButton(
+      mode === 'login' ? 'Continuar com Apple' : 'Criar conta com Apple',
+    );
+    appleBtn.dataset.appleSignIn = 'true';
+    appleBtn.disabled = busy;
+    appleBtn.addEventListener('click', async () => {
+      busy = true;
+      errorMessage = '';
+      render();
+      try {
+        const result = await withProcessing(
+          'A conectar com a Apple...',
+          () => callbacks.onAppleSignIn(),
+          'Verificando autenticação Apple',
+        );
+        if (result.redirected) {
+          return;
+        }
+        if (result.ok) {
+          close();
+          return;
+        }
+        errorMessage = result.error || 'Login com Apple cancelado ou pop-up bloqueado.';
+      } catch (err) {
+        errorMessage =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Login com Apple cancelado ou pop-up bloqueado.';
+      } finally {
+        busy = false;
+        if (document.body.contains(backdrop)) render();
+      }
+    });
+
+    socialWrap.append(googleBtn, appleBtn);
+
+    const socialNote = document.createElement('p');
+    socialNote.className = 'text-[11px] leading-snug text-[#606B76]';
+    socialNote.textContent =
+      'Ao entrar com Google ou Apple, usamos automaticamente o seu e-mail e pedimos apenas seu nome e número de telefone em seguida.';
+    socialWrap.append(socialNote);
+    card.append(socialWrap);
 
     // Divider
     const divider = document.createElement('div');

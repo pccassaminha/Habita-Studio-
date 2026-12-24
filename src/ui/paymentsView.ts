@@ -5,6 +5,7 @@ import {
   type PaymentMethod,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
+import { getPlanPriceForTier, type PlanTier } from '../logic/plans.ts';
 
 export interface ConfirmPaymentResult {
   ok: boolean;
@@ -14,7 +15,7 @@ export interface ConfirmPaymentResult {
 }
 
 export interface PaymentsViewCallbacks {
-  onConfirmPayment: (method: PaymentMethod) => Promise<ConfirmPaymentResult>;
+  onConfirmPayment: (method: PaymentMethod, planTier: PlanTier) => Promise<ConfirmPaymentResult>;
   onOpenStudio: () => void;
   onSignOut: () => void;
 }
@@ -25,6 +26,12 @@ export interface PaymentsViewState {
   signedInPhone: string;
   signedInEmail: string;
   approvalStatus: 'pendente' | 'aprovado';
+  planTier: PlanTier;
+  requestedPlanTier: PlanTier | null;
+  planExpiresAt: string | null;
+  generationsUsed: number;
+  quotaReason?: 'ok' | 'limit_reached' | 'expired' | 'not_approved';
+  preferredPlanTier?: PlanTier | null;
   selectedPaymentMethod: PaymentMethod | null;
   paymentConfirmedAt: string | null;
   canAccessStudio: boolean;
@@ -59,6 +66,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
 
   let state: PaymentsViewState | null = null;
   let chosenMethod: PaymentMethod = 'multicaixa_express';
+  let chosenPlan: PlanTier = 'mensal_1000';
   let lastWhatsAppUrl = '';
   let lastWhatsAppMessage = '';
   let confirmError = '';
@@ -89,6 +97,17 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     });
   };
 
+  const formatDateOnly = (iso: string | null): string => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleDateString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+  };
+
   const triggerExternalWhatsApp = (url: string) => {
     const link = document.createElement('a');
     link.href = url;
@@ -100,7 +119,11 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     link.remove();
   };
 
-  const renderMethodDetails = (settings: PaymentSettings): HTMLElement => {
+  const renderMethodDetails = (
+    settings: PaymentSettings,
+    planTier: PlanTier,
+    activePriceKz: number,
+  ): HTMLElement => {
     const card = document.createElement('div');
     card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 sm:p-6 space-y-4';
     card.setAttribute('data-payment-method-details', chosenMethod);
@@ -114,7 +137,10 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     title.textContent = PAYMENT_METHOD_LABELS[chosenMethod];
     const amt = document.createElement('p');
     amt.className = 'text-xs text-[#606B76] tabular-nums';
-    amt.textContent = `Valor único (Acesso Vitalício): ${formatKwanza(settings.planPriceKz)}`;
+    amt.textContent =
+      planTier === 'mensal_1000'
+        ? `Plano Mensal (1 mês · até ${settings.monthlyPlanLimit} plantas): ${formatKwanza(activePriceKz)}`
+        : `Plano Vitalício (plantas ilimitadas · pagamento único): ${formatKwanza(activePriceKz)}`;
     titleWrap.append(title, amt);
 
     header.append(titleWrap);
@@ -132,7 +158,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       val.textContent = settings.multicaixaExpressNumber;
       const hint = document.createElement('p');
       hint.className = 'text-xs text-[#55606B]';
-      hint.textContent = `Abra o Multicaixa Express, envie ${formatKwanza(settings.planPriceKz)} para o número acima e guarde o comprovativo.`;
+      hint.textContent = `Abra o Multicaixa Express, envie ${formatKwanza(activePriceKz)} para o número acima e guarde o comprovativo.`;
       box.append(lbl, val, hint);
 
       const copyBtn = document.createElement('button');
@@ -155,7 +181,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       const ibanWrap = document.createElement('div');
       const ibanLbl = document.createElement('div');
       ibanLbl.className = 'text-xs font-medium text-[#606B76]';
-      ibanLbl.textContent = 'IBAN (Kwanzas)';
+      ibanLbl.textContent = `IBAN (Kwanzas) · Valor: ${formatKwanza(activePriceKz)}`;
       const ibanVal = document.createElement('div');
       ibanVal.className = 'mt-0.5 font-mono-tech text-sm sm:text-base font-bold text-[#165B68] break-all select-all tabular-nums';
       ibanVal.dataset.testid = 'payment-iban-value';
@@ -212,7 +238,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     const refWrap = document.createElement('div');
     const refLbl = document.createElement('div');
     refLbl.className = 'text-xs font-medium text-[#606B76]';
-    refLbl.textContent = 'Referência';
+    refLbl.textContent = `Referência (${formatKwanza(activePriceKz)})`;
     const refVal = document.createElement('div');
     refVal.className = 'mt-0.5 font-mono-tech text-xl font-bold text-[#165B68] select-all tabular-nums';
     refVal.dataset.testid = 'payment-ref-number';
@@ -258,9 +284,18 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       signedInPhone,
       signedInEmail,
       approvalStatus,
+      planTier,
+      requestedPlanTier,
+      planExpiresAt,
+      generationsUsed,
+      quotaReason,
       paymentConfirmedAt,
       canAccessStudio,
     } = state;
+
+    const activePriceKz = getPlanPriceForTier(chosenPlan, settings);
+    const isMonthlyUpgradeOrRenewal =
+      approvalStatus === 'aprovado' && planTier === 'mensal_1000';
 
     wrapper.innerHTML = '';
 
@@ -275,29 +310,45 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     const titleWrap = document.createElement('div');
     const kicker = document.createElement('p');
     kicker.className = 'font-mono-tech text-[11px] uppercase tracking-[0.14em] text-[#165B68]';
-    kicker.textContent = 'Ativação da Conta · Kwanza (Kz)';
+    kicker.textContent = 'Planos e Ativação · Kwanza (Kz)';
 
     const h1 = document.createElement('h1');
     h1.className = 'mt-1 font-display text-2xl sm:text-3xl font-bold text-[#1D232A]';
-    h1.textContent =
-      approvalStatus === 'aprovado' ? 'Sua conta está aprovada' : 'Finalize seu pagamento';
+    if (approvalStatus === 'aprovado' && planTier === 'vitalicio_3500') {
+      h1.textContent = 'Plano Vitalício ativo';
+    } else if (isMonthlyUpgradeOrRenewal) {
+      h1.textContent =
+        quotaReason === 'limit_reached' || quotaReason === 'expired'
+          ? 'Renove ou atualize para o Plano Vitalício'
+          : 'Atualize para o Plano Vitalício';
+    } else {
+      h1.textContent = 'Escolha o seu plano e pague em Kz';
+    }
 
     const lead = document.createElement('p');
     lead.className = 'mt-1.5 text-sm text-[#4E5A65]';
-    lead.textContent =
-      approvalStatus === 'aprovado'
-        ? 'Você já pode acessar o Meu Estúdio e criar plantas 2D e maquetes 3D sem limites.'
-        : 'Selecione um método de pagamento, efetue o valor abaixo e clique em Confirmar Pagamento para enviar o talão no WhatsApp.';
+    if (approvalStatus === 'aprovado' && planTier === 'vitalicio_3500') {
+      lead.textContent =
+        'Você já possui o Plano Vitalício com gerações de plantas ilimitadas.';
+    } else if (isMonthlyUpgradeOrRenewal) {
+      lead.textContent =
+        'Faça o upgrade único para ter plantas ilimitadas sem validade ou renove mais 1 mês do Plano Mensal.';
+    } else {
+      lead.textContent =
+        'Selecione o Plano Mensal ou Vitalício, escolha como pagar e clique em Confirmar Pagamento para enviar o talão no WhatsApp.';
+    }
     titleWrap.append(kicker, h1, lead);
 
     const priceBox = document.createElement('div');
     priceBox.className = 'shrink-0 text-left sm:text-right';
     const priceLabel = document.createElement('div');
     priceLabel.className = 'text-xs text-[#606B76]';
-    priceLabel.textContent = 'Acesso Vitalício';
+    priceLabel.textContent =
+      chosenPlan === 'mensal_1000' ? 'Plano Mensal (30 dias)' : 'Plano Vitalício';
     const priceVal = document.createElement('div');
     priceVal.className = 'font-display text-2xl sm:text-3xl font-bold text-[#165B68] tabular-nums';
-    priceVal.textContent = formatKwanza(settings.planPriceKz);
+    priceVal.dataset.testid = 'payment-selected-price';
+    priceVal.textContent = formatKwanza(activePriceKz);
     priceBox.append(priceLabel, priceVal);
 
     header.append(titleWrap, priceBox);
@@ -319,26 +370,46 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     accInfo.append(accName, accMeta);
 
     const statusWrap = document.createElement('div');
-    statusWrap.className = 'flex items-center gap-3 shrink-0';
+    statusWrap.className = 'flex flex-wrap items-center gap-2 shrink-0';
     const statusText = document.createElement('span');
     statusText.className =
       approvalStatus === 'aprovado'
-        ? 'font-mono-tech text-[11px] font-semibold uppercase tracking-wide text-[#14533C]'
+        ? quotaReason === 'expired' || quotaReason === 'limit_reached'
+          ? 'font-mono-tech text-[11px] font-semibold uppercase tracking-wide text-[#9A5A16]'
+          : 'font-mono-tech text-[11px] font-semibold uppercase tracking-wide text-[#14533C]'
         : 'font-mono-tech text-[11px] font-semibold uppercase tracking-wide text-[#9A5A16]';
     statusText.textContent =
-      approvalStatus === 'aprovado' ? 'Aprovado' : 'Pendente de aprovação';
+      approvalStatus === 'aprovado'
+        ? planTier === 'vitalicio_3500'
+          ? 'Vitalício Ativo'
+          : quotaReason === 'expired'
+            ? 'Mensal Expirado'
+            : quotaReason === 'limit_reached'
+              ? `Limite ${generationsUsed}/${settings.monthlyPlanLimit} atingido`
+              : `Mensal Ativo (${generationsUsed}/${settings.monthlyPlanLimit})`
+        : 'Pendente de aprovação';
     statusWrap.append(statusText);
+
+    if (canAccessStudio && isMonthlyUpgradeOrRenewal) {
+      const backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.className =
+        'rounded-lg border border-[#165B68] bg-[#FAF8F3] px-3 py-1.5 text-[11px] font-semibold text-[#165B68] hover:bg-[#165B68] hover:text-white normal-case';
+      backBtn.textContent = 'Voltar ao Estúdio';
+      backBtn.addEventListener('click', () => callbacks.onOpenStudio());
+      statusWrap.append(backBtn);
+    }
 
     accountBar.append(accInfo, statusWrap);
     container.append(accountBar);
 
-    if (approvalStatus === 'aprovado' && canAccessStudio) {
+    if (approvalStatus === 'aprovado' && planTier === 'vitalicio_3500' && canAccessStudio) {
       const approvedBox = document.createElement('div');
       approvedBox.className =
         'rounded-2xl border border-[#C6DEC9] bg-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4';
       const msg = document.createElement('p');
       msg.className = 'text-sm text-[#2E3740]';
-      msg.textContent = 'A sua conta está ativa e pronta para uso.';
+      msg.textContent = 'O seu Plano Vitalício está ativo com plantas ilimitadas e pronto para uso.';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className =
@@ -351,13 +422,119 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       return;
     }
 
-    // Step 1: Method selector (single choice)
+    // Contextual alert for Monthly quota / expiry / upgrade
+    if (isMonthlyUpgradeOrRenewal) {
+      const notice = document.createElement('div');
+      notice.className =
+        quotaReason === 'limit_reached' || quotaReason === 'expired'
+          ? 'rounded-xl border border-[#E6D5B8] bg-[#FBF6EC] p-4 space-y-1.5'
+          : 'rounded-xl border border-[#BFD9DF] bg-[#EEF6F8] p-4 space-y-1.5';
+      const nTitle = document.createElement('div');
+      nTitle.className = 'text-sm font-bold text-[#1D232A]';
+      if (quotaReason === 'expired') {
+        nTitle.textContent = `O seu Plano Mensal expirou em ${formatDateOnly(planExpiresAt)}.`;
+      } else if (quotaReason === 'limit_reached') {
+        nTitle.textContent = `Você utilizou todas as ${settings.monthlyPlanLimit} gerações do seu Plano Mensal.`;
+      } else {
+        nTitle.textContent = `Você está no Plano Mensal (${generationsUsed} de ${settings.monthlyPlanLimit} plantas usadas${planExpiresAt ? ` · válido até ${formatDateOnly(planExpiresAt)}` : ''}).`;
+      }
+      const nBody = document.createElement('p');
+      nBody.className = 'text-xs text-[#4E5A65]';
+      nBody.textContent =
+        requestedPlanTier === 'vitalicio_3500' && paymentConfirmedAt
+          ? 'Já registámos o seu pedido de atualização para o Plano Vitalício. Assim que o comprovativo for confirmado, o acesso ilimitado será liberado.'
+          : `Atualize para o Plano Vitalício por ${formatKwanza(settings.planPriceKz)} para gerar plantas ilimitadas para sempre, ou renove mais 1 mês por ${formatKwanza(settings.monthlyPlanPriceKz)}.`;
+      notice.append(nTitle, nBody);
+      container.append(notice);
+    }
+
+    // Step 1: Plan Selector (Mensal 1.000 Kz vs Vitalício 3.500 Kz)
+    const planSection = document.createElement('div');
+    planSection.className = 'space-y-2.5';
+
+    const planSelLabel = document.createElement('div');
+    planSelLabel.className = 'text-xs font-semibold text-[#2E3740]';
+    planSelLabel.textContent = '1. Escolha o seu plano';
+
+    const planGrid = document.createElement('div');
+    planGrid.className = 'grid gap-3 sm:grid-cols-2';
+    planGrid.setAttribute('role', 'radiogroup');
+    planGrid.setAttribute('aria-label', 'Seleção de plano');
+
+    const planChoices: {
+      id: PlanTier;
+      title: string;
+      price: number;
+      tag: string;
+      subtitle: string;
+    }[] = [
+      {
+        id: 'mensal_1000',
+        title: isMonthlyUpgradeOrRenewal ? 'Renovar Plano Mensal' : 'Plano Mensal',
+        price: settings.monthlyPlanPriceKz,
+        tag: `1 mês · até ${settings.monthlyPlanLimit} plantas`,
+        subtitle: `Validade de 30 dias com até ${settings.monthlyPlanLimit} gerações de plantas.`,
+      },
+      {
+        id: 'vitalicio_3500',
+        title: isMonthlyUpgradeOrRenewal ? 'Atualizar para Vitalício' : 'Plano Vitalício',
+        price: settings.planPriceKz,
+        tag: 'Recomendado · Ilimitado',
+        subtitle: 'Pagamento único, sem mensalidades e plantas 100% ilimitadas.',
+      },
+    ];
+
+    for (const p of planChoices) {
+      const isSelected = chosenPlan === p.id;
+      const cardBtn = document.createElement('button');
+      cardBtn.type = 'button';
+      cardBtn.setAttribute('role', 'radio');
+      cardBtn.setAttribute('aria-checked', String(isSelected));
+      cardBtn.dataset.paymentPlanOption = p.id;
+      cardBtn.className = isSelected
+        ? 'rounded-xl border-2 border-[#165B68] bg-[#EEF6F8] p-4 text-left transition-colors normal-case space-y-1.5'
+        : 'rounded-xl border border-[#DED9CF] bg-white p-4 text-left hover:border-[#B9B3A5] transition-colors normal-case space-y-1.5';
+
+      const topRow = document.createElement('div');
+      topRow.className = 'flex items-center justify-between gap-2';
+      const pName = document.createElement('span');
+      pName.className = 'text-sm font-bold text-[#1D232A]';
+      pName.textContent = p.title;
+      const pTag = document.createElement('span');
+      pTag.className =
+        p.id === 'vitalicio_3500'
+          ? 'rounded bg-[#165B68] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-white'
+          : 'rounded bg-[#EFECE3] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#4E5A65]';
+      pTag.textContent = p.tag;
+      topRow.append(pName, pTag);
+
+      const pPrice = document.createElement('div');
+      pPrice.className = 'font-display text-xl font-bold text-[#165B68] tabular-nums';
+      pPrice.textContent = formatKwanza(p.price);
+
+      const pSub = document.createElement('div');
+      pSub.className = 'text-xs text-[#4E5A65] leading-relaxed';
+      pSub.textContent = p.subtitle;
+
+      cardBtn.append(topRow, pPrice, pSub);
+      cardBtn.addEventListener('click', () => {
+        chosenPlan = p.id;
+        confirmError = '';
+        render();
+      });
+      planGrid.append(cardBtn);
+    }
+
+    planSection.append(planSelLabel, planGrid);
+    container.append(planSection);
+
+    // Step 2: Method selector (single choice)
     const selectorSection = document.createElement('div');
     selectorSection.className = 'space-y-2.5';
 
     const selLabel = document.createElement('div');
     selLabel.className = 'text-xs font-semibold text-[#2E3740]';
-    selLabel.textContent = '1. Escolha o método de pagamento';
+    selLabel.textContent = '2. Escolha o método de pagamento';
 
     const radioGroup = document.createElement('div');
     radioGroup.className = 'grid gap-3 sm:grid-cols-3';
@@ -406,23 +583,23 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     selectorSection.append(selLabel, radioGroup);
     container.append(selectorSection);
 
-    // Step 2: Only selected method details
+    // Step 3: Only selected method details
     const detailSection = document.createElement('div');
     detailSection.className = 'space-y-2.5';
     const detailLabel = document.createElement('div');
     detailLabel.className = 'text-xs font-semibold text-[#2E3740]';
-    detailLabel.textContent = '2. Dados para efetuar o pagamento';
-    detailSection.append(detailLabel, renderMethodDetails(settings));
+    detailLabel.textContent = '3. Dados para efetuar o pagamento';
+    detailSection.append(detailLabel, renderMethodDetails(settings, chosenPlan, activePriceKz));
     container.append(detailSection);
 
-    // Step 3: Confirm payment -> WhatsApp handoff
+    // Step 4: Confirm payment -> WhatsApp handoff
     const confirmSection = document.createElement('div');
     confirmSection.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 sm:p-6 space-y-4';
 
     const confText = document.createElement('p');
     confText.className = 'text-sm text-[#4E5A65]';
     confText.textContent =
-      'Após pagar, clique no botão abaixo. Vamos registar a sua confirmação e abrir o WhatsApp do suporte com a mensagem já pronta para anexar o seu talão ou comprovativo.';
+      `Após efetuar o pagamento de ${formatKwanza(activePriceKz)}, clique no botão abaixo para registar o pedido e enviar o comprovativo no WhatsApp do suporte.`;
     confirmSection.append(confText);
 
     if (paymentConfirmedAt && !lastWhatsAppUrl) {
@@ -450,13 +627,15 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       'min-h-[46px] rounded-xl bg-[#165B68] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0F434D] disabled:opacity-60 normal-case whitespace-nowrap';
     confirmBtn.textContent = isSubmitting
       ? 'Registrando...'
-      : 'Confirmar Pagamento';
+      : chosenPlan === 'vitalicio_3500' && isMonthlyUpgradeOrRenewal
+        ? `Confirmar Atualização Vitalício (${formatKwanza(activePriceKz)})`
+        : `Confirmar Pagamento (${formatKwanza(activePriceKz)})`;
 
     confirmBtn.addEventListener('click', async () => {
       confirmError = '';
       isSubmitting = true;
       render();
-      const result = await callbacks.onConfirmPayment(chosenMethod);
+      const result = await callbacks.onConfirmPayment(chosenMethod, chosenPlan);
       isSubmitting = false;
       if (!result.ok) {
         confirmError = result.error ?? 'Não foi possível confirmar agora. Tente novamente.';
@@ -550,9 +729,21 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       const methodChangedFromServer =
         next.selectedPaymentMethod &&
         (!state || state.selectedPaymentMethod !== next.selectedPaymentMethod);
+      const isFirstLoad = !state;
       state = next;
       if (methodChangedFromServer && next.selectedPaymentMethod) {
         chosenMethod = next.selectedPaymentMethod;
+      }
+      if (next.preferredPlanTier) {
+        chosenPlan = next.preferredPlanTier;
+      } else if (isFirstLoad) {
+        if (next.approvalStatus === 'aprovado' && next.planTier === 'mensal_1000') {
+          chosenPlan = 'vitalicio_3500';
+        } else if (next.requestedPlanTier) {
+          chosenPlan = next.requestedPlanTier;
+        } else if (next.planTier) {
+          chosenPlan = next.planTier;
+        }
       }
       render();
     },

@@ -1,16 +1,23 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore } from 'firebase/firestore';
 import {
+  createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  OAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updatePassword,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import type { PlanTier } from '../logic/plans.ts';
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
@@ -35,22 +42,43 @@ export interface EmailAccountProfile {
   email: string;
   displayName: string;
   phone: string;
-  authProvider: string;
+  authProvider: 'google' | 'apple' | 'email';
+  profileCompleted: boolean;
   role: string;
   approvalStatus: 'pendente' | 'aprovado' | 'arquivado';
+  planTier: PlanTier;
+  requestedPlanTier: PlanTier | null;
+  planExpiresAt: string | null;
+  generationsUsed: number;
   selectedPaymentMethod: string;
   paymentConfirmedAt: string | null;
   paymentReference: string;
   driveFolderId: string;
 }
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+export const AUTH_HINT_KEY = 'habita_auth_hint';
+
+function setAuthHint(signedIn: boolean): void {
+  try {
+    if (signedIn) window.localStorage.setItem(AUTH_HINT_KEY, '1');
+    else window.localStorage.removeItem(AUTH_HINT_KEY);
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+export const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 // Basic Google Sign-In provider (no sensitive Drive/Gmail scopes so any Google account can log in)
 const googleLoginProvider = new GoogleAuthProvider();
 googleLoginProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Sign in with Apple provider
+const appleLoginProvider = new OAuthProvider('apple.com');
+appleLoginProvider.addScope('email');
+appleLoginProvider.addScope('name');
+appleLoginProvider.setCustomParameters({ locale: 'pt' });
 
 // Dedicated Workspace provider requested only when connecting Google Drive / Gmail
 const googleWorkspaceProvider = new GoogleAuthProvider();
@@ -73,7 +101,7 @@ function isInsideIframe(): boolean {
   }
 }
 
-export function formatGoogleAuthError(error: unknown): string {
+export function formatAuthError(error: unknown, providerLabel = 'Google'): string {
   const code =
     error && typeof error === 'object' && 'code' in error
       ? String((error as { code?: unknown }).code ?? '')
@@ -87,24 +115,53 @@ export function formatGoogleAuthError(error: unknown): string {
     case 'auth/unauthorized-domain':
       return `O domínio "${hostname}" não está autorizado no Firebase. Adicione-o em Firebase Console → Authentication → Settings → Domínios autorizados.`;
     case 'auth/operation-not-allowed':
-      return 'O login com Google está desativado no Firebase Console (Authentication → Sign-in method → Google).';
+      return providerLabel === 'Apple'
+        ? 'O login com Apple ainda não está ativado no Firebase Console (Authentication → Sign-in method → Apple).'
+        : providerLabel === 'E-mail'
+          ? 'O login com E-mail e Senha ainda não está ativado no Firebase Console (Authentication → Sign-in method → E-mail/senha).'
+          : 'O login com Google está desativado no Firebase Console (Authentication → Sign-in method → Google).';
     case 'auth/popup-blocked':
-      return 'O navegador bloqueou o pop-up do Google. Permita pop-ups para este site e tente novamente.';
+      return `O navegador bloqueou o pop-up (${providerLabel}). Permita pop-ups para este site e tente novamente.`;
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
-      return 'A janela do Google foi fechada antes de concluir o login.';
+      return `A janela da ${providerLabel} foi fechada antes de concluir o login.`;
     case 'auth/network-request-failed':
-      return 'Falha de rede ao contactar Google/Firebase. Verifique a internet ou desative bloqueadores de anúncios.';
+      return 'Falha de rede ao contactar o Firebase. Verifique a internet ou desative bloqueadores de anúncios.';
     case 'auth/internal-error':
-      return 'Erro interno ao abrir autenticação Google. Verifique cookies de terceiros ou tente em janela normal.';
+      return `Erro interno ao abrir autenticação ${providerLabel}. Verifique cookies de terceiros ou tente em janela normal.`;
     case 'auth/account-exists-with-different-credential':
       return 'Já existe uma conta com este e-mail usando outro método de entrada.';
+    case 'auth/email-already-in-use':
+      return 'Este e-mail já está cadastrado. Vá na aba "Entrar" para aceder à sua conta.';
+    case 'auth/invalid-email':
+      return 'Informe um endereço de e-mail válido.';
+    case 'auth/weak-password':
+      return 'A senha precisa ter pelo menos 6 caracteres.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'E-mail ou senha incorretos.';
+    case 'auth/too-many-requests':
+      return 'Muitas tentativas seguidas. Aguarde alguns minutos antes de tentar novamente.';
     default:
       if (error instanceof Error && error.message) {
         return code ? `${error.message} (${code})` : error.message;
       }
-      return 'Não foi possível concluir o login com Google. Permita pop-ups e tente novamente.';
+      return `Não foi possível concluir a autenticação (${providerLabel}). Tente novamente.`;
   }
+}
+
+export function formatGoogleAuthError(error: unknown): string {
+  return formatAuthError(error, 'Google');
+}
+
+export function detectFirebaseAuthProvider(user: User | null | undefined): 'google' | 'apple' | 'email' {
+  if (!user) return 'google';
+  const ids = user.providerData.map((p) => p.providerId);
+  if (ids.includes('apple.com')) return 'apple';
+  if (ids.includes('google.com')) return 'google';
+  if (ids.includes('password')) return 'email';
+  return 'google';
 }
 
 export function subscribeAuth(
@@ -113,11 +170,14 @@ export function subscribeAuth(
 ) {
   return onAuthStateChanged(auth, (user) => {
     if (user) {
+      setAuthHint(true);
       if (!isSigningIn) {
         onSignedIn(user, cachedWorkspaceAccessToken);
       }
     } else {
+      setAuthHint(false);
       cachedWorkspaceAccessToken = null;
+      cachedEmailProfile = null;
       onSignedOut();
     }
   });
@@ -133,6 +193,7 @@ export async function consumeGoogleRedirectResult(): Promise<{
   if (credential?.accessToken) {
     cachedWorkspaceAccessToken = credential.accessToken;
   }
+  setAuthHint(true);
   cachedEmailSessionToken = null;
   cachedEmailProfile = null;
   return {
@@ -151,6 +212,7 @@ export async function signInWithGoogleAccount(): Promise<{
     const result = await signInWithPopup(auth, googleLoginProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     cachedWorkspaceAccessToken = credential?.accessToken ?? null;
+    setAuthHint(true);
     cachedEmailSessionToken = null;
     cachedEmailProfile = null;
     return {
@@ -168,8 +230,44 @@ export async function signInWithGoogleAccount(): Promise<{
       (code === 'auth/popup-blocked' ||
         code === 'auth/operation-not-supported-in-this-environment')
     ) {
+      setAuthHint(true);
       await signInWithRedirect(auth, googleLoginProvider);
       return { user: null, accessToken: null, redirected: true };
+    }
+    throw err;
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export async function signInWithAppleAccount(): Promise<{
+  user: User | null;
+  redirected: boolean;
+}> {
+  isSigningIn = true;
+  try {
+    const result = await signInWithPopup(auth, appleLoginProvider);
+    cachedWorkspaceAccessToken = null;
+    setAuthHint(true);
+    cachedEmailSessionToken = null;
+    cachedEmailProfile = null;
+    return {
+      user: result.user,
+      redirected: false,
+    };
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    if (
+      !isInsideIframe() &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      setAuthHint(true);
+      await signInWithRedirect(auth, appleLoginProvider);
+      return { user: null, redirected: true };
     }
     throw err;
   } finally {
@@ -186,6 +284,7 @@ export async function signInWithGoogleWorkspace(): Promise<{
     const result = await signInWithPopup(auth, googleWorkspaceProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     cachedWorkspaceAccessToken = credential?.accessToken ?? null;
+    setAuthHint(true);
     cachedEmailSessionToken = null;
     cachedEmailProfile = null;
     return {
@@ -197,24 +296,112 @@ export async function signInWithGoogleWorkspace(): Promise<{
   }
 }
 
-export async function registerWithEmailPassword(_params: {
+export async function registerWithEmailPassword(params: {
   displayName: string;
   phone: string;
   email: string;
   password: string;
 }): Promise<EmailAccountProfile> {
-  throw new Error(
-    'Para criar a sua conta com segurança, clique em "Continuar com Google" acima.',
-  );
+  isSigningIn = true;
+  try {
+    const cleanEmail = params.email.trim();
+    const cleanName = params.displayName.trim().slice(0, 120);
+    const cleanPhone = params.phone.trim().slice(0, 32);
+    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+    if (cleanName) {
+      await updateProfile(cred.user, { displayName: cleanName });
+    }
+    setAuthHint(true);
+    cachedWorkspaceAccessToken = null;
+    cachedEmailSessionToken = null;
+
+    const { saveRegisteredEmailUserProfile } = await import('./firestoreDb.ts');
+    const saved = await saveRegisteredEmailUserProfile({
+      displayName: cleanName,
+      phone: cleanPhone,
+    });
+
+    const profile: EmailAccountProfile = {
+      id: saved.id,
+      uid: saved.uid,
+      email: saved.email,
+      displayName: saved.displayName,
+      phone: saved.phone,
+      authProvider: saved.authProvider,
+      profileCompleted: saved.profileCompleted,
+      role: saved.role,
+      approvalStatus: saved.approvalStatus,
+      planTier: saved.planTier,
+      requestedPlanTier: saved.requestedPlanTier,
+      planExpiresAt: saved.planExpiresAt,
+      generationsUsed: saved.generationsUsed,
+      selectedPaymentMethod: saved.selectedPaymentMethod ?? '',
+      paymentConfirmedAt: saved.paymentConfirmedAt,
+      paymentReference: saved.paymentReference,
+      driveFolderId: saved.driveFolderId,
+    };
+    cachedEmailProfile = profile;
+    return profile;
+  } catch (err) {
+    throw new Error(formatAuthError(err, 'E-mail'));
+  } finally {
+    isSigningIn = false;
+  }
 }
 
-export async function loginWithEmailPassword(_params: {
+export async function loginWithEmailPassword(params: {
   email: string;
   password: string;
 }): Promise<EmailAccountProfile> {
-  throw new Error(
-    'O acesso está integrado com Firebase. Clique em "Continuar com Google" acima para entrar.',
-  );
+  isSigningIn = true;
+  try {
+    const cleanEmail = params.email.trim();
+    await signInWithEmailAndPassword(auth, cleanEmail, params.password);
+    setAuthHint(true);
+    cachedWorkspaceAccessToken = null;
+    cachedEmailSessionToken = null;
+
+    const { ensureMyUserProfile } = await import('./firestoreDb.ts');
+    const saved = await ensureMyUserProfile();
+    const profile: EmailAccountProfile = {
+      id: saved.id,
+      uid: saved.uid,
+      email: saved.email,
+      displayName: saved.displayName,
+      phone: saved.phone,
+      authProvider: saved.authProvider,
+      profileCompleted: saved.profileCompleted,
+      role: saved.role,
+      approvalStatus: saved.approvalStatus,
+      planTier: saved.planTier,
+      requestedPlanTier: saved.requestedPlanTier,
+      planExpiresAt: saved.planExpiresAt,
+      generationsUsed: saved.generationsUsed,
+      selectedPaymentMethod: saved.selectedPaymentMethod ?? '',
+      paymentConfirmedAt: saved.paymentConfirmedAt,
+      paymentReference: saved.paymentReference,
+      driveFolderId: saved.driveFolderId,
+    };
+    cachedEmailProfile = profile;
+    return profile;
+  } catch (err) {
+    throw new Error(formatAuthError(err, 'E-mail'));
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export async function changeCurrentUserPassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('Sessão inválida. Entre novamente com seu e-mail e senha.');
+  }
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+  await updatePassword(user, newPassword);
 }
 
 export async function restoreEmailSession(): Promise<EmailAccountProfile | null> {
@@ -230,6 +417,7 @@ export function getWorkspaceAccessToken(): string | null {
 }
 
 export async function signOutGoogle(): Promise<void> {
+  setAuthHint(false);
   cachedWorkspaceAccessToken = null;
   cachedEmailSessionToken = null;
   cachedEmailProfile = null;
@@ -253,7 +441,7 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
   await auth.authStateReady();
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Faça login com Google ou E-mail para acessar este recurso.');
+    throw new Error('Faça login com Google, Apple ou E-mail para acessar este recurso.');
   }
   const idToken = await user.getIdToken();
   headers.set('Authorization', `Bearer ${idToken}`);

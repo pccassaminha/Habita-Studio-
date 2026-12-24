@@ -795,7 +795,7 @@ export async function getPaymentSettings(): Promise<PaymentSettings> {
       .limit(1);
 
     if (rows[0]) {
-      return rows[0];
+      return { ...DEFAULT_PAYMENT_SETTINGS, ...rows[0] };
     }
 
     const inserted = await db
@@ -803,7 +803,7 @@ export async function getPaymentSettings(): Promise<PaymentSettings> {
       .values(DEFAULT_PAYMENT_SETTINGS)
       .returning(PAYMENT_SETTINGS_COLUMNS);
 
-    return inserted[0] ?? DEFAULT_PAYMENT_SETTINGS;
+    return inserted[0] ? { ...DEFAULT_PAYMENT_SETTINGS, ...inserted[0] } : DEFAULT_PAYMENT_SETTINGS;
   } catch (error) {
     console.error('Database getPaymentSettings failed:', error);
     return DEFAULT_PAYMENT_SETTINGS;
@@ -835,14 +835,14 @@ export async function savePaymentSettings(next: PaymentSettings): Promise<Paymen
         })
         .where(eq(paymentSettings.id, existing[0].id))
         .returning(PAYMENT_SETTINGS_COLUMNS);
-      return updated[0] ?? next;
+      return updated[0] ? { ...next, ...updated[0] } : next;
     }
 
     const inserted = await db
       .insert(paymentSettings)
       .values(next)
       .returning(PAYMENT_SETTINGS_COLUMNS);
-    return inserted[0] ?? next;
+    return inserted[0] ? { ...next, ...inserted[0] } : next;
   } catch (error) {
     console.error('Database savePaymentSettings failed:', error);
     throw new Error('Não foi possível salvar as configurações de pagamento.', { cause: error });

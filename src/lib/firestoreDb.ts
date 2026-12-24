@@ -6,8 +6,13 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getFirestore,
+  increment,
+  initializeFirestore,
   limit,
   orderBy,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   query,
   serverTimestamp,
   setDoc,
@@ -15,7 +20,57 @@ import {
   updateDoc,
   type DocumentData,
 } from 'firebase/firestore';
-import { auth, db } from './firebase.ts';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { app, auth, detectFirebaseAuthProvider } from './firebase.ts';
+
+export const db = (() => {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId,
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+})();
+
+export const PUBLIC_PLAN_PRICE_CACHE_KEY = 'habita_public_plan_kz';
+export const PUBLIC_MONTHLY_PLAN_CACHE_KEY = 'habita_public_monthly_kz';
+export const PUBLIC_MONTHLY_LIMIT_CACHE_KEY = 'habita_public_monthly_limit';
+
+function cachePublicPlanConfig(config: {
+  planPriceKz: number;
+  monthlyPlanPriceKz: number;
+  monthlyPlanLimit: number;
+}): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (Number.isFinite(config.planPriceKz) && config.planPriceKz >= 0) {
+      window.localStorage.setItem(PUBLIC_PLAN_PRICE_CACHE_KEY, String(Math.round(config.planPriceKz)));
+    }
+    if (Number.isFinite(config.monthlyPlanPriceKz) && config.monthlyPlanPriceKz >= 0) {
+      window.localStorage.setItem(
+        PUBLIC_MONTHLY_PLAN_CACHE_KEY,
+        String(Math.round(config.monthlyPlanPriceKz)),
+      );
+    }
+    if (Number.isFinite(config.monthlyPlanLimit) && config.monthlyPlanLimit >= 1) {
+      window.localStorage.setItem(
+        PUBLIC_MONTHLY_LIMIT_CACHE_KEY,
+        String(Math.round(config.monthlyPlanLimit)),
+      );
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+}
 import {
   DEFAULT_PAYMENT_SETTINGS,
   buildWhatsAppPaymentMessage,
@@ -24,6 +79,14 @@ import {
   type PaymentMethod,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
+import {
+  computePlanExpiresAtIso,
+  getPlanPriceForTier,
+  isValidPlanTier,
+  resolveEffectivePlanTier,
+  type PlanPricingConfig,
+  type PlanTier,
+} from '../logic/plans.ts';
 import type {
   AdminBillingEntryRow,
   AdminBillingSummary,
@@ -99,11 +162,26 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (!firebaseConfig?.projectId || !firebaseConfig?.firestoreDatabaseId) {
+    console.error('Please check your Firebase configuration.');
+    return;
+  }
+  const attempt = () => getDocFromServer(doc(db, 'test', 'connection'));
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await attempt();
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      // Retry once after brief backoff so transient mobile/proxy WebChannel switches do not false-alarm
+      await new Promise((r) => window.setTimeout(r, 1500));
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      try {
+        await attempt();
+      } catch (retryError) {
+        if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
+          console.warn('Firestore backend slow/offline; operando com cache local até restabelecer ligação.');
+        }
+      }
     }
   }
 }
@@ -170,23 +248,53 @@ function isCurrentUserBootstrappedAdmin(): boolean {
 }
 
 // ─── Public Plan & Payment Settings ───────────────────────────────────────────
-export async function fetchPublicPlanPrice(): Promise<number> {
+export async function fetchPublicPlanConfig(): Promise<PlanPricingConfig> {
   const path = 'settings/public_plan';
   try {
     const snap = await getDoc(doc(db, 'settings', 'public_plan'));
-    if (!snap.exists()) return DEFAULT_PAYMENT_SETTINGS.planPriceKz;
-    const data = snap.data();
-    const price = Number(data?.planPriceKz);
-    if (Number.isFinite(price) && price >= 0) {
-      return Math.round(price);
+    if (!snap.exists()) {
+      return {
+        planPriceKz: DEFAULT_PAYMENT_SETTINGS.planPriceKz,
+        monthlyPlanPriceKz: DEFAULT_PAYMENT_SETTINGS.monthlyPlanPriceKz,
+        monthlyPlanLimit: DEFAULT_PAYMENT_SETTINGS.monthlyPlanLimit,
+      };
     }
-    return DEFAULT_PAYMENT_SETTINGS.planPriceKz;
+    const data = snap.data();
+    const rawVitalicio = Number(data?.planPriceKz);
+    const rawMensal = Number(data?.monthlyPlanPriceKz);
+    const rawLimit = Number(data?.monthlyPlanLimit);
+
+    const resolved: PlanPricingConfig = {
+      planPriceKz:
+        Number.isFinite(rawVitalicio) && rawVitalicio >= 0
+          ? Math.round(rawVitalicio)
+          : DEFAULT_PAYMENT_SETTINGS.planPriceKz,
+      monthlyPlanPriceKz:
+        Number.isFinite(rawMensal) && rawMensal >= 0
+          ? Math.round(rawMensal)
+          : DEFAULT_PAYMENT_SETTINGS.monthlyPlanPriceKz,
+      monthlyPlanLimit:
+        Number.isFinite(rawLimit) && rawLimit >= 1 && rawLimit <= 1000
+          ? Math.round(rawLimit)
+          : DEFAULT_PAYMENT_SETTINGS.monthlyPlanLimit,
+    };
+    cachePublicPlanConfig(resolved);
+    return resolved;
   } catch (error) {
     // Public fallback on unprovisioned doc/offline read so landing price remains visible
     console.warn('Public plan read fallback:', error instanceof Error ? error.message : String(error));
     void path;
-    return DEFAULT_PAYMENT_SETTINGS.planPriceKz;
+    return {
+      planPriceKz: DEFAULT_PAYMENT_SETTINGS.planPriceKz,
+      monthlyPlanPriceKz: DEFAULT_PAYMENT_SETTINGS.monthlyPlanPriceKz,
+      monthlyPlanLimit: DEFAULT_PAYMENT_SETTINGS.monthlyPlanLimit,
+    };
   }
+}
+
+export async function fetchPublicPlanPrice(): Promise<number> {
+  const cfg = await fetchPublicPlanConfig();
+  return cfg.planPriceKz;
 }
 
 export async function fetchPaymentSettings(): Promise<PaymentSettings> {
@@ -196,11 +304,30 @@ export async function fetchPaymentSettings(): Promise<PaymentSettings> {
     const snap = await getDoc(doc(db, 'settings', 'payment'));
     if (!snap.exists()) return { ...DEFAULT_PAYMENT_SETTINGS };
     const d = snap.data();
+    const resolvedPrice =
+      Number.isFinite(Number(d.planPriceKz)) && Number(d.planPriceKz) >= 0
+        ? Math.round(Number(d.planPriceKz))
+        : DEFAULT_PAYMENT_SETTINGS.planPriceKz;
+    const resolvedMonthlyPrice =
+      Number.isFinite(Number(d.monthlyPlanPriceKz)) && Number(d.monthlyPlanPriceKz) >= 0
+        ? Math.round(Number(d.monthlyPlanPriceKz))
+        : DEFAULT_PAYMENT_SETTINGS.monthlyPlanPriceKz;
+    const resolvedMonthlyLimit =
+      Number.isFinite(Number(d.monthlyPlanLimit)) &&
+      Number(d.monthlyPlanLimit) >= 1 &&
+      Number(d.monthlyPlanLimit) <= 1000
+        ? Math.round(Number(d.monthlyPlanLimit))
+        : DEFAULT_PAYMENT_SETTINGS.monthlyPlanLimit;
+
+    cachePublicPlanConfig({
+      planPriceKz: resolvedPrice,
+      monthlyPlanPriceKz: resolvedMonthlyPrice,
+      monthlyPlanLimit: resolvedMonthlyLimit,
+    });
     return {
-      planPriceKz:
-        Number.isFinite(Number(d.planPriceKz)) && Number(d.planPriceKz) >= 0
-          ? Math.round(Number(d.planPriceKz))
-          : DEFAULT_PAYMENT_SETTINGS.planPriceKz,
+      planPriceKz: resolvedPrice,
+      monthlyPlanPriceKz: resolvedMonthlyPrice,
+      monthlyPlanLimit: resolvedMonthlyLimit,
       iban: clampString(d.iban, 80) || DEFAULT_PAYMENT_SETTINGS.iban,
       ibanHolder: clampString(d.ibanHolder, 140) || DEFAULT_PAYMENT_SETTINGS.ibanHolder,
       bankName: clampString(d.bankName, 100) || DEFAULT_PAYMENT_SETTINGS.bankName,
@@ -222,6 +349,14 @@ export async function fetchPaymentSettings(): Promise<PaymentSettings> {
 export async function savePaymentSettings(next: PaymentSettings): Promise<PaymentSettings> {
   const sanitized: PaymentSettings = {
     planPriceKz: Math.max(0, Math.min(50_000_000, Math.round(Number(next.planPriceKz) || 0))),
+    monthlyPlanPriceKz: Math.max(
+      0,
+      Math.min(50_000_000, Math.round(Number(next.monthlyPlanPriceKz) || DEFAULT_PAYMENT_SETTINGS.monthlyPlanPriceKz)),
+    ),
+    monthlyPlanLimit: Math.max(
+      1,
+      Math.min(1000, Math.round(Number(next.monthlyPlanLimit) || DEFAULT_PAYMENT_SETTINGS.monthlyPlanLimit)),
+    ),
     iban: clampString(next.iban, 80),
     ibanHolder: clampString(next.ibanHolder, 140),
     bankName: clampString(next.bankName, 100),
@@ -239,7 +374,14 @@ export async function savePaymentSettings(next: PaymentSettings): Promise<Paymen
     });
     await setDoc(doc(db, 'settings', 'public_plan'), {
       planPriceKz: sanitized.planPriceKz,
+      monthlyPlanPriceKz: sanitized.monthlyPlanPriceKz,
+      monthlyPlanLimit: sanitized.monthlyPlanLimit,
       updatedAt: serverTimestamp(),
+    });
+    cachePublicPlanConfig({
+      planPriceKz: sanitized.planPriceKz,
+      monthlyPlanPriceKz: sanitized.monthlyPlanPriceKz,
+      monthlyPlanLimit: sanitized.monthlyPlanLimit,
     });
     return sanitized;
   } catch (error) {
@@ -254,9 +396,14 @@ export interface FirestoreUserProfile {
   email: string;
   displayName: string;
   phone: string;
-  authProvider: 'google' | 'email';
+  authProvider: 'google' | 'apple' | 'email';
+  profileCompleted: boolean;
   role: 'user' | 'admin';
   approvalStatus: 'pendente' | 'aprovado' | 'arquivado';
+  planTier: PlanTier;
+  requestedPlanTier: PlanTier | null;
+  planExpiresAt: string | null;
+  generationsUsed: number;
   selectedPaymentMethod: PaymentMethod | null;
   paymentConfirmedAt: string | null;
   paymentReference: string;
@@ -281,15 +428,34 @@ function mapUserDoc(uid: string, d: DocumentData): FirestoreUserProfile {
         ? 'arquivado'
         : 'pendente';
 
+  const displayName = clampString(d.displayName, 120);
+  const phone = clampString(d.phone, 32);
+  const authProvider: 'google' | 'apple' | 'email' =
+    d.authProvider === 'apple' ? 'apple' : d.authProvider === 'email' ? 'email' : 'google';
+  const profileCompleted =
+    typeof d.profileCompleted === 'boolean'
+      ? d.profileCompleted
+      : Boolean(displayName && phone);
+
+  const planTier = resolveEffectivePlanTier(d.planTier, approvalStatus);
+  const requestedPlanTier = isValidPlanTier(d.requestedPlanTier) ? d.requestedPlanTier : null;
+  const planExpiresAt = d.planExpiresAt ? String(d.planExpiresAt) : null;
+  const generationsUsed = Math.max(0, Math.round(Number(d.generationsUsed) || 0));
+
   return {
     id: numericId,
     uid,
     email: clampString(d.email, 160),
-    displayName: clampString(d.displayName, 120),
-    phone: clampString(d.phone, 32),
-    authProvider: d.authProvider === 'email' ? 'email' : 'google',
+    displayName,
+    phone,
+    authProvider,
+    profileCompleted,
     role: d.role === 'admin' ? 'admin' : 'user',
     approvalStatus,
+    planTier,
+    requestedPlanTier,
+    planExpiresAt,
+    generationsUsed,
     selectedPaymentMethod: isValidPaymentMethod(methodRaw) ? methodRaw : null,
     paymentConfirmedAt: d.paymentConfirmedAt ? String(d.paymentConfirmedAt) : null,
     paymentReference: clampString(d.paymentReference, 120),
@@ -306,7 +472,7 @@ function mapUserDoc(uid: string, d: DocumentData): FirestoreUserProfile {
 
 export async function ensureMyUserProfile(): Promise<FirestoreUserProfile> {
   const user = auth.currentUser;
-  if (!user) throw new Error('Faça login com Google para acessar sua conta.');
+  if (!user) throw new Error('Faça login com Google, Apple ou E-mail para acessar sua conta.');
   const uid = user.uid;
   const path = `users/${uid}`;
   const ref = doc(db, 'users', uid);
@@ -318,14 +484,21 @@ export async function ensureMyUserProfile(): Promise<FirestoreUserProfile> {
     }
 
     const bootstrappedAdmin = isCurrentUserBootstrappedAdmin();
+    const provider = detectFirebaseAuthProvider(user);
+    const initialTier: PlanTier = bootstrappedAdmin ? 'vitalicio_3500' : 'mensal_1000';
     const initialDoc = {
       uid,
       email: clampString(user.email, 160) || 'usuario@local',
       displayName: clampString(user.displayName, 120),
       phone: '',
-      authProvider: 'google' as const,
+      authProvider: provider,
+      profileCompleted: bootstrappedAdmin || provider === 'email',
       role: bootstrappedAdmin ? ('admin' as const) : ('user' as const),
       approvalStatus: bootstrappedAdmin ? ('aprovado' as const) : ('pendente' as const),
+      planTier: initialTier,
+      requestedPlanTier: initialTier,
+      planExpiresAt: null,
+      generationsUsed: 0,
       selectedPaymentMethod: '',
       paymentReference: '',
       driveFolderId: '',
@@ -343,18 +516,72 @@ export async function ensureMyUserProfile(): Promise<FirestoreUserProfile> {
   }
 }
 
+export async function saveRegisteredEmailUserProfile(params: {
+  displayName: string;
+  phone: string;
+}): Promise<FirestoreUserProfile> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sessão inválida. Tente novamente.');
+  const uid = user.uid;
+  const path = `users/${uid}`;
+  const ref = doc(db, 'users', uid);
+  const cleanName = clampString(params.displayName, 120);
+  const cleanPhone = clampString(params.phone, 32);
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        displayName: cleanName,
+        phone: cleanPhone,
+        profileCompleted: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        uid,
+        email: clampString(user.email, 160) || 'usuario@local',
+        displayName: cleanName,
+        phone: cleanPhone,
+        authProvider: 'email' as const,
+        profileCompleted: true,
+        role: 'user' as const,
+        approvalStatus: 'pendente' as const,
+        planTier: 'mensal_1000' as const,
+        requestedPlanTier: 'mensal_1000' as const,
+        planExpiresAt: null,
+        generationsUsed: 0,
+        selectedPaymentMethod: '',
+        paymentReference: '',
+        driveFolderId: '',
+        pwaInstalled: false,
+        pwaPlatform: 'desconhecido',
+        pwaNotificationsEnabled: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const latest = await getDoc(ref);
+    if (!latest.exists()) throw new Error('Perfil não encontrado após cadastro.');
+    return mapUserDoc(uid, latest.data());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function completeMyProfile(
   displayName: string,
   phone: string,
 ): Promise<FirestoreUserProfile> {
   const user = auth.currentUser;
-  if (!user) throw new Error('Sessão expirada. Entre novamente com Google.');
+  if (!user) throw new Error('Sessão expirada. Entre novamente.');
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   try {
     await updateDoc(ref, {
       displayName: clampString(displayName, 120),
       phone: clampString(phone, 32),
+      profileCompleted: true,
       updatedAt: serverTimestamp(),
     });
     const snap = await getDoc(ref);
@@ -368,38 +595,70 @@ export async function completeMyProfile(
 export async function confirmMyPayment(
   method: PaymentMethod,
   settings: PaymentSettings,
+  selectedPlanTier: PlanTier = 'mensal_1000',
 ): Promise<{
   profile: FirestoreUserProfile;
   whatsappUrl: string;
   whatsappMessage: string;
 }> {
   const user = auth.currentUser;
-  if (!user) throw new Error('Sessão expirada. Entre novamente com Google.');
+  if (!user) throw new Error('Sessão expirada. Entre novamente.');
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   const confirmedAt = new Date().toISOString();
+  const safeTier: PlanTier = selectedPlanTier === 'vitalicio_3500' ? 'vitalicio_3500' : 'mensal_1000';
   const paymentReference = `HS-${method.slice(0, 3).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
 
   try {
-    await updateDoc(ref, {
+    const existingSnap = await getDoc(ref);
+    const alreadyApproved = existingSnap.exists() && existingSnap.data()?.approvalStatus === 'aprovado';
+
+    const updatePayload: Record<string, unknown> = {
+      requestedPlanTier: safeTier,
       selectedPaymentMethod: method,
       paymentConfirmedAt: confirmedAt,
       paymentReference,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (!alreadyApproved) {
+      updatePayload.planTier = safeTier;
+    }
+
+    await updateDoc(ref, updatePayload);
     const snap = await getDoc(ref);
     if (!snap.exists()) throw new Error('Perfil não encontrado.');
     const profile = mapUserDoc(user.uid, snap.data());
+    const chosenPrice = getPlanPriceForTier(safeTier, settings);
     const whatsappMessage = buildWhatsAppPaymentMessage({
       displayName: profile.displayName || user.displayName || 'Cliente',
       phone: profile.phone,
       email: profile.email,
       method,
-      planPriceKz: settings.planPriceKz,
+      planPriceKz: chosenPrice,
+      planTier: safeTier,
+      monthlyPlanLimit: settings.monthlyPlanLimit,
       referenceEntityName: settings.referenceEntityName,
     });
     const whatsappUrl = buildWhatsAppPaymentUrl(settings.whatsappSupportNumber, whatsappMessage);
     return { profile, whatsappUrl, whatsappMessage };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function incrementMyGenerationCount(): Promise<number> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sessão expirada.');
+  const path = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  try {
+    await updateDoc(ref, {
+      generationsUsed: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return 1;
+    return Math.max(0, Math.round(Number(snap.data()?.generationsUsed) || 0));
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -626,7 +885,12 @@ export async function listAdminBootstrap(): Promise<{
       displayName: p.displayName,
       phone: p.phone,
       authProvider: p.authProvider,
+      profileCompleted: p.profileCompleted,
       approvalStatus: p.approvalStatus,
+      planTier: p.planTier,
+      requestedPlanTier: p.requestedPlanTier,
+      planExpiresAt: p.planExpiresAt,
+      generationsUsed: p.generationsUsed,
       selectedPaymentMethod: p.selectedPaymentMethod,
       paymentConfirmedAt: p.paymentConfirmedAt,
       role: p.role,
@@ -646,23 +910,91 @@ export async function listAdminBootstrap(): Promise<{
 export async function toggleAdminUserApproval(
   userId: number,
   nextStatus: 'pendente' | 'aprovado' | 'arquivado',
-  billing?: { amountKz?: number; paymentMethod?: PaymentMethod },
+  billing?: {
+    amountKz?: number;
+    paymentMethod?: PaymentMethod;
+    planTier?: PlanTier;
+    resetQuota?: boolean;
+  },
 ): Promise<void> {
   const uid = resolveUserUid(userId);
   if (!uid) throw new Error('Usuário não encontrado. Atualize a lista.');
   const path = `users/${uid}`;
   try {
-    await updateDoc(doc(db, 'users', uid), {
+    const updateData: Record<string, unknown> = {
       approvalStatus: nextStatus,
       updatedAt: serverTimestamp(),
-    });
+    };
+    const chosenTier: PlanTier = billing?.planTier ?? 'vitalicio_3500';
+    if (nextStatus === 'aprovado') {
+      updateData.planTier = chosenTier;
+      updateData.requestedPlanTier = chosenTier;
+      updateData.planExpiresAt = computePlanExpiresAtIso(chosenTier);
+      if (chosenTier === 'mensal_1000' && billing?.resetQuota !== false) {
+        updateData.generationsUsed = 0;
+      }
+    }
+
+    await updateDoc(doc(db, 'users', uid), updateData);
     if (nextStatus === 'aprovado' && billing && Number.isFinite(billing.amountKz)) {
+      const planNote =
+        chosenTier === 'mensal_1000'
+          ? 'Aprovação · Plano Mensal (1 mês)'
+          : 'Aprovação · Plano Vitalício (Ilimitado)';
       await addDoc(collection(db, 'billing_entries'), {
         userId: uid,
         amountKz: Math.max(0, Math.min(50_000_000, Math.round(billing.amountKz ?? 0))),
         paymentMethod: billing.paymentMethod ?? 'multicaixa_express',
         source: 'aprovacao_admin',
-        notes: 'Aprovação manual de acesso',
+        notes: planNote,
+        paidAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateAdminUserPlan(
+  userId: number,
+  params: {
+    planTier: PlanTier;
+    renewCycle?: boolean;
+    amountKz?: number;
+    paymentMethod?: PaymentMethod;
+  },
+): Promise<void> {
+  const uid = resolveUserUid(userId);
+  if (!uid) throw new Error('Usuário não encontrado. Atualize a lista.');
+  const path = `users/${uid}`;
+  const chosenTier: PlanTier = params.planTier === 'vitalicio_3500' ? 'vitalicio_3500' : 'mensal_1000';
+  try {
+    const updateData: Record<string, unknown> = {
+      approvalStatus: 'aprovado',
+      planTier: chosenTier,
+      requestedPlanTier: chosenTier,
+      planExpiresAt: computePlanExpiresAtIso(chosenTier),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.renewCycle) {
+      updateData.generationsUsed = 0;
+    }
+    await updateDoc(doc(db, 'users', uid), updateData);
+
+    if (params.amountKz !== undefined && Number.isFinite(params.amountKz) && params.amountKz > 0) {
+      const notes =
+        chosenTier === 'mensal_1000'
+          ? params.renewCycle
+            ? 'Renovação · Plano Mensal (1 mês)'
+            : 'Ajuste · Plano Mensal'
+          : 'Upgrade/Ativação · Plano Vitalício';
+      await addDoc(collection(db, 'billing_entries'), {
+        userId: uid,
+        amountKz: Math.max(0, Math.min(50_000_000, Math.round(params.amountKz))),
+        paymentMethod: params.paymentMethod ?? 'multicaixa_express',
+        source: chosenTier === 'vitalicio_3500' ? 'upgrade_vitalicio' : 'renovacao_mensal',
+        notes,
         paidAt: serverTimestamp(),
         createdAt: serverTimestamp(),
       });
@@ -860,7 +1192,7 @@ export interface RecordDownloadInput {
 
 export async function recordDownloadEvent(input: RecordDownloadInput): Promise<void> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user) return;
   const path = 'download_events';
   const format: DownloadFormat = isValidDownloadFormat(input.format) ? input.format : 'pdf_a3';
   const payload = {

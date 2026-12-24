@@ -17,6 +17,13 @@ import {
   type DownloadEventRecord,
   type DownloadFormat,
 } from '../logic/downloadHistory.ts';
+import {
+  formatShortPlanDate,
+  getPlanPriceForTier,
+  getPlanQuotaStatus,
+  PLAN_DEFAULTS,
+  type PlanTier,
+} from '../logic/plans.ts';
 
 function escapeHtml(value: string): string {
   return value
@@ -33,7 +40,12 @@ export interface AdminUserRow {
   displayName: string;
   phone: string;
   authProvider?: string;
+  profileCompleted?: boolean;
   approvalStatus: 'pendente' | 'aprovado' | 'arquivado';
+  planTier?: PlanTier;
+  requestedPlanTier?: PlanTier | null;
+  planExpiresAt?: string | null;
+  generationsUsed?: number;
   selectedPaymentMethod: PaymentMethod | string | null;
   paymentConfirmedAt: string | null;
   role: string;
@@ -114,7 +126,16 @@ export interface AdminViewCallbacks {
   onToggleUserApproval: (
     user: AdminUserRow,
     nextStatus: 'pendente' | 'aprovado' | 'arquivado',
-    billing?: { amountKz: number; paymentMethod: PaymentMethod },
+    billing?: { amountKz: number; paymentMethod: PaymentMethod; planTier?: PlanTier },
+  ) => Promise<void>;
+  onUpdateUserPlan?: (
+    user: AdminUserRow,
+    params: {
+      planTier: PlanTier;
+      renewCycle: boolean;
+      amountKz: number;
+      paymentMethod: PaymentMethod;
+    },
   ) => Promise<void>;
   onDeleteArchivedUser: (user: AdminUserRow) => Promise<void>;
   onCreateManualUser: (payload: {
@@ -220,6 +241,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     | 'create_user'
     | 'reset_password'
     | 'approve_user'
+    | 'change_plan'
     | 'delete_archived' = 'none';
   let targetUser: AdminUserRow | null = null;
 
@@ -455,23 +477,52 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         u.selectedPaymentMethod && isValidPaymentMethod(u.selectedPaymentMethod)
           ? u.selectedPaymentMethod
           : 'multicaixa_express';
+      const defaultTier: PlanTier =
+        u.requestedPlanTier === 'vitalicio_3500' || u.planTier === 'vitalicio_3500'
+          ? 'vitalicio_3500'
+          : 'mensal_1000';
+      const initialPrice = getPlanPriceForTier(defaultTier, currentState.paymentSettings);
 
       const h = document.createElement('h3');
       h.className = 'font-display text-lg font-bold text-[#1D232A]';
       h.textContent = 'Aprovar e Registrar Pagamento';
       const p = document.createElement('p');
       p.className = 'text-xs text-[#606B76]';
-      p.textContent = `Confirme o valor recebido de ${u.displayName || u.email} para liberar o estúdio e entrar no Faturamento.`;
+      p.textContent = `Confirme o plano e o valor recebido de ${u.displayName || u.email} para liberar o estúdio e lançar no Faturamento.`;
 
       const form = document.createElement('form');
       form.className = 'space-y-3';
+
+      const planBox = document.createElement('div');
+      const planLbl = document.createElement('label');
+      planLbl.htmlFor = 'adm-app-plan';
+      planLbl.className = 'block text-xs font-semibold text-[#2E3740]';
+      planLbl.textContent = 'Plano Contratado';
+      const planSel = document.createElement('select');
+      planSel.id = 'adm-app-plan';
+      planSel.className =
+        'mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-sm text-[#1D232A]';
+      const mPrice = currentState.paymentSettings.monthlyPlanPriceKz ?? PLAN_DEFAULTS.monthlyPriceKz;
+      const mLimit = currentState.paymentSettings.monthlyPlanLimit ?? PLAN_DEFAULTS.monthlyLimit;
+      const lPrice = currentState.paymentSettings.planPriceKz ?? PLAN_DEFAULTS.lifetimePriceKz;
+      planSel.innerHTML = `
+        <option value="mensal_1000" ${defaultTier === 'mensal_1000' ? 'selected' : ''}>Plano Mensal — ${formatKwanza(mPrice)} (30 dias · ${mLimit} plantas)</option>
+        <option value="vitalicio_3500" ${defaultTier === 'vitalicio_3500' ? 'selected' : ''}>Plano Vitalício — ${formatKwanza(lPrice)} (Ilimitado)</option>
+      `;
+      planBox.append(planLbl, planSel);
+
       const amtF = makeInput(
         'adm-app-amt',
         'Valor confirmado (Kz)',
         'number',
-        String(currentState.paymentSettings.planPriceKz),
-        String(currentState.paymentSettings.planPriceKz),
+        String(initialPrice),
+        String(initialPrice),
       );
+      planSel.addEventListener('change', () => {
+        const tier = planSel.value === 'vitalicio_3500' ? 'vitalicio_3500' : 'mensal_1000';
+        amtF.inp.value = String(getPlanPriceForTier(tier, currentState.paymentSettings));
+      });
+
       const methBox = document.createElement('div');
       const methLbl = document.createElement('label');
       methLbl.htmlFor = 'adm-app-method';
@@ -504,13 +555,139 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       submitBtn.textContent = 'Confirmar e Liberar';
       btnRow.append(cancelBtn, submitBtn);
 
-      form.append(amtF.box, methBox, btnRow);
+      form.append(planBox, amtF.box, methBox, btnRow);
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const chosenTier: PlanTier =
+          planSel.value === 'vitalicio_3500' ? 'vitalicio_3500' : 'mensal_1000';
         submitBtn.disabled = true;
         submitBtn.textContent = 'Aprovando...';
         await callbacks.onToggleUserApproval(u, 'aprovado', {
-          amountKz: Number(amtF.inp.value) || currentState.paymentSettings.planPriceKz,
+          amountKz: Number(amtF.inp.value) || getPlanPriceForTier(chosenTier, currentState.paymentSettings),
+          paymentMethod: methSel.value as PaymentMethod,
+          planTier: chosenTier,
+        });
+        submitBtn.disabled = false;
+        closeModal();
+      });
+
+      card.append(h, p, form);
+    } else if (modalMode === 'change_plan' && targetUser) {
+      const u = targetUser;
+      const defaultMethod: PaymentMethod =
+        u.selectedPaymentMethod && isValidPaymentMethod(u.selectedPaymentMethod)
+          ? u.selectedPaymentMethod
+          : 'multicaixa_express';
+      const suggestedTier: PlanTier =
+        u.requestedPlanTier === 'vitalicio_3500' || u.planTier === 'vitalicio_3500'
+          ? 'vitalicio_3500'
+          : 'mensal_1000';
+      const suggestedAmount =
+        u.requestedPlanTier === 'vitalicio_3500' && u.planTier === 'mensal_1000'
+          ? getPlanPriceForTier('vitalicio_3500', currentState.paymentSettings)
+          : u.planTier === 'mensal_1000'
+            ? getPlanPriceForTier('mensal_1000', currentState.paymentSettings)
+            : 0;
+
+      const h = document.createElement('h3');
+      h.className = 'font-display text-lg font-bold text-[#1D232A]';
+      h.textContent = 'Gerir Plano do Cliente';
+      const p = document.createElement('p');
+      p.className = 'text-xs text-[#606B76]';
+      p.textContent = `Atualize para o Plano Vitalício ou renove o ciclo mensal de ${u.displayName || u.email}.`;
+
+      const form = document.createElement('form');
+      form.className = 'space-y-3';
+
+      const planBox = document.createElement('div');
+      const planLbl = document.createElement('label');
+      planLbl.htmlFor = 'adm-chg-plan';
+      planLbl.className = 'block text-xs font-semibold text-[#2E3740]';
+      planLbl.textContent = 'Plano';
+      const planSel = document.createElement('select');
+      planSel.id = 'adm-chg-plan';
+      planSel.className =
+        'mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-sm text-[#1D232A]';
+      const mPrice = currentState.paymentSettings.monthlyPlanPriceKz ?? PLAN_DEFAULTS.monthlyPriceKz;
+      const mLimit = currentState.paymentSettings.monthlyPlanLimit ?? PLAN_DEFAULTS.monthlyLimit;
+      const lPrice = currentState.paymentSettings.planPriceKz ?? PLAN_DEFAULTS.lifetimePriceKz;
+      planSel.innerHTML = `
+        <option value="mensal_1000" ${suggestedTier === 'mensal_1000' ? 'selected' : ''}>Plano Mensal — ${formatKwanza(mPrice)} (30 dias · ${mLimit} plantas)</option>
+        <option value="vitalicio_3500" ${suggestedTier === 'vitalicio_3500' ? 'selected' : ''}>Plano Vitalício — ${formatKwanza(lPrice)} (Ilimitado)</option>
+      `;
+      planBox.append(planLbl, planSel);
+
+      const renewRow = document.createElement('label');
+      renewRow.className = 'flex items-center gap-2 rounded-lg border border-[#EAE5DA] bg-[#FAF8F3] px-3 py-2.5 text-xs text-[#2E3740] cursor-pointer';
+      const renewCb = document.createElement('input');
+      renewCb.type = 'checkbox';
+      renewCb.checked = suggestedTier === 'mensal_1000';
+      renewCb.className = 'h-4 w-4 accent-[#165B68]';
+      const renewText = document.createElement('span');
+      renewText.textContent = 'Renovar ciclo (+30 dias e zerar contagem de gerações)';
+      renewRow.append(renewCb, renewText);
+
+      const amtF = makeInput(
+        'adm-chg-amt',
+        'Valor a lançar no Faturamento (Kz, 0 para não lançar)',
+        'number',
+        String(suggestedAmount),
+        String(suggestedAmount),
+        false,
+      );
+      planSel.addEventListener('change', () => {
+        const tier = planSel.value === 'vitalicio_3500' ? 'vitalicio_3500' : 'mensal_1000';
+        amtF.inp.value = String(getPlanPriceForTier(tier, currentState.paymentSettings));
+        renewCb.checked = tier === 'mensal_1000';
+      });
+
+      const methBox = document.createElement('div');
+      const methLbl = document.createElement('label');
+      methLbl.htmlFor = 'adm-chg-method';
+      methLbl.className = 'block text-xs font-semibold text-[#2E3740]';
+      methLbl.textContent = 'Método de Pagamento';
+      const methSel = document.createElement('select');
+      methSel.id = 'adm-chg-method';
+      methSel.className =
+        'mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-sm text-[#1D232A]';
+      methSel.innerHTML = `
+        <option value="multicaixa_express" ${defaultMethod === 'multicaixa_express' ? 'selected' : ''}>Multicaixa Express</option>
+        <option value="transferencia_iban" ${defaultMethod === 'transferencia_iban' ? 'selected' : ''}>Transferência (IBAN)</option>
+        <option value="referencia" ${defaultMethod === 'referencia' ? 'selected' : ''}>Pagamento por Referência</option>
+      `;
+      methBox.append(methLbl, methSel);
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'flex items-center justify-end gap-2 pt-2';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className =
+        'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] normal-case';
+      cancelBtn.textContent = 'Cancelar';
+      cancelBtn.addEventListener('click', closeModal);
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className =
+        'min-h-[44px] rounded-lg bg-[#165B68] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case';
+      submitBtn.textContent = 'Aplicar Plano';
+      btnRow.append(cancelBtn, submitBtn);
+
+      form.append(planBox, renewRow, amtF.box, methBox, btnRow);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!callbacks.onUpdateUserPlan) {
+          closeModal();
+          return;
+        }
+        const chosenTier: PlanTier =
+          planSel.value === 'vitalicio_3500' ? 'vitalicio_3500' : 'mensal_1000';
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'A guardar...';
+        await callbacks.onUpdateUserPlan(u, {
+          planTier: chosenTier,
+          renewCycle: renewCb.checked,
+          amountKz: Math.max(0, Math.round(Number(amtF.inp.value) || 0)),
           paymentMethod: methSel.value as PaymentMethod,
         });
         submitBtn.disabled = false;
@@ -822,8 +999,33 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         nm.textContent = u.displayName || u.email;
         const prov = document.createElement('span');
         prov.className = 'font-mono-tech text-[10px] uppercase text-[#64707C]';
-        prov.textContent = u.authProvider === 'email' ? 'E-mail' : 'Google';
+        prov.textContent =
+          u.authProvider === 'apple'
+            ? 'Apple'
+            : u.authProvider === 'email'
+              ? 'E-mail'
+              : 'Google';
         topRow.append(nm, prov);
+
+        if (u.profileCompleted === false) {
+          const profTag = document.createElement('span');
+          profTag.className =
+            'rounded-md bg-[#FFF5E8] border border-[#E7CFAF] px-2 py-0.5 text-[10px] font-semibold text-[#9A5A16]';
+          profTag.textContent = 'Falta nome/telefone';
+          topRow.append(profTag);
+        }
+
+        if (
+          u.approvalStatus === 'aprovado' &&
+          u.planTier === 'mensal_1000' &&
+          u.requestedPlanTier === 'vitalicio_3500'
+        ) {
+          const upgTag = document.createElement('span');
+          upgTag.className =
+            'rounded-md bg-[#EEF6F8] border border-[#BFD9DF] px-2 py-0.5 text-[10px] font-semibold text-[#165B68]';
+          upgTag.textContent = 'Pediu Upgrade Vitalício';
+          topRow.append(upgTag);
+        }
 
         const contact = document.createElement('div');
         contact.className = 'flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[#55606B]';
@@ -858,7 +1060,32 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           u.selectedPaymentMethod && isValidPaymentMethod(u.selectedPaymentMethod)
             ? PAYMENT_METHOD_LABELS[u.selectedPaymentMethod]
             : 'Método não informado';
-        pay.textContent = `${mLabel} · ${formatTimestamp(u.paymentConfirmedAt)}`;
+
+        const activeTier: PlanTier = u.planTier ?? 'mensal_1000';
+        const reqTier: PlanTier = u.requestedPlanTier ?? activeTier;
+        const limit = currentState.paymentSettings.monthlyPlanLimit ?? PLAN_DEFAULTS.monthlyLimit;
+        let planDesc = '';
+        if (mode === 'pending' || mode === 'archived') {
+          const reqLabel =
+            reqTier === 'vitalicio_3500'
+              ? `Plano Vitalício (${formatKwanza(currentState.paymentSettings.planPriceKz)})`
+              : `Plano Mensal (${formatKwanza(currentState.paymentSettings.monthlyPlanPriceKz ?? PLAN_DEFAULTS.monthlyPriceKz)})`;
+          planDesc = `${reqLabel} · `;
+        } else {
+          const q = getPlanQuotaStatus({
+            role: u.role,
+            approvalStatus: u.approvalStatus,
+            planTier: activeTier,
+            planExpiresAt: u.planExpiresAt ?? null,
+            generationsUsed: u.generationsUsed ?? 0,
+            monthlyLimit: limit,
+          });
+          planDesc =
+            activeTier === 'vitalicio_3500'
+              ? 'Plano Vitalício · Ilimitado · '
+              : `Plano Mensal · ${q.used}/${limit} plantas${u.planExpiresAt ? ` (vence ${formatShortPlanDate(u.planExpiresAt)})` : ''}${q.reasonIfBlocked ? ' [EXPIRADO/ESGOTADO]' : ''} · `;
+        }
+        pay.textContent = `${planDesc}${mLabel} · ${formatTimestamp(u.paymentConfirmedAt)}`;
 
         info.append(topRow, contact, pay);
 
@@ -920,6 +1147,23 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
           btns.append(confirmBtn, restoreBtn, delBtn);
         } else {
+          const planBtn = document.createElement('button');
+          planBtn.type = 'button';
+          planBtn.className =
+            u.requestedPlanTier === 'vitalicio_3500' && u.planTier === 'mensal_1000'
+              ? 'min-h-[44px] rounded-lg bg-[#9A5A16] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#7D4912] normal-case whitespace-nowrap'
+              : 'min-h-[44px] rounded-lg border border-[#165B68] bg-white px-3.5 py-2 text-xs font-semibold text-[#165B68] hover:bg-[#EEF6F8] normal-case whitespace-nowrap';
+          planBtn.textContent =
+            u.requestedPlanTier === 'vitalicio_3500' && u.planTier === 'mensal_1000'
+              ? 'Liberar Vitalício'
+              : 'Gerir Plano';
+          planBtn.addEventListener('click', () => {
+            targetUser = u;
+            modalMode = 'change_plan';
+            render();
+          });
+          btns.append(planBtn);
+
           if (u.authProvider === 'email') {
             const pwdBtn = document.createElement('button');
             pwdBtn.type = 'button';
@@ -1001,9 +1245,23 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       return { box, input };
     };
 
+    const monthlyPriceField = makeField({
+      id: 'cfg-monthly-price',
+      label: 'Plano Mensal (Kz / 1 mês)',
+      type: 'number',
+      value: String(s.monthlyPlanPriceKz ?? PLAN_DEFAULTS.monthlyPriceKz),
+      placeholder: '1000',
+    });
+    const monthlyLimitField = makeField({
+      id: 'cfg-monthly-limit',
+      label: 'Limite de gerações (Plano Mensal)',
+      type: 'number',
+      value: String(s.monthlyPlanLimit ?? PLAN_DEFAULTS.monthlyLimit),
+      placeholder: '10',
+    });
     const priceField = makeField({
       id: 'cfg-plan-price',
-      label: 'Valor do Acesso Vitalício em Kwanzas (Kz)',
+      label: 'Plano Vitalício em Kwanzas (Kz)',
       type: 'number',
       value: String(s.planPriceKz),
       placeholder: '3500',
@@ -1057,6 +1315,10 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       placeholder: 'HABITA STUDIO TECNOLOGIA LDA',
     });
 
+    const rowPlans = document.createElement('div');
+    rowPlans.className = 'grid gap-3 sm:grid-cols-2';
+    rowPlans.append(monthlyPriceField.box, monthlyLimitField.box);
+
     const row1 = document.createElement('div');
     row1.className = 'grid gap-3 sm:grid-cols-2';
     row1.append(priceField.box, whatsappField.box);
@@ -1079,6 +1341,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     saveBtn.textContent = 'Salvar Configurações';
 
     form.append(
+      rowPlans,
       row1,
       ibanField.box,
       row2,
@@ -1095,10 +1358,14 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       'lg:col-span-5 rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 space-y-3 text-xs';
     previewCard.innerHTML = `
       <div class="font-mono-tech text-[11px] uppercase text-[#165B68]">Dados Ativos no App</div>
-      <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1.5">
-        <div class="font-semibold text-[#1D232A]">Preço de Lançamento</div>
+      <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-2">
+        <div class="font-semibold text-[#1D232A]">Planos &amp; Limites</div>
         <div class="flex items-center justify-between text-xs">
-          <span class="text-[#55606B]">Plano Acesso Vitalício</span>
+          <span class="text-[#55606B]">Plano Mensal (${s.monthlyPlanLimit ?? PLAN_DEFAULTS.monthlyLimit} plantas / 30 dias)</span>
+          <span class="font-mono-tech font-bold text-[#1D232A] tabular-nums">${formatKwanza(s.monthlyPlanPriceKz ?? PLAN_DEFAULTS.monthlyPriceKz)}</span>
+        </div>
+        <div class="flex items-center justify-between text-xs">
+          <span class="text-[#55606B]">Plano Vitalício (Ilimitado)</span>
           <span class="font-mono-tech font-bold text-[#165B68] tabular-nums">${formatKwanza(s.planPriceKz)}</span>
         </div>
       </div>
@@ -1127,6 +1394,8 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       e.preventDefault();
       const check = sanitizePaymentSettingsInput({
         planPriceKz: priceField.input.value,
+        monthlyPlanPriceKz: monthlyPriceField.input.value,
+        monthlyPlanLimit: monthlyLimitField.input.value,
         whatsappSupportNumber: whatsappField.input.value,
         iban: ibanField.input.value,
         ibanHolder: holderField.input.value,

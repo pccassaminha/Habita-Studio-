@@ -1,3 +1,5 @@
+import type { PlanTier } from './plans.ts';
+
 export type PaymentMethod = 'multicaixa_express' | 'transferencia_iban' | 'referencia';
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
@@ -8,6 +10,8 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
 
 export interface PaymentSettings {
   planPriceKz: number;
+  monthlyPlanPriceKz: number;
+  monthlyPlanLimit: number;
   iban: string;
   ibanHolder: string;
   bankName: string;
@@ -20,6 +24,8 @@ export interface PaymentSettings {
 
 export const DEFAULT_PAYMENT_SETTINGS: PaymentSettings = {
   planPriceKz: 3500,
+  monthlyPlanPriceKz: 1000,
+  monthlyPlanLimit: 10,
   iban: 'AO06 0040 0000 4829 1034 1015 8',
   ibanHolder: 'Habita Studio Angola, Lda',
   bankName: 'Banco BAI',
@@ -53,12 +59,25 @@ export function buildWhatsAppPaymentMessage(params: {
   email: string;
   method: PaymentMethod;
   planPriceKz: number;
+  planTier?: PlanTier;
+  monthlyPlanLimit?: number;
   referenceEntityName?: string;
 }): string {
   const formattedPrice = `${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 }).format(
     Math.round(params.planPriceKz),
   )} Kz`;
   const methodLabel = PAYMENT_METHOD_LABELS[params.method];
+  const tier: PlanTier = params.planTier === 'mensal_1000' ? 'mensal_1000' : 'vitalicio_3500';
+  const limit = Math.max(1, Math.round(Number(params.monthlyPlanLimit) || 10));
+  const planLine =
+    tier === 'mensal_1000'
+      ? `Plano: Plano Mensal (1 mês · até ${limit} plantas)`
+      : `Plano: Plano Vitalício (plantas ilimitadas · sem validade)`;
+  const valueLine =
+    tier === 'mensal_1000'
+      ? `Valor: ${formattedPrice} (assinatura mensal)`
+      : `Valor: ${formattedPrice} (pagamento único · acesso vitalício)`;
+
   const lines = [
     'Olá, suporte Habita Studio!',
     'Acabei de efetuar o pagamento do meu acesso e envio abaixo o meu comprovativo/talão:',
@@ -66,8 +85,9 @@ export function buildWhatsAppPaymentMessage(params: {
     `Nome: ${sanitizeLine(params.displayName, 120)}`,
     `Telefone: ${sanitizeLine(params.phone, 40)}`,
     `E-mail: ${sanitizeLine(params.email, 160)}`,
+    planLine,
     `Método escolhido: ${methodLabel}`,
-    `Valor: ${formattedPrice} (pagamento único · acesso vitalício)`,
+    valueLine,
   ];
   if (params.method === 'referencia' && params.referenceEntityName) {
     lines.push(`Entidade confirmada: ${sanitizeLine(params.referenceEntityName, 120)}`);
@@ -116,7 +136,45 @@ export function sanitizePaymentSettingsInput(
       : DEFAULT_PAYMENT_SETTINGS.planPriceKz;
 
   if (!Number.isFinite(parsedPrice) || parsedPrice < 500 || parsedPrice > 10_000_000) {
-    errors.planPriceKz = 'Informe um valor entre 500 Kz e 10.000.000 Kz.';
+    errors.planPriceKz = 'Informe um valor entre 500 Kz e 10.000.000 Kz para o Plano Vitalício.';
+  }
+
+  const hasMonthlyPrice = raw.monthlyPlanPriceKz !== undefined;
+  const parsedMonthlyPrice = hasMonthlyPrice
+    ? Number(raw.monthlyPlanPriceKz)
+    : DEFAULT_PAYMENT_SETTINGS.monthlyPlanPriceKz;
+  const monthlyPlanPriceKz =
+    Number.isFinite(parsedMonthlyPrice) &&
+    parsedMonthlyPrice >= 200 &&
+    parsedMonthlyPrice <= 10_000_000
+      ? Math.round(parsedMonthlyPrice)
+      : DEFAULT_PAYMENT_SETTINGS.monthlyPlanPriceKz;
+
+  if (
+    hasMonthlyPrice &&
+    (!Number.isFinite(parsedMonthlyPrice) ||
+      parsedMonthlyPrice < 200 ||
+      parsedMonthlyPrice > 10_000_000)
+  ) {
+    errors.monthlyPlanPriceKz = 'Informe um valor entre 200 Kz e 10.000.000 Kz para o Plano Mensal.';
+  }
+
+  const hasMonthlyLimit = raw.monthlyPlanLimit !== undefined;
+  const parsedMonthlyLimit = hasMonthlyLimit
+    ? Number(raw.monthlyPlanLimit)
+    : DEFAULT_PAYMENT_SETTINGS.monthlyPlanLimit;
+  const monthlyPlanLimit =
+    Number.isFinite(parsedMonthlyLimit) &&
+    parsedMonthlyLimit >= 1 &&
+    parsedMonthlyLimit <= 1000
+      ? Math.round(parsedMonthlyLimit)
+      : DEFAULT_PAYMENT_SETTINGS.monthlyPlanLimit;
+
+  if (
+    hasMonthlyLimit &&
+    (!Number.isFinite(parsedMonthlyLimit) || parsedMonthlyLimit < 1 || parsedMonthlyLimit > 1000)
+  ) {
+    errors.monthlyPlanLimit = 'O limite mensal de plantas deve estar entre 1 e 1000.';
   }
 
   const iban = sanitizeLine(raw.iban, 64);
@@ -164,6 +222,8 @@ export function sanitizePaymentSettingsInput(
     valid: Object.keys(errors).length === 0,
     data: {
       planPriceKz,
+      monthlyPlanPriceKz,
+      monthlyPlanLimit,
       iban,
       ibanHolder,
       bankName,

@@ -7,6 +7,8 @@ import {
   type WalkViewerPose,
 } from '../logic/walkTour.ts';
 
+import type { BackgroundPreset } from '../logic/studioBackdrop.ts';
+
 export type InteriorViewSubMode = 'walk' | 'interior' | 'top';
 
 function escapeHtml(value: string): string {
@@ -22,6 +24,7 @@ export interface WalkTourOverlayCallbacks {
   onSelectRoom: (roomId: string) => void;
   onSelectFloor: (floorIndex: number) => void;
   onChangeSubMode: (mode: InteriorViewSubMode) => void;
+  onChangeBackground: (preset: BackgroundPreset) => void;
   onToggleDimensions: () => void;
   onZoomBy: (delta: number) => void;
   onOpenMaquette: () => void;
@@ -34,6 +37,7 @@ export interface WalkTourRenderState {
   pose: WalkViewerPose;
   floorCount: number;
   subMode: InteriorViewSubMode;
+  background: BackgroundPreset;
   showDimensions: boolean;
 }
 
@@ -55,6 +59,7 @@ export function createWalkTourOverlay(
   let lastFloorIndex = -1;
   let lastSpecTitle = '';
   let lastSubMode: InteriorViewSubMode = 'walk';
+  let lastBackground: BackgroundPreset = 'padrao';
   let lastShowDims = false;
   let latestState: WalkTourRenderState | null = null;
 
@@ -265,11 +270,38 @@ export function createWalkTourOverlay(
       })
       .join('');
 
+    const bgControlsHtml = `
+      <div class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-1.5 py-0.5" role="group" aria-label="Cor de fundo 3D">
+        <span class="px-1 text-[10px] font-semibold text-[#5B6671] whitespace-nowrap">Fundo:</span>
+        <button type="button" data-walk-bg="padrao" title="Fundo padrão do estúdio" class="inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold normal-case whitespace-nowrap ${
+          state.background === 'padrao' ? 'bg-[#165B68] text-white' : 'bg-white text-[#2A323B] hover:bg-[#EFECE3]'
+        }">
+          <span class="inline-block h-2 w-2 rounded-full border border-[#C6BEB0] bg-[#EDEAE2]"></span>
+          Padrão
+        </button>
+        <button type="button" data-walk-bg="branco" title="Fundo branco" class="inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold normal-case whitespace-nowrap ${
+          state.background === 'branco' ? 'bg-[#165B68] text-white' : 'bg-white text-[#2A323B] hover:bg-[#EFECE3]'
+        }">
+          <span class="inline-block h-2 w-2 rounded-full border border-[#9AA4AE] bg-white"></span>
+          Branco
+        </button>
+        <button type="button" data-walk-bg="preto" title="Fundo preto" class="inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold normal-case whitespace-nowrap ${
+          state.background === 'preto' ? 'bg-[#1D232A] text-white' : 'bg-white text-[#2A323B] hover:bg-[#EFECE3]'
+        }">
+          <span class="inline-block h-2 w-2 rounded-full border border-[#4B5563] bg-[#090B0E]"></span>
+          Preto
+        </button>
+      </div>
+    `;
+
     bottomBarEl.innerHTML = `
       <div class="rounded-2xl border border-[#D4CFC4] bg-white/95 px-3 py-2.5 sm:px-4 sm:py-3 shadow-xl backdrop-blur-sm space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
           ${modeTabsHtml}
-          ${secondaryControlsHtml}
+          <div class="dock-scroll-x flex items-center gap-1.5 pb-0.5">
+            ${secondaryControlsHtml}
+            ${bgControlsHtml}
+          </div>
           <span class="hidden lg:inline text-[11px] text-[#5B6671]">${
             isWalk
               ? 'Arraste para olhar 360° · <strong>WASD</strong> / Joystick para andar'
@@ -281,6 +313,15 @@ export function createWalkTourOverlay(
         </div>
       </div>
     `;
+
+    bottomBarEl.querySelectorAll<HTMLButtonElement>('[data-walk-bg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextBg = btn.dataset.walkBg as BackgroundPreset;
+        if (nextBg === 'padrao' || nextBg === 'branco' || nextBg === 'preto') {
+          callbacks.onChangeBackground(nextBg);
+        }
+      });
+    });
 
     bottomBarEl.querySelectorAll<HTMLButtonElement>('[data-interior-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -335,6 +376,7 @@ export function createWalkTourOverlay(
       lastFloorIndex = state.pose.floorIndex;
       lastSpecTitle = state.spec.title;
       lastSubMode = state.subMode;
+      lastBackground = state.background;
       lastShowDims = state.showDimensions;
       renderTopBar(state);
       renderBottomBar(state);
@@ -349,6 +391,7 @@ export function createWalkTourOverlay(
         state.spec.title !== lastSpecTitle ||
         roomKey !== lastRoomKey ||
         state.subMode !== lastSubMode ||
+        state.background !== lastBackground ||
         state.showDimensions !== lastShowDims;
 
       if (changed) {
@@ -356,6 +399,7 @@ export function createWalkTourOverlay(
         lastFloorIndex = state.pose.floorIndex;
         lastSpecTitle = state.spec.title;
         lastSubMode = state.subMode;
+        lastBackground = state.background;
         lastShowDims = state.showDimensions;
         renderTopBar(state);
         renderBottomBar(state);

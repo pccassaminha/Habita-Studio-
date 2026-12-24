@@ -1,8 +1,14 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  getPlanQuotaStatus,
+  PLAN_DEFAULTS,
+  resolveEffectivePlanTier,
+} from './src/logic/plans.ts';
 import {
   extractAuthToken,
   requireAuth,
@@ -83,6 +89,118 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env['PORT'] || 3000);
 const isProduction = process.env['NODE_ENV'] === 'production';
+
+let firestoreConfig: { projectId?: string; firestoreDatabaseId?: string } = {};
+try {
+  const rawCfg = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
+  firestoreConfig = JSON.parse(rawCfg) as { projectId?: string; firestoreDatabaseId?: string };
+} catch {
+  // Optional if running without Firebase applet config
+}
+
+type FirestoreRestFields = Record<
+  string,
+  { stringValue?: string; integerValue?: string; doubleValue?: number; booleanValue?: boolean } | undefined
+>;
+
+async function verifyFloorplanAiAccess(
+  req: AuthRequest,
+): Promise<{ allowed: boolean; status?: number; error?: string }> {
+  const token = extractAuthToken(req);
+  const projectId = firestoreConfig.projectId;
+  const databaseId = firestoreConfig.firestoreDatabaseId || '(default)';
+
+  if (token && !isLocalSessionToken(token) && projectId && req.user?.uid) {
+    try {
+      const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+      const headers = { Authorization: `Bearer ${token}` };
+      const [userRes, planCfgRes] = await Promise.all([
+        fetch(`${base}/users/${encodeURIComponent(req.user.uid)}`, {
+          headers,
+          signal: AbortSignal.timeout(3500),
+        }),
+        fetch(`${base}/settings/public_plan`, {
+          headers,
+          signal: AbortSignal.timeout(3500),
+        }).catch(() => null),
+      ]);
+
+      if (userRes.ok) {
+        const userJson = (await userRes.json()) as { fields?: FirestoreRestFields };
+        const f = userJson.fields ?? {};
+        const role = f.role?.stringValue === 'admin' ? 'admin' : 'user';
+        const approvalRaw = f.approvalStatus?.stringValue;
+        const approvalStatus =
+          approvalRaw === 'aprovado'
+            ? 'aprovado'
+            : approvalRaw === 'arquivado'
+              ? 'arquivado'
+              : 'pendente';
+        const planTier = resolveEffectivePlanTier(f.planTier?.stringValue, approvalStatus);
+        const planExpiresAt = f.planExpiresAt?.stringValue ?? null;
+        const generationsUsed =
+          Number(f.generationsUsed?.integerValue ?? f.generationsUsed?.doubleValue ?? 0) || 0;
+
+        let monthlyLimit: number = PLAN_DEFAULTS.monthlyLimit;
+        if (planCfgRes && planCfgRes.ok) {
+          const cfgJson = (await planCfgRes.json()) as { fields?: FirestoreRestFields };
+          const limRaw = Number(
+            cfgJson.fields?.monthlyPlanLimit?.integerValue ??
+              cfgJson.fields?.monthlyPlanLimit?.doubleValue ??
+              PLAN_DEFAULTS.monthlyLimit,
+          );
+          if (Number.isFinite(limRaw) && limRaw > 0) monthlyLimit = limRaw;
+        }
+
+        const quota = getPlanQuotaStatus({
+          role,
+          approvalStatus,
+          planTier,
+          planExpiresAt,
+          generationsUsed,
+          monthlyLimit,
+        });
+
+        if (!quota.canGenerate) {
+          if (quota.reasonIfBlocked === 'expired') {
+            return {
+              allowed: false,
+              status: 403,
+              error:
+                'O seu Plano Mensal (1.000 Kz) expirou. Renove ou atualize para o Plano Vitalício para continuar.',
+            };
+          }
+          if (quota.reasonIfBlocked === 'limit_reached') {
+            return {
+              allowed: false,
+              status: 403,
+              error: `Atingiu o limite de ${monthlyLimit} plantas do Plano Mensal. Atualize para o Plano Vitalício para criar plantas ilimitadas!`,
+            };
+          }
+          return {
+            allowed: false,
+            status: 403,
+            error: 'Acesso disponível após aprovação do pagamento.',
+          };
+        }
+
+        return { allowed: true };
+      }
+    } catch {
+      // Fallback to local DB check below when Firestore REST is unreachable
+    }
+  }
+
+  const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+  if (me.role !== 'admin' && me.approvalStatus !== 'aprovado') {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Acesso disponível após aprovação do pagamento.',
+    };
+  }
+  return { allowed: true };
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env['GEMINI_API_KEY'];
@@ -935,9 +1053,9 @@ function registerRoutes() {
   // Server-side Gemini Intelligence (Approved Users or Admin Only)
   // =========================================================================
   app.post('/api/ai/floorplan', requireAuth, async (req: AuthRequest, res) => {
-    const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
-    if (me.role !== 'admin' && me.approvalStatus !== 'aprovado') {
-      res.status(403).json({ error: 'Acesso disponível após aprovação do pagamento.' });
+    const access = await verifyFloorplanAiAccess(req);
+    if (!access.allowed) {
+      res.status(access.status ?? 403).json({ error: access.error ?? 'Acesso negado.' });
       return;
     }
 
@@ -1114,9 +1232,9 @@ function registerRoutes() {
   });
 
   app.post('/api/ai/chat-floorplan', requireAuth, async (req: AuthRequest, res) => {
-    const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
-    if (me.role !== 'admin' && me.approvalStatus !== 'aprovado') {
-      res.status(403).json({ error: 'Acesso disponível após aprovação do pagamento.' });
+    const access = await verifyFloorplanAiAccess(req);
+    if (!access.allowed) {
+      res.status(access.status ?? 403).json({ error: access.error ?? 'Acesso negado.' });
       return;
     }
 
