@@ -228,6 +228,7 @@ export class HabitaUI {
   private paymentSettingsLoading = false;
   private totalProjectsCount = 0;
   private paymentSettings: PaymentSettings = { ...DEFAULT_PAYMENT_SETTINGS };
+  private paymentPollingTimer: number | null = null;
 
   private pwaGuideTab: 'android' | 'ios' = 'android';
   private pwaUpdateBannerDismissed = false;
@@ -556,7 +557,35 @@ export class HabitaUI {
     }, 4400);
   }
 
+  private startPaymentApprovalPolling() {
+    if (this.paymentPollingTimer !== null) return;
+    this.paymentPollingTimer = window.setInterval(async () => {
+      if (this.activePortal !== 'payments' || (this.serverApprovalStatus as string) === 'aprovado') {
+        this.stopPaymentApprovalPolling();
+        return;
+      }
+      const syncRes = await this.syncProfileFromServer();
+      if (syncRes.ok) {
+        if ((this.serverApprovalStatus as string) === 'aprovado' || this.getAccessGate() === 'approved') {
+          this.stopPaymentApprovalPolling();
+          this.showToast('Conta aprovada com sucesso! A redirecionar para o estúdio...');
+          this.routeByGate('floorplan');
+        } else {
+          this.refreshPaymentsView();
+        }
+      }
+    }, 5000);
+  }
+
+  private stopPaymentApprovalPolling() {
+    if (this.paymentPollingTimer !== null) {
+      window.clearInterval(this.paymentPollingTimer);
+      this.paymentPollingTimer = null;
+    }
+  }
+
   private resetServerProfileState() {
+    this.stopPaymentApprovalPolling();
     this.serverRole = 'user';
     this.serverDisplayName = '';
     this.serverPhone = '';
@@ -909,6 +938,15 @@ export class HabitaUI {
           onOpenStudio: () => this.setPortal('user', 'maquette'),
           onSignOut: () => {
             void this.handleSignOut();
+          },
+          onCheckApprovalStatus: async () => {
+            const syncRes = await this.syncProfileFromServer();
+            if (syncRes.ok && (this.serverApprovalStatus === 'aprovado' || this.getAccessGate() === 'approved')) {
+              this.showToast('Conta aprovada com sucesso! A redirecionar para o estúdio...');
+              this.routeByGate('floorplan');
+              return true;
+            }
+            return false;
           },
         });
         view.element.classList.add('hidden');
@@ -1705,6 +1743,11 @@ export class HabitaUI {
     const isHome = this.activePortal === 'home';
     const isCompleteProfile = this.activePortal === 'complete_profile';
     const isPayments = this.activePortal === 'payments';
+    if (isPayments && this.serverApprovalStatus === 'pendente') {
+      this.startPaymentApprovalPolling();
+    } else {
+      this.stopPaymentApprovalPolling();
+    }
     const isAdmin = this.activePortal === 'admin' && gate === 'admin';
     const isUser = this.activePortal === 'user';
 

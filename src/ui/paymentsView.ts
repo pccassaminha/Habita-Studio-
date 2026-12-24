@@ -2,6 +2,8 @@ import { formatKwanza } from '../logic/floorplan.ts';
 import {
   PAYMENT_METHOD_LABELS,
   buildWhatsAppDirectChatUrl,
+  buildWhatsAppPaymentMessage,
+  buildWhatsAppPaymentUrl,
   type PaymentMethod,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
@@ -18,6 +20,7 @@ export interface PaymentsViewCallbacks {
   onConfirmPayment: (method: PaymentMethod, planTier: PlanTier) => Promise<ConfirmPaymentResult>;
   onOpenStudio: () => void;
   onSignOut: () => void;
+  onCheckApprovalStatus?: () => Promise<boolean>;
 }
 
 export interface PaymentsViewState {
@@ -71,6 +74,8 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
   let lastWhatsAppMessage = '';
   let confirmError = '';
   let isSubmitting = false;
+  let showDetailsWhenAwaiting = false;
+  let isCheckingApproval = false;
 
   const copyValue = async (text: string, btn: HTMLButtonElement) => {
     const prev = btn.textContent;
@@ -293,6 +298,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       planExpiresAt,
       generationsUsed,
       quotaReason,
+      selectedPaymentMethod,
       paymentConfirmedAt,
       canAccessStudio,
     } = state;
@@ -424,6 +430,193 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       container.append(approvedBox);
       wrapper.append(container);
       return;
+    }
+
+    const isAwaitingApproval =
+      approvalStatus === 'pendente' && Boolean(paymentConfirmedAt || lastWhatsAppUrl);
+
+    if (isAwaitingApproval && !showDetailsWhenAwaiting) {
+      const pendingHero = document.createElement('div');
+      pendingHero.className =
+        'rounded-2xl border-2 border-[#165B68] bg-[#EEF6F8] p-6 sm:p-8 space-y-5 text-center shadow-md';
+
+      const iconPulse = document.createElement('div');
+      iconPulse.className =
+        'mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[#165B68] text-white text-3xl shadow-sm animate-pulse';
+      iconPulse.textContent = '⏳';
+
+      const heroHead = document.createElement('div');
+      heroHead.className = 'space-y-1.5';
+      const badge = document.createElement('span');
+      badge.className =
+        'inline-block rounded-full bg-[#165B68]/15 px-3 py-1 font-mono-tech text-xs font-semibold uppercase tracking-wider text-[#165B68]';
+      badge.textContent = 'Comprovativo em Verificação';
+
+      const h2 = document.createElement('h2');
+      h2.className = 'font-display text-2xl sm:text-3xl font-bold text-[#1D232A]';
+      h2.textContent = 'Estamos a verificar o seu comprovativo';
+
+      const desc = document.createElement('p');
+      desc.className = 'text-xs sm:text-sm text-[#4E5A65] max-w-md mx-auto';
+      desc.textContent =
+        'O seu comprovativo de pagamento foi enviado com sucesso! A nossa equipa administrativa está a validar os dados para ativar a sua conta.';
+
+      heroHead.append(badge, h2, desc);
+
+      const summaryCard = document.createElement('div');
+      summaryCard.className =
+        'rounded-xl border border-[#BFD9DF] bg-white p-4 max-w-md mx-auto text-left text-xs space-y-2 text-[#2E3740] shadow-sm';
+
+      const effectiveTier = requestedPlanTier || chosenPlan;
+      const requestedTierTitle =
+        effectiveTier === 'vitalicio_3500'
+          ? 'Plano Vitalício (Plantas Ilimitadas)'
+          : `Plano Mensal (Até ${settings.monthlyPlanLimit} plantas · 30 dias)`;
+      const effectiveMethod: PaymentMethod =
+        selectedPaymentMethod && selectedPaymentMethod in PAYMENT_METHOD_LABELS
+          ? selectedPaymentMethod
+          : chosenMethod;
+      const activeMethodLabel = PAYMENT_METHOD_LABELS[effectiveMethod] || 'Multicaixa Express';
+      const chosenPrice = getPlanPriceForTier(effectiveTier, settings);
+
+      summaryCard.innerHTML = `
+        <div class="font-semibold text-sm text-[#165B68] border-b border-[#EAE5DA] pb-1.5 mb-2">Resumo do Pedido</div>
+        <div class="flex items-center justify-between">
+          <span class="text-[#64707C]">Plano Solicitado:</span>
+          <span class="font-bold text-[#1D232A]">${requestedTierTitle}</span>
+        </div>
+        <div class="flex items-center justify-between">
+          <span class="text-[#64707C]">Valor:</span>
+          <span class="font-mono-tech font-bold text-[#165B68] text-sm tabular-nums">${formatKwanza(chosenPrice)}</span>
+        </div>
+        <div class="flex items-center justify-between">
+          <span class="text-[#64707C]">Método Escolhido:</span>
+          <span class="font-semibold text-[#1D232A]">${activeMethodLabel}</span>
+        </div>
+        ${
+          paymentConfirmedAt
+            ? `<div class="flex items-center justify-between">
+                 <span class="text-[#64707C]">Enviado em:</span>
+                 <span class="font-mono-tech text-[11px] text-[#55606B]">${formatDateTime(paymentConfirmedAt)}</span>
+               </div>`
+            : ''
+        }
+      `;
+
+      const actionsWrap = document.createElement('div');
+      actionsWrap.className = 'flex flex-col sm:flex-row items-center justify-center gap-3 pt-2';
+
+      const checkBtn = document.createElement('button');
+      checkBtn.type = 'button';
+      checkBtn.disabled = isCheckingApproval;
+      checkBtn.className =
+        'w-full sm:w-auto min-h-[46px] rounded-xl bg-[#165B68] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#0F434D] shadow-sm normal-case whitespace-nowrap disabled:opacity-60';
+      checkBtn.textContent = isCheckingApproval ? 'Verificando...' : 'Verificar se já foi aprovado';
+      checkBtn.addEventListener('click', async () => {
+        isCheckingApproval = true;
+        render();
+        const approved = await callbacks.onCheckApprovalStatus?.();
+        isCheckingApproval = false;
+        if (!approved) {
+          confirmError =
+            'O comprovativo ainda está em análise pelo suporte. Caso ainda não tenha enviado o comprovativo no WhatsApp, clique no botão ao lado.';
+        }
+        render();
+      });
+
+      const waHref =
+        lastWhatsAppUrl ||
+        buildWhatsAppPaymentUrl(
+          settings.whatsappSupportNumber,
+          buildWhatsAppPaymentMessage({
+            displayName: signedInName,
+            phone: signedInPhone,
+            email: signedInEmail,
+            method: effectiveMethod,
+            planPriceKz: chosenPrice,
+            planTier: effectiveTier,
+            monthlyPlanLimit: settings.monthlyPlanLimit,
+            referenceEntityName: settings.referenceEntityName,
+          }),
+        );
+
+      const waBtn = document.createElement('a');
+      waBtn.href = waHref;
+      waBtn.target = '_blank';
+      waBtn.rel = 'noopener noreferrer';
+      waBtn.className =
+        'w-full sm:w-auto inline-flex min-h-[46px] items-center justify-center rounded-xl bg-[#1D6B4F] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#15523C] shadow-sm whitespace-nowrap';
+      waBtn.textContent = 'Enviar / Reenviar no WhatsApp';
+
+      actionsWrap.append(checkBtn, waBtn);
+
+      const toggleDetailsBtn = document.createElement('button');
+      toggleDetailsBtn.type = 'button';
+      toggleDetailsBtn.className =
+        'mt-2 text-xs font-semibold text-[#165B68] hover:underline normal-case block mx-auto';
+      toggleDetailsBtn.textContent = 'Ver dados bancários e métodos de pagamento novamente';
+      toggleDetailsBtn.addEventListener('click', () => {
+        showDetailsWhenAwaiting = true;
+        render();
+      });
+
+      if (confirmError) {
+        const err = document.createElement('p');
+        err.className =
+          'text-xs text-[#9A5A16] font-medium bg-[#FBF6EC] p-2.5 rounded-lg border border-[#E6D5B8] max-w-md mx-auto';
+        err.textContent = confirmError;
+        pendingHero.append(iconPulse, heroHead, summaryCard, err, actionsWrap, toggleDetailsBtn);
+      } else {
+        pendingHero.append(iconPulse, heroHead, summaryCard, actionsWrap, toggleDetailsBtn);
+      }
+
+      container.append(pendingHero);
+
+      const foot = document.createElement('div');
+      foot.className = 'flex flex-wrap items-center justify-between gap-3 pt-2 text-xs text-[#64707C]';
+      const supportUrl = buildWhatsAppDirectChatUrl(
+        settings.whatsappSupportNumber,
+        `Olá suporte Habita Studio, aguardo a aprovação da minha conta (${signedInEmail}).`,
+      );
+      if (supportUrl) {
+        const supLink = document.createElement('a');
+        supLink.href = supportUrl;
+        supLink.target = '_blank';
+        supLink.rel = 'noopener noreferrer';
+        supLink.className = 'font-medium text-[#165B68] hover:underline';
+        supLink.textContent = `Suporte no WhatsApp (${settings.whatsappSupportNumber})`;
+        foot.append(supLink);
+      }
+      const outBtn = document.createElement('button');
+      outBtn.type = 'button';
+      outBtn.className = 'font-medium text-[#55606B] hover:text-[#1D232A] hover:underline normal-case';
+      outBtn.textContent = 'Sair desta conta';
+      outBtn.addEventListener('click', () => callbacks.onSignOut());
+      foot.append(outBtn);
+      container.append(foot);
+
+      wrapper.append(container);
+      return;
+    }
+
+    if (isAwaitingApproval && showDetailsWhenAwaiting) {
+      const returnNotice = document.createElement('div');
+      returnNotice.className =
+        'rounded-xl border border-[#165B68]/30 bg-[#EEF6F8] p-3.5 flex items-center justify-between gap-2 text-xs text-[#165B68]';
+      returnNotice.innerHTML = `
+        <span>⏳ O seu comprovativo já foi registado e está aguardando aprovação.</span>
+      `;
+      const returnBtn = document.createElement('button');
+      returnBtn.type = 'button';
+      returnBtn.className =
+        'rounded-md bg-[#165B68] px-3 py-1 font-semibold text-white hover:bg-[#0F434D] normal-case shrink-0';
+      returnBtn.textContent = 'Voltar à tela de verificação';
+      returnBtn.addEventListener('click', () => {
+        showDetailsWhenAwaiting = false;
+        render();
+      });
+      returnNotice.append(returnBtn);
+      container.append(returnNotice);
     }
 
     // Contextual alert for Monthly quota / expiry / upgrade
@@ -636,6 +829,26 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
         : `Confirmar Pagamento (${formatKwanza(activePriceKz)})`;
 
     confirmBtn.addEventListener('click', async () => {
+      if (chosenPlan === 'mensal_1000') {
+        const { showLifetimeUpgradeModal } = await import('./upgradeModal.ts');
+        showLifetimeUpgradeModal({
+          monthlyPriceKz: activePriceKz,
+          vitalicioPriceKz: getPlanPriceForTier('vitalicio_3500', settings),
+          settings,
+          onConfirmUpgrade: () => {
+            chosenPlan = 'vitalicio_3500';
+            render();
+          },
+          onDismiss: () => {
+            void executePaymentSubmission();
+          },
+        });
+        return;
+      }
+      await executePaymentSubmission();
+    });
+
+    const executePaymentSubmission = async () => {
       confirmError = '';
       isSubmitting = true;
       render();
@@ -649,10 +862,11 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       if (result.whatsappUrl) {
         lastWhatsAppUrl = result.whatsappUrl;
         lastWhatsAppMessage = result.whatsappMessage ?? '';
+        showDetailsWhenAwaiting = false;
         triggerExternalWhatsApp(result.whatsappUrl);
       }
       render();
-    });
+    };
 
     actionsRow.append(confirmBtn);
     confirmSection.append(actionsRow);
