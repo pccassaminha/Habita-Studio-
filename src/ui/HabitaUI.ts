@@ -57,10 +57,12 @@ import type { EmailAccountProfile } from '../lib/firebase.ts';
 import type { DownloadEventRecord, DownloadFormat } from '../logic/downloadHistory.ts';
 import {
   formatShortPlanDate,
+  getPlanPriceForTier,
   getPlanQuotaStatus,
   PLAN_DEFAULTS,
   type PlanTier,
 } from '../logic/plans.ts';
+import { trackMetaCompleteRegistration, trackMetaPurchase } from '../lib/metaPixel.ts';
 import type { AuthSignInResult } from './authModal.ts';
 import { withProcessing } from '../lib/loadingOverlay.ts';
 import type {
@@ -573,10 +575,29 @@ export class HabitaUI {
       if (syncRes.ok) {
         if (this.serverPlanTier === 'vitalicio_3500') {
           this.stopPaymentApprovalPolling();
+          const purchaseVal = hasPendingUpgrade
+            ? Math.max(0, this.paymentSettings.planPriceKz - this.paymentSettings.monthlyPlanPriceKz)
+            : getPlanPriceForTier('vitalicio_3500', this.paymentSettings);
+          trackMetaPurchase({
+            identifier: this.getSignedInEmail() || this.getSignedInDisplayName() || 'user',
+            planTier: 'vitalicio_3500',
+            valueKz: purchaseVal,
+            paymentConfirmedAt: this.serverPaymentConfirmedAt,
+            isUpgrade: hasPendingUpgrade,
+            paymentMethod: this.serverSelectedPaymentMethod,
+          });
           this.showToast('Plano Vitalício aprovado com sucesso! A redirecionar para o estúdio...');
           this.routeByGate('floorplan');
         } else if ((this.serverApprovalStatus as string) === 'aprovado' && !hasPendingUpgrade) {
           this.stopPaymentApprovalPolling();
+          trackMetaPurchase({
+            identifier: this.getSignedInEmail() || this.getSignedInDisplayName() || 'user',
+            planTier: this.serverPlanTier,
+            valueKz: getPlanPriceForTier(this.serverPlanTier, this.paymentSettings),
+            paymentConfirmedAt: this.serverPaymentConfirmedAt,
+            isUpgrade: false,
+            paymentMethod: this.serverSelectedPaymentMethod,
+          });
           this.showToast('Conta aprovada com sucesso! A redirecionar para o estúdio...');
           this.routeByGate('floorplan');
         } else {
@@ -962,6 +983,18 @@ export class HabitaUI {
             if (!syncRes.ok) return false;
             if (awaitingUpgrade) {
               if (this.serverPlanTier === 'vitalicio_3500') {
+                const diffKz = Math.max(
+                  0,
+                  this.paymentSettings.planPriceKz - this.paymentSettings.monthlyPlanPriceKz,
+                );
+                trackMetaPurchase({
+                  identifier: this.getSignedInEmail() || this.getSignedInDisplayName() || 'user',
+                  planTier: 'vitalicio_3500',
+                  valueKz: diffKz,
+                  paymentConfirmedAt: this.serverPaymentConfirmedAt,
+                  isUpgrade: true,
+                  paymentMethod: this.serverSelectedPaymentMethod,
+                });
                 this.showToast('Upgrade para o Plano Vitalício aprovado! Bem-vindo ao acesso ilimitado.');
                 this.studioViewMode = 'vitrine';
                 this.routeByGate('floorplan');
@@ -970,6 +1003,14 @@ export class HabitaUI {
               return false;
             }
             if (this.serverApprovalStatus === 'aprovado' || this.getAccessGate() === 'approved') {
+              trackMetaPurchase({
+                identifier: this.getSignedInEmail() || this.getSignedInDisplayName() || 'user',
+                planTier: this.serverPlanTier,
+                valueKz: getPlanPriceForTier(this.serverPlanTier, this.paymentSettings),
+                paymentConfirmedAt: this.serverPaymentConfirmedAt,
+                isUpgrade: false,
+                paymentMethod: this.serverSelectedPaymentMethod,
+              });
               this.showToast('Conta aprovada com sucesso! A redirecionar para o estúdio...');
               this.studioViewMode = 'vitrine';
               this.routeByGate('floorplan');
@@ -1042,6 +1083,26 @@ export class HabitaUI {
                 try {
                   const { toggleAdminUserApproval } = await this.getFirestoreLib();
                   await toggleAdminUserApproval(user.id, nextStatus, billing);
+                  if (nextStatus === 'aprovado') {
+                    const approvedTier: PlanTier =
+                      billing?.planTier ?? user.requestedPlanTier ?? user.planTier ?? 'vitalicio_3500';
+                    const approvedValueKz =
+                      billing?.amountKz !== undefined && Number.isFinite(billing.amountKz)
+                        ? billing.amountKz
+                        : getPlanPriceForTier(approvedTier, this.paymentSettings);
+                    trackMetaPurchase({
+                      identifier: user.email || String(user.id),
+                      planTier: approvedTier,
+                      valueKz: approvedValueKz,
+                      paymentConfirmedAt: user.paymentConfirmedAt,
+                      isUpgrade: user.planTier === 'mensal_1000' && approvedTier === 'vitalicio_3500',
+                      paymentMethod:
+                        billing?.paymentMethod ??
+                        (typeof user.selectedPaymentMethod === 'string'
+                          ? user.selectedPaymentMethod
+                          : null),
+                    });
+                  }
                   this.adminBillingLoaded = false;
                   this.adminPwaLoaded = false;
                   await this.loadAdminBootstrap(true);
@@ -1066,6 +1127,25 @@ export class HabitaUI {
                 try {
                   const { updateAdminUserPlan } = await this.getFirestoreLib();
                   await updateAdminUserPlan(user.id, params);
+                  if (
+                    params.amountKz !== undefined &&
+                    Number.isFinite(params.amountKz) &&
+                    params.amountKz > 0
+                  ) {
+                    trackMetaPurchase({
+                      identifier: user.email || String(user.id),
+                      planTier: params.planTier,
+                      valueKz: params.amountKz,
+                      paymentConfirmedAt: user.paymentConfirmedAt,
+                      isUpgrade:
+                        user.planTier === 'mensal_1000' && params.planTier === 'vitalicio_3500',
+                      paymentMethod:
+                        params.paymentMethod ??
+                        (typeof user.selectedPaymentMethod === 'string'
+                          ? user.selectedPaymentMethod
+                          : null),
+                    });
+                  }
                   this.adminBillingLoaded = false;
                   await this.loadAdminBootstrap(true);
                   await this.ensureAdminTabData(view.getActiveTab());
@@ -1283,6 +1363,13 @@ export class HabitaUI {
         onAppleSignIn: () => this.handleAppleSignIn(),
         onEmailAuthenticated: (profile, isNewAccount) => {
           this.applyEmailProfileSession(profile);
+          if (isNewAccount) {
+            trackMetaCompleteRegistration({
+              identifier: profile.email || String(profile.id),
+              method: 'email',
+              planTier: this.preferredPaymentPlanTier,
+            });
+          }
           void this.loadPaymentSettings();
           this.routeByGate('floorplan');
           this.showToast(
@@ -1647,6 +1734,12 @@ export class HabitaUI {
           this.emailUser.phone = profile.phone;
           this.emailUser.profileCompleted = profile.profileCompleted;
         }
+
+        trackMetaCompleteRegistration({
+          identifier: profile.email || this.getSignedInEmail() || String(profile.id),
+          method: this.serverAuthProvider,
+          planTier: this.preferredPaymentPlanTier,
+        });
 
         this.routeByGate('floorplan');
         this.showToast('Dados guardados! Escolha agora o seu plano e método de pagamento.');
