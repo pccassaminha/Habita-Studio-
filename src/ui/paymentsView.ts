@@ -128,6 +128,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     settings: PaymentSettings,
     planTier: PlanTier,
     activePriceKz: number,
+    isUpgrade = false,
   ): HTMLElement => {
     const card = document.createElement('div');
     card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 sm:p-6 space-y-4';
@@ -143,9 +144,11 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     const amt = document.createElement('p');
     amt.className = 'text-xs text-[#606B76] tabular-nums';
     amt.textContent =
-      planTier === 'mensal_1000'
-        ? `Plano Mensal (1 mês · até ${settings.monthlyPlanLimit} plantas): ${formatKwanza(activePriceKz)}`
-        : `Plano Vitalício (plantas ilimitadas · pagamento único): ${formatKwanza(activePriceKz)}`;
+      isUpgrade
+        ? `Atualização para Vitalício (diferença de valor): ${formatKwanza(activePriceKz)}`
+        : planTier === 'mensal_1000'
+          ? `Plano Mensal (1 mês · até ${settings.monthlyPlanLimit} plantas): ${formatKwanza(activePriceKz)}`
+          : `Plano Vitalício (plantas ilimitadas · pagamento único): ${formatKwanza(activePriceKz)}`;
     titleWrap.append(title, amt);
 
     header.append(titleWrap);
@@ -303,9 +306,16 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       canAccessStudio,
     } = state;
 
-    const activePriceKz = getPlanPriceForTier(chosenPlan, settings);
     const isMonthlyUpgradeOrRenewal =
       approvalStatus === 'aprovado' && planTier === 'mensal_1000';
+    const upgradeDifferenceKz = Math.max(
+      0,
+      settings.planPriceKz - settings.monthlyPlanPriceKz,
+    );
+    const activePriceKz =
+      isMonthlyUpgradeOrRenewal && chosenPlan === 'vitalicio_3500'
+        ? upgradeDifferenceKz
+        : getPlanPriceForTier(chosenPlan, settings);
 
     wrapper.innerHTML = '';
 
@@ -354,7 +364,11 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     const priceLabel = document.createElement('div');
     priceLabel.className = 'text-xs text-[#606B76]';
     priceLabel.textContent =
-      chosenPlan === 'mensal_1000' ? 'Plano Mensal (30 dias)' : 'Plano Vitalício';
+      isMonthlyUpgradeOrRenewal && chosenPlan === 'vitalicio_3500'
+        ? 'Diferença de Upgrade Vitalício'
+        : chosenPlan === 'mensal_1000'
+          ? 'Plano Mensal (30 dias)'
+          : 'Plano Vitalício';
     const priceVal = document.createElement('div');
     priceVal.className = 'font-display text-2xl sm:text-3xl font-bold text-[#165B68] tabular-nums';
     priceVal.dataset.testid = 'payment-selected-price';
@@ -432,8 +446,15 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       return;
     }
 
+    const isUpgradePendingApproval =
+      approvalStatus === 'aprovado' &&
+      planTier === 'mensal_1000' &&
+      requestedPlanTier === 'vitalicio_3500' &&
+      Boolean(paymentConfirmedAt || lastWhatsAppUrl);
+
     const isAwaitingApproval =
-      approvalStatus === 'pendente' && Boolean(paymentConfirmedAt || lastWhatsAppUrl);
+      (approvalStatus === 'pendente' && Boolean(paymentConfirmedAt || lastWhatsAppUrl)) ||
+      isUpgradePendingApproval;
 
     if (isAwaitingApproval && !showDetailsWhenAwaiting) {
       const pendingHero = document.createElement('div');
@@ -450,16 +471,21 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       const badge = document.createElement('span');
       badge.className =
         'inline-block rounded-full bg-[#165B68]/15 px-3 py-1 font-mono-tech text-xs font-semibold uppercase tracking-wider text-[#165B68]';
-      badge.textContent = 'Comprovativo em Verificação';
+      badge.textContent = isUpgradePendingApproval
+        ? 'Comprovativo de Upgrade em Verificação'
+        : 'Comprovativo em Verificação';
 
       const h2 = document.createElement('h2');
       h2.className = 'font-display text-2xl sm:text-3xl font-bold text-[#1D232A]';
-      h2.textContent = 'Estamos a verificar o seu comprovativo';
+      h2.textContent = isUpgradePendingApproval
+        ? 'Estamos a verificar o seu comprovativo de upgrade'
+        : 'Estamos a verificar o seu comprovativo';
 
       const desc = document.createElement('p');
       desc.className = 'text-xs sm:text-sm text-[#4E5A65] max-w-md mx-auto';
-      desc.textContent =
-        'O seu comprovativo de pagamento foi enviado com sucesso! A nossa equipa administrativa está a validar os dados para ativar a sua conta.';
+      desc.textContent = isUpgradePendingApproval
+        ? 'O seu comprovativo da diferença para o Plano Vitalício foi enviado com sucesso! O administrador irá validar a transação para liberar o acesso definitivo sem limites.'
+        : 'O seu comprovativo de pagamento foi enviado com sucesso! A nossa equipa administrativa está a validar os dados para ativar a sua conta.';
 
       heroHead.append(badge, h2, desc);
 
@@ -468,16 +494,23 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
         'rounded-xl border border-[#BFD9DF] bg-white p-4 max-w-md mx-auto text-left text-xs space-y-2 text-[#2E3740] shadow-sm';
 
       const effectiveTier = requestedPlanTier || chosenPlan;
+      const isUpgradeSummary =
+        isUpgradePendingApproval ||
+        (planTier === 'mensal_1000' && effectiveTier === 'vitalicio_3500');
       const requestedTierTitle =
-        effectiveTier === 'vitalicio_3500'
-          ? 'Plano Vitalício (Plantas Ilimitadas)'
-          : `Plano Mensal (Até ${settings.monthlyPlanLimit} plantas · 30 dias)`;
+        isUpgradeSummary
+          ? 'Atualização para Vitalício (Plantas Ilimitadas)'
+          : effectiveTier === 'vitalicio_3500'
+            ? 'Plano Vitalício (Plantas Ilimitadas)'
+            : `Plano Mensal (Até ${settings.monthlyPlanLimit} plantas · 30 dias)`;
       const effectiveMethod: PaymentMethod =
         selectedPaymentMethod && selectedPaymentMethod in PAYMENT_METHOD_LABELS
           ? selectedPaymentMethod
           : chosenMethod;
       const activeMethodLabel = PAYMENT_METHOD_LABELS[effectiveMethod] || 'Multicaixa Express';
-      const chosenPrice = getPlanPriceForTier(effectiveTier, settings);
+      const chosenPrice = isUpgradeSummary
+        ? upgradeDifferenceKz
+        : getPlanPriceForTier(effectiveTier, settings);
 
       summaryCard.innerHTML = `
         <div class="font-semibold text-sm text-[#165B68] border-b border-[#EAE5DA] pb-1.5 mb-2">Resumo do Pedido</div>
@@ -486,7 +519,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
           <span class="font-bold text-[#1D232A]">${requestedTierTitle}</span>
         </div>
         <div class="flex items-center justify-between">
-          <span class="text-[#64707C]">Valor:</span>
+          <span class="text-[#64707C]">${isUpgradeSummary ? 'Diferença a Pagar:' : 'Valor:'}</span>
           <span class="font-mono-tech font-bold text-[#165B68] text-sm tabular-nums">${formatKwanza(chosenPrice)}</span>
         </div>
         <div class="flex items-center justify-between">
@@ -535,6 +568,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
             method: effectiveMethod,
             planPriceKz: chosenPrice,
             planTier: effectiveTier,
+            isUpgrade: isUpgradeSummary,
             monthlyPlanLimit: settings.monthlyPlanLimit,
             referenceEntityName: settings.referenceEntityName,
           }),
@@ -549,6 +583,16 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       waBtn.textContent = 'Enviar / Reenviar no WhatsApp';
 
       actionsWrap.append(checkBtn, waBtn);
+
+      if (canAccessStudio && isUpgradePendingApproval) {
+        const studioBtn = document.createElement('button');
+        studioBtn.type = 'button';
+        studioBtn.className =
+          'w-full sm:w-auto min-h-[46px] rounded-xl border border-[#165B68] bg-white px-5 py-2.5 text-sm font-semibold text-[#165B68] hover:bg-[#EEF6F8] shadow-sm normal-case whitespace-nowrap';
+        studioBtn.textContent = 'Voltar ao Estúdio';
+        studioBtn.addEventListener('click', () => callbacks.onOpenStudio());
+        actionsWrap.append(studioBtn);
+      }
 
       const toggleDetailsBtn = document.createElement('button');
       toggleDetailsBtn.type = 'button';
@@ -639,8 +683,8 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       nBody.className = 'text-xs text-[#4E5A65]';
       nBody.textContent =
         requestedPlanTier === 'vitalicio_3500' && paymentConfirmedAt
-          ? 'Já registámos o seu pedido de atualização para o Plano Vitalício. Assim que o comprovativo for confirmado, o acesso ilimitado será liberado.'
-          : `Atualize para o Plano Vitalício por ${formatKwanza(settings.planPriceKz)} para gerar plantas ilimitadas para sempre, ou renove mais 1 mês por ${formatKwanza(settings.monthlyPlanPriceKz)}.`;
+          ? `Já registámos o seu comprovativo da diferença de upgrade para o Plano Vitalício (${formatKwanza(upgradeDifferenceKz)}). Assim que o administrador validar a transação, o acesso ilimitado será liberado.`
+          : `Atualize para o Plano Vitalício pagando apenas a diferença de ${formatKwanza(upgradeDifferenceKz)} (${formatKwanza(settings.planPriceKz)} - ${formatKwanza(settings.monthlyPlanPriceKz)}) para gerar plantas ilimitadas para sempre, ou renove mais 1 mês por ${formatKwanza(settings.monthlyPlanPriceKz)}.`;
       notice.append(nTitle, nBody);
       container.append(notice);
     }
@@ -675,9 +719,11 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       {
         id: 'vitalicio_3500',
         title: isMonthlyUpgradeOrRenewal ? 'Atualizar para Vitalício' : 'Plano Vitalício',
-        price: settings.planPriceKz,
-        tag: 'Recomendado · Ilimitado',
-        subtitle: 'Pagamento único, sem mensalidades e plantas 100% ilimitadas.',
+        price: isMonthlyUpgradeOrRenewal ? upgradeDifferenceKz : settings.planPriceKz,
+        tag: isMonthlyUpgradeOrRenewal ? 'Pague apenas a diferença' : 'Recomendado · Ilimitado',
+        subtitle: isMonthlyUpgradeOrRenewal
+          ? `Diferença de ${formatKwanza(upgradeDifferenceKz)} (${formatKwanza(settings.planPriceKz)} - ${formatKwanza(settings.monthlyPlanPriceKz)}) para acesso vitalício definitivo sem mensalidades.`
+          : 'Pagamento único, sem mensalidades e plantas 100% ilimitadas.',
       },
     ];
 
@@ -785,9 +831,15 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     detailSection.className = 'space-y-2.5';
     const detailLabel = document.createElement('div');
     detailLabel.className = 'text-xs font-semibold text-[#2E3740]';
-    detailLabel.textContent = '3. Dados para efetuar o pagamento';
-    detailSection.append(detailLabel, renderMethodDetails(settings, chosenPlan, activePriceKz));
-    container.append(detailSection);
+    detailSection.append(
+      detailLabel,
+      renderMethodDetails(
+        settings,
+        chosenPlan,
+        activePriceKz,
+        isMonthlyUpgradeOrRenewal && chosenPlan === 'vitalicio_3500',
+      ),
+    );
 
     // Step 4: Confirm payment -> WhatsApp handoff
     const confirmSection = document.createElement('div');

@@ -60,6 +60,7 @@ export function buildWhatsAppPaymentMessage(params: {
   method: PaymentMethod;
   planPriceKz: number;
   planTier?: PlanTier;
+  isUpgrade?: boolean;
   monthlyPlanLimit?: number;
   referenceEntityName?: string;
 }): string {
@@ -70,17 +71,23 @@ export function buildWhatsAppPaymentMessage(params: {
   const tier: PlanTier = params.planTier === 'mensal_1000' ? 'mensal_1000' : 'vitalicio_3500';
   const limit = Math.max(1, Math.round(Number(params.monthlyPlanLimit) || 10));
   const planLine =
-    tier === 'mensal_1000'
-      ? `Plano: Plano Mensal (1 mês · até ${limit} plantas)`
-      : `Plano: Plano Vitalício (plantas ilimitadas · sem validade)`;
+    params.isUpgrade
+      ? 'Plano: Atualização para Plano Vitalício (Diferença do Plano Mensal Ativo)'
+      : tier === 'mensal_1000'
+        ? `Plano: Plano Mensal (1 mês · até ${limit} plantas)`
+        : `Plano: Plano Vitalício (plantas ilimitadas · sem validade)`;
   const valueLine =
-    tier === 'mensal_1000'
-      ? `Valor: ${formattedPrice} (assinatura mensal)`
-      : `Valor: ${formattedPrice} (pagamento único · acesso vitalício)`;
+    params.isUpgrade
+      ? `Valor: ${formattedPrice} (diferença após abatimento do plano mensal)`
+      : tier === 'mensal_1000'
+        ? `Valor: ${formattedPrice} (assinatura mensal)`
+        : `Valor: ${formattedPrice} (pagamento único · acesso vitalício)`;
 
   const lines = [
     'Olá, suporte Habita Studio!',
-    'Acabei de efetuar o pagamento do meu acesso e envio abaixo o meu comprovativo/talão:',
+    params.isUpgrade
+      ? 'Acabei de efetuar o pagamento da diferença para atualizar para o Plano Vitalício e envio abaixo o comprovativo:'
+      : 'Acabei de efetuar o pagamento do meu acesso e envio abaixo o meu comprovativo/talão:',
     '',
     `Nome: ${sanitizeLine(params.displayName, 120)}`,
     `Telefone: ${sanitizeLine(params.phone, 40)}`,
@@ -92,7 +99,12 @@ export function buildWhatsAppPaymentMessage(params: {
   if (params.method === 'referencia' && params.referenceEntityName) {
     lines.push(`Entidade confirmada: ${sanitizeLine(params.referenceEntityName, 120)}`);
   }
-  lines.push('', 'Por favor, confirme e ative a minha conta.');
+  lines.push(
+    '',
+    params.isUpgrade
+      ? 'Por favor, confirme a diferença e ative o meu Plano Vitalício definitivo.'
+      : 'Por favor, confirme e ative a minha conta.',
+  );
   return lines.join('\n');
 }
 

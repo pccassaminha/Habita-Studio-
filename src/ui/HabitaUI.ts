@@ -560,13 +560,22 @@ export class HabitaUI {
   private startPaymentApprovalPolling() {
     if (this.paymentPollingTimer !== null) return;
     this.paymentPollingTimer = window.setInterval(async () => {
-      if (this.activePortal !== 'payments' || (this.serverApprovalStatus as string) === 'aprovado') {
+      const hasPendingUpgrade =
+        this.serverPlanTier === 'mensal_1000' && this.serverRequestedPlanTier === 'vitalicio_3500';
+      const isPending =
+        (this.serverApprovalStatus as string) === 'pendente' || hasPendingUpgrade;
+
+      if (this.activePortal !== 'payments' || !isPending) {
         this.stopPaymentApprovalPolling();
         return;
       }
       const syncRes = await this.syncProfileFromServer();
       if (syncRes.ok) {
-        if ((this.serverApprovalStatus as string) === 'aprovado' || this.getAccessGate() === 'approved') {
+        if (this.serverPlanTier === 'vitalicio_3500') {
+          this.stopPaymentApprovalPolling();
+          this.showToast('Plano Vitalício aprovado com sucesso! A redirecionar para o estúdio...');
+          this.routeByGate('floorplan');
+        } else if ((this.serverApprovalStatus as string) === 'aprovado' && !hasPendingUpgrade) {
           this.stopPaymentApprovalPolling();
           this.showToast('Conta aprovada com sucesso! A redirecionar para o estúdio...');
           this.routeByGate('floorplan');
@@ -1743,7 +1752,9 @@ export class HabitaUI {
     const isHome = this.activePortal === 'home';
     const isCompleteProfile = this.activePortal === 'complete_profile';
     const isPayments = this.activePortal === 'payments';
-    if (isPayments && this.serverApprovalStatus === 'pendente') {
+    const hasPendingUpgrade =
+      this.serverPlanTier === 'mensal_1000' && this.serverRequestedPlanTier === 'vitalicio_3500';
+    if (isPayments && (this.serverApprovalStatus === 'pendente' || hasPendingUpgrade)) {
       this.startPaymentApprovalPolling();
     } else {
       this.stopPaymentApprovalPolling();
@@ -2917,7 +2928,9 @@ export class HabitaUI {
     const expiryText = this.serverPlanExpiresAt
       ? ` · válido até ${formatShortPlanDate(this.serverPlanExpiresAt)}`
       : '';
-    const vitalicioPrice = formatKwanza(this.paymentSettings.planPriceKz);
+    const monthlyPrice = this.paymentSettings.monthlyPlanPriceKz ?? PLAN_DEFAULTS.mensalPriceKz;
+    const upgradeDiffKz = Math.max(0, this.paymentSettings.planPriceKz - monthlyPrice);
+    const diffFormatted = formatKwanza(upgradeDiffKz);
 
     return `
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#E7CFAF] bg-[#FFF8EB] px-4 py-3">
@@ -2928,8 +2941,8 @@ export class HabitaUI {
           <p class="text-[11px] text-[#8E5B1A]">
             ${
               quota.remaining === 0
-                ? 'Atingiu o limite deste mês. Atualize agora para gerar plantas ilimitadas sem validade.'
-                : `Restam ${quota.remaining ?? 0} gerações neste período. Passe para o Plano Vitalício por ${vitalicioPrice} e gere sem limites.`
+                ? `Atingiu o limite deste mês. Passe para o Plano Vitalício pagando apenas a diferença de ${diffFormatted} para gerar plantas ilimitadas.`
+                : `Restam ${quota.remaining ?? 0} gerações neste período. Passe para o Plano Vitalício pagando apenas a diferença de ${diffFormatted} e gere sem limites.`
             }
           </p>
         </div>
@@ -2938,7 +2951,7 @@ export class HabitaUI {
           data-upgrade-vitalicio
           class="min-h-[40px] shrink-0 rounded-lg bg-[#9A5A16] px-4 py-2 text-xs font-semibold text-white hover:bg-[#7D4912] normal-case whitespace-nowrap"
         >
-          Atualizar para o Plano Vitalício
+          Atualizar para Vitalício (+${diffFormatted})
         </button>
       </div>
     `;
@@ -3988,8 +4001,6 @@ export class HabitaUI {
               <button type="button" data-back-3d class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#1D232A] bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap text-center">Maquete 3D</button>
             </div>
           </div>
-
-          ${this.renderPlanUpgradeStripHtml()}
 
           ${this.renderPlanUpgradeStripHtml()}
 
@@ -5851,7 +5862,7 @@ export class HabitaUI {
                   data-acc-upgrade-vitalicio
                   class="min-h-[44px] shrink-0 rounded-lg bg-[#9A5A16] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#7D4912] normal-case whitespace-nowrap"
                 >
-                  Atualizar para o Plano Vitalício (${formatKwanza(this.paymentSettings.planPriceKz)})
+                  Atualizar para Vitalício (+${formatKwanza(Math.max(0, this.paymentSettings.planPriceKz - (this.paymentSettings.monthlyPlanPriceKz ?? PLAN_DEFAULTS.mensalPriceKz)))})
                 </button>
               </div>
               <div class="h-2 w-full overflow-hidden rounded-full bg-[#F2DEC0]">

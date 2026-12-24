@@ -611,7 +611,10 @@ export async function confirmMyPayment(
 
   try {
     const existingSnap = await getDoc(ref);
-    const alreadyApproved = existingSnap.exists() && existingSnap.data()?.approvalStatus === 'aprovado';
+    const existingData = existingSnap.exists() ? existingSnap.data() : null;
+    const alreadyApproved = existingData?.approvalStatus === 'aprovado';
+    const isUpgrade =
+      alreadyApproved && existingData?.planTier === 'mensal_1000' && safeTier === 'vitalicio_3500';
 
     const updatePayload: Record<string, unknown> = {
       requestedPlanTier: safeTier,
@@ -628,7 +631,8 @@ export async function confirmMyPayment(
     const snap = await getDoc(ref);
     if (!snap.exists()) throw new Error('Perfil não encontrado.');
     const profile = mapUserDoc(user.uid, snap.data());
-    const chosenPrice = getPlanPriceForTier(safeTier, settings);
+    const upgradeDifferenceKz = Math.max(0, settings.planPriceKz - settings.monthlyPlanPriceKz);
+    const chosenPrice = isUpgrade ? upgradeDifferenceKz : getPlanPriceForTier(safeTier, settings);
     const whatsappMessage = buildWhatsAppPaymentMessage({
       displayName: profile.displayName || user.displayName || 'Cliente',
       phone: profile.phone,
@@ -636,6 +640,7 @@ export async function confirmMyPayment(
       method,
       planPriceKz: chosenPrice,
       planTier: safeTier,
+      isUpgrade,
       monthlyPlanLimit: settings.monthlyPlanLimit,
       referenceEntityName: settings.referenceEntityName,
     });
