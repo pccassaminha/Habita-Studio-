@@ -205,7 +205,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
 
       const notice = document.createElement('div');
       notice.className = 'rounded-lg border border-[#E6D5B8] bg-[#FBF6EC] px-3 py-2 text-[11px] text-[#9A5A16]';
-      notice.textContent = 'Atenção: Transferências bancárias de outros bancos (interbancárias) têm a validação concluída dentro de 24 horas úteis. Para ativação imediata, recomendamos Multicaixa Express ou Referência.';
+      notice.textContent = 'Atenção: Transferências de outros bancos demoram até 24h. Use transferência instantânea via KWIK para cair na hora ou escolha Multicaixa Express / Referência.';
 
       box.append(ibanWrap, holderWrap, notice);
 

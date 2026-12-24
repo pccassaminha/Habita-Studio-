@@ -155,46 +155,12 @@ export function openAuthModal(
       }
     });
 
-    const appleBtn = createOfficialAppleButton(
-      mode === 'login' ? 'Continuar com Apple' : 'Criar conta com Apple',
-    );
-    appleBtn.dataset.appleSignIn = 'true';
-    appleBtn.disabled = busy;
-    appleBtn.addEventListener('click', async () => {
-      busy = true;
-      errorMessage = '';
-      render();
-      try {
-        const result = await withProcessing(
-          'A conectar com a Apple...',
-          () => callbacks.onAppleSignIn(),
-          'Verificando autenticação Apple',
-        );
-        if (result.redirected) {
-          return;
-        }
-        if (result.ok) {
-          close();
-          return;
-        }
-        errorMessage = result.error || 'Login com Apple cancelado ou pop-up bloqueado.';
-      } catch (err) {
-        errorMessage =
-          err instanceof Error && err.message
-            ? err.message
-            : 'Login com Apple cancelado ou pop-up bloqueado.';
-      } finally {
-        busy = false;
-        if (document.body.contains(backdrop)) render();
-      }
-    });
-
-    socialWrap.append(googleBtn, appleBtn);
+    socialWrap.append(googleBtn);
 
     const socialNote = document.createElement('p');
     socialNote.className = 'text-[11px] leading-snug text-[#606B76]';
     socialNote.textContent =
-      'Ao entrar com Google ou Apple, usamos automaticamente o seu e-mail e pedimos apenas seu nome e número de telefone em seguida.';
+      'Ao entrar com Google, usamos automaticamente o seu e-mail e pedimos apenas seu nome e número de telefone em seguida.';
     socialWrap.append(socialNote);
     card.append(socialWrap);
 
