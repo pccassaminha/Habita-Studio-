@@ -44,14 +44,14 @@ const METHOD_OPTIONS: { id: PaymentMethod; subtitle: string; code: string }[] = 
     subtitle: 'Pagamento rápido pelo telemóvel',
   },
   {
-    id: 'transferencia_iban',
+    id: 'referencia',
     code: '02',
-    subtitle: 'Transferência bancária em Kwanzas',
+    subtitle: 'ATM ou Multicaixa Express',
   },
   {
-    id: 'referencia',
+    id: 'transferencia_iban',
     code: '03',
-    subtitle: 'ATM ou Multicaixa Express',
+    subtitle: 'Transferência bancária (24h outros bancos)',
   },
 ];
 
@@ -203,7 +203,11 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       bankSmall.textContent = settings.bankName;
       holderWrap.append(holderLbl, holderVal, bankSmall);
 
-      box.append(ibanWrap, holderWrap);
+      const notice = document.createElement('div');
+      notice.className = 'rounded-lg border border-[#E6D5B8] bg-[#FBF6EC] px-3 py-2 text-[11px] text-[#9A5A16]';
+      notice.textContent = 'Atenção: Transferências bancárias de outros bancos (interbancárias) têm a validação concluída dentro de 24 horas úteis. Para ativação imediata, recomendamos Multicaixa Express ou Referência.';
+
+      box.append(ibanWrap, holderWrap, notice);
 
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
