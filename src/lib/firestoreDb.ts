@@ -596,6 +596,7 @@ export async function confirmMyPayment(
   method: PaymentMethod,
   settings: PaymentSettings,
   selectedPlanTier: PlanTier = 'mensal_1000',
+  forceIsUpgrade = false,
 ): Promise<{
   profile: FirestoreUserProfile;
   whatsappUrl: string;
@@ -614,7 +615,8 @@ export async function confirmMyPayment(
     const existingData = existingSnap.exists() ? existingSnap.data() : null;
     const alreadyApproved = existingData?.approvalStatus === 'aprovado';
     const isUpgrade =
-      alreadyApproved && existingData?.planTier === 'mensal_1000' && safeTier === 'vitalicio_3500';
+      (forceIsUpgrade && safeTier === 'vitalicio_3500') ||
+      (alreadyApproved && existingData?.planTier === 'mensal_1000' && safeTier === 'vitalicio_3500');
 
     const updatePayload: Record<string, unknown> = {
       requestedPlanTier: safeTier,

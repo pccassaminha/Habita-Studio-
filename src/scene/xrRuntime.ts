@@ -31,7 +31,12 @@ export async function bootHabitaXRRuntime(
   scene.setSceneVisible(initialState.sceneVisible);
 
   xb.add(scene);
-  await xb.init(new xb.Options());
+  const options = new xb.Options();
+  options.simulator.instructions.enabled = false;
+  options.simulator.instructions.overlayEnabled = false;
+  options.simulator.handPosePanel.enabled = false;
+  options.simulator.simulatorSettingsPanel.enabled = false;
+  await xb.init(options);
 
   if (initialState.overlayRoot && initialState.overlayRoot.parentElement === document.body) {
     document.body.appendChild(initialState.overlayRoot);

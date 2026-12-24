@@ -54,7 +54,8 @@ export function createWalkTourOverlay(
   callbacks: WalkTourOverlayCallbacks,
 ): WalkTourOverlayController {
   let visible = false;
-  let minimapOpen = true;
+  let minimapOpen = typeof window !== 'undefined' ? window.innerWidth >= 640 : true;
+  let dockCollapsed = false;
   let lastRoomKey = '';
   let lastFloorIndex = -1;
   let lastSpecTitle = '';
@@ -73,7 +74,7 @@ export function createWalkTourOverlay(
   const minimapEl = document.createElement('div');
   minimapEl.dataset.testid = 'walk-tour-minimap';
   minimapEl.className =
-    'pointer-auto fixed right-3 sm:right-4 top-[7.8rem] z-30 w-[144px] sm:w-[224px] rounded-xl border border-[#D4CFC4] bg-white/95 p-2 shadow-lg backdrop-blur-sm hidden';
+    'pointer-auto fixed right-3 sm:right-4 top-[7.8rem] z-30 w-[164px] sm:w-[224px] rounded-xl border border-[#D4CFC4] bg-white p-2 shadow-lg hidden';
 
   // Bottom Interior Control & Room Navigator Dock
   const bottomBarEl = document.createElement('div');
@@ -170,7 +171,7 @@ export function createWalkTourOverlay(
         : '';
 
     topBarEl.innerHTML = `
-      <div class="flex min-w-0 items-center gap-2 rounded-xl border border-[#165B68]/35 bg-white/95 px-2.5 sm:px-3 py-1.5 shadow-sm backdrop-blur-sm">
+      <div class="flex min-w-0 items-center gap-2 rounded-xl border border-[#165B68]/35 bg-white px-2.5 sm:px-3 py-1.5 shadow-sm">
         <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#165B68] text-[10px] font-bold text-white" aria-hidden="true">${badgeCode}</div>
         <div class="min-w-0">
           <div data-walk-room-title class="truncate text-xs sm:text-sm font-bold text-[#1D232A]">${escapeHtml(roomTitle)}</div>
@@ -180,13 +181,13 @@ export function createWalkTourOverlay(
 
       <div class="flex flex-wrap items-center gap-1.5">
         ${floorButtons}
-        <button type="button" data-toggle-minimap aria-pressed="${minimapOpen ? 'true' : 'false'}" class="min-h-[34px] rounded-lg border px-2.5 py-1 text-xs font-semibold shadow-sm normal-case whitespace-nowrap ${
+        <button type="button" data-toggle-minimap aria-pressed="${minimapOpen ? 'true' : 'false'}" class="min-h-[36px] rounded-lg border px-2.5 py-1 text-xs font-semibold shadow-sm normal-case whitespace-nowrap ${
           minimapOpen
             ? 'border-[#165B68] bg-[#EEF6F8] text-[#165B68]'
-            : 'border-[#D4CFC4] bg-white/95 text-[#2A323B] hover:bg-[#EFECE3]'
-        }">${minimapOpen ? 'Mapa: ON' : 'Ver Mapa'}</button>
-        <button type="button" data-walk-to-maquette class="hidden sm:inline-flex min-h-[34px] items-center rounded-lg border border-[#D4CFC4] bg-white/95 px-2.5 py-1 text-xs font-semibold text-[#1D232A] shadow-sm hover:bg-[#EFECE3] normal-case whitespace-nowrap">Exterior 3D</button>
-        <button type="button" data-walk-to-2d class="hidden sm:inline-flex min-h-[34px] items-center rounded-lg bg-[#1D232A] px-2.5 py-1 text-xs font-semibold text-white shadow-sm hover:bg-[#2E3843] normal-case whitespace-nowrap">Planta 2D</button>
+            : 'border-[#D4CFC4] bg-white text-[#2A323B] hover:bg-[#EFECE3]'
+        }">${minimapOpen ? 'Mapa' : 'Mapa'}</button>
+        <button type="button" data-walk-to-maquette class="inline-flex min-h-[36px] items-center rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1 text-xs font-semibold text-[#1D232A] shadow-sm hover:bg-[#EFECE3] normal-case whitespace-nowrap"><span class="sm:hidden">3D</span><span class="hidden sm:inline">Exterior 3D</span></button>
+        <button type="button" data-walk-to-2d class="inline-flex min-h-[36px] items-center rounded-lg bg-[#1D232A] px-2.5 py-1 text-xs font-semibold text-white shadow-sm hover:bg-[#2E3843] normal-case whitespace-nowrap"><span class="sm:hidden">2D</span><span class="hidden sm:inline">Planta 2D</span></button>
       </div>
     `;
     window.requestAnimationFrame(syncMinimapOffset);
@@ -294,10 +295,28 @@ export function createWalkTourOverlay(
       </div>
     `;
 
+    if (dockCollapsed) {
+      bottomBarEl.innerHTML = `
+        <div class="flex justify-center">
+          <button type="button" data-toggle-walk-dock class="min-h-[40px] rounded-xl border border-[#165B68] bg-white px-4 py-2 text-xs font-semibold text-[#165B68] shadow-lg hover:bg-[#EEF6F8] normal-case whitespace-nowrap">
+            ▴ Mostrar Controles e Cômodos
+          </button>
+        </div>
+      `;
+      bottomBarEl.querySelector('[data-toggle-walk-dock]')?.addEventListener('click', () => {
+        dockCollapsed = false;
+        if (latestState) renderBottomBar(latestState);
+      });
+      return;
+    }
+
     bottomBarEl.innerHTML = `
-      <div class="rounded-2xl border border-[#D4CFC4] bg-white/95 px-3 py-2.5 sm:px-4 sm:py-3 shadow-xl backdrop-blur-sm space-y-2">
+      <div class="rounded-2xl border border-[#D4CFC4] bg-white px-3 py-2.5 sm:px-4 sm:py-3 shadow-xl space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          ${modeTabsHtml}
+          <div class="flex items-center gap-1.5">
+            ${modeTabsHtml}
+            <button type="button" data-toggle-walk-dock aria-label="Recolher barra de controles" class="min-h-[32px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2 py-1 text-[11px] font-semibold text-[#4E5A65] hover:bg-[#EFECE3] normal-case whitespace-nowrap">▾ Ocultar</button>
+          </div>
           <div class="dock-scroll-x flex items-center gap-1.5 pb-0.5">
             ${secondaryControlsHtml}
             ${bgControlsHtml}
@@ -305,7 +324,7 @@ export function createWalkTourOverlay(
           <span class="hidden lg:inline text-[11px] text-[#5B6671]">${
             isWalk
               ? 'Arraste para olhar 360° · <strong>WASD</strong> / Joystick para andar'
-              : 'Arraste para girar · clique num cômodo abaixo para entrar'
+              : '1 dedo gira · 2 dedos zoom/mover · clique num cômodo abaixo'
           }</span>
         </div>
         <div class="dock-scroll-x flex items-center gap-1.5 pb-0.5" role="group" aria-label="Cômodos disponíveis neste piso">
@@ -313,6 +332,11 @@ export function createWalkTourOverlay(
         </div>
       </div>
     `;
+
+    bottomBarEl.querySelector('[data-toggle-walk-dock]')?.addEventListener('click', () => {
+      dockCollapsed = true;
+      if (latestState) renderBottomBar(latestState);
+    });
 
     bottomBarEl.querySelectorAll<HTMLButtonElement>('[data-walk-bg]').forEach((btn) => {
       btn.addEventListener('click', () => {

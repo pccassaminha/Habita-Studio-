@@ -9,6 +9,7 @@ export function showLifetimeUpgradeModal(params: {
   onDismiss: () => void;
 }): void {
   const diffKz = Math.max(0, params.vitalicioPriceKz - params.monthlyPriceKz);
+  const monthlyLimit = params.settings.monthlyPlanLimit || 10;
 
   const backdrop = document.createElement('div');
   backdrop.className =
@@ -34,7 +35,7 @@ export function showLifetimeUpgradeModal(params: {
 
   const subtitle = document.createElement('p');
   subtitle.className = 'text-xs sm:text-sm text-[#55606B]';
-  subtitle.textContent = `Em vez de ficar limitado a 10 plantas no plano mensal, pague apenas a diferença para liberar o acesso vitalício sem mensalidades.`;
+  subtitle.textContent = `Em vez de ficar limitado a ${monthlyLimit} plantas no plano mensal, pague apenas a diferença para liberar o acesso vitalício sem mensalidades.`;
 
   header.append(badge, title, subtitle);
 
@@ -63,7 +64,7 @@ export function showLifetimeUpgradeModal(params: {
     <div class="font-semibold text-xs text-[#165B68] mb-1">O que ganha com o Plano Vitalício:</div>
     <div class="flex items-start gap-2">
       <span class="text-[#165B68] font-bold">✓</span>
-      <span><strong>Gerações e downloads 100% ilimitados</strong> (sem limite de 10 plantas)</span>
+      <span><strong>Gerações e downloads 100% ilimitados</strong> (sem limite de ${monthlyLimit} plantas)</span>
     </div>
     <div class="flex items-start gap-2">
       <span class="text-[#165B68] font-bold">✓</span>
@@ -92,7 +93,7 @@ export function showLifetimeUpgradeModal(params: {
   dismissBtn.type = 'button';
   dismissBtn.className =
     'min-h-[42px] rounded-xl border border-[#D4CFC4] bg-white px-5 py-2 text-xs font-semibold text-[#55606B] hover:bg-[#F2EFE8] normal-case';
-  dismissBtn.textContent = 'Manter apenas no plano mensal (10 plantas)';
+  dismissBtn.textContent = `Manter apenas no plano mensal (${monthlyLimit} plantas)`;
   dismissBtn.addEventListener('click', () => {
     backdrop.remove();
     params.onDismiss();

@@ -943,15 +943,35 @@ export class HabitaUI {
         import('./paymentsView.ts'),
       ).then(({ createPaymentsView }) => {
         const view = createPaymentsView({
-          onConfirmPayment: (method, planTier) => this.submitPaymentConfirmation(method, planTier),
-          onOpenStudio: () => this.setPortal('user', 'maquette'),
+          onConfirmPayment: (method, planTier, isUpgrade) =>
+            this.submitPaymentConfirmation(method, planTier, isUpgrade),
+          onOpenStudio: () => {
+            this.studioViewMode = 'vitrine';
+            this.projectsPanelOpen = false;
+            this.setPortal('user', 'floorplan');
+          },
           onSignOut: () => {
             void this.handleSignOut();
           },
           onCheckApprovalStatus: async () => {
+            const awaitingUpgrade =
+              this.serverApprovalStatus === 'aprovado' &&
+              this.serverPlanTier === 'mensal_1000' &&
+              this.serverRequestedPlanTier === 'vitalicio_3500';
             const syncRes = await this.syncProfileFromServer();
-            if (syncRes.ok && (this.serverApprovalStatus === 'aprovado' || this.getAccessGate() === 'approved')) {
+            if (!syncRes.ok) return false;
+            if (awaitingUpgrade) {
+              if (this.serverPlanTier === 'vitalicio_3500') {
+                this.showToast('Upgrade para o Plano Vitalício aprovado! Bem-vindo ao acesso ilimitado.');
+                this.studioViewMode = 'vitrine';
+                this.routeByGate('floorplan');
+                return true;
+              }
+              return false;
+            }
+            if (this.serverApprovalStatus === 'aprovado' || this.getAccessGate() === 'approved') {
               this.showToast('Conta aprovada com sucesso! A redirecionar para o estúdio...');
+              this.studioViewMode = 'vitrine';
               this.routeByGate('floorplan');
               return true;
             }
@@ -1267,7 +1287,7 @@ export class HabitaUI {
           this.routeByGate('floorplan');
           this.showToast(
             isNewAccount
-              ? `Conta criada! Agora escolha o seu plano (1.000 Kz Mensal ou 3.500 Kz Vitalício).`
+              ? `Conta criada! Agora escolha o seu plano (${formatKwanza(this.paymentSettings.monthlyPlanPriceKz)} Mensal ou ${formatKwanza(this.paymentSettings.planPriceKz)} Vitalício).`
               : `Bem-vindo de volta, ${profile.displayName || profile.email}!`,
           );
         },
@@ -1640,11 +1660,12 @@ export class HabitaUI {
   private async submitPaymentConfirmation(
     method: PaymentMethod,
     planTier: PlanTier = 'mensal_1000',
+    isUpgrade = false,
   ): Promise<ConfirmPaymentResult> {
     return withProcessing('A confirmar pagamento...', async () => {
       try {
         const { confirmMyPayment } = await this.getFirestoreLib();
-        const result = await confirmMyPayment(method, this.paymentSettings, planTier);
+        const result = await confirmMyPayment(method, this.paymentSettings, planTier, isUpgrade);
         this.serverSelectedPaymentMethod = result.profile.selectedPaymentMethod ?? method;
         this.serverPaymentConfirmedAt = result.profile.paymentConfirmedAt ?? new Date().toISOString();
         this.serverPlanTier = result.profile.planTier;
@@ -1667,14 +1688,21 @@ export class HabitaUI {
 
     // Enforce strict access gating
     let targetPortal: PortalArea = portal;
+    let resolvedSubTab = subTab;
     if (gate === 'guest') {
       targetPortal = 'home';
     } else if (gate === 'needs_profile') {
       targetPortal = 'complete_profile';
     } else if (gate === 'pending_payment') {
       targetPortal = 'payments';
-    } else if (gate === 'approved') {
-      if (targetPortal === 'admin' || targetPortal === 'complete_profile') {
+    } else if (gate === 'approved' || gate === 'admin') {
+      if (targetPortal === 'home') {
+        // Logged-in users skip the guest marketing page and go straight to the Studio Vitrine
+        targetPortal = 'user';
+        resolvedSubTab = 'floorplan';
+        this.studioViewMode = 'vitrine';
+        this.projectsPanelOpen = false;
+      } else if (gate === 'approved' && (targetPortal === 'admin' || targetPortal === 'complete_profile')) {
         targetPortal = 'user';
       }
     }
@@ -1684,8 +1712,8 @@ export class HabitaUI {
     this.renderMobileDrawer();
 
     if (targetPortal === 'user') {
-      if (subTab) {
-        this.userSubTab = subTab;
+      if (resolvedSubTab) {
+        this.userSubTab = resolvedSubTab;
       }
       if (this.userSubTab === 'account') {
         this.renderAccountView();
@@ -1978,10 +2006,7 @@ export class HabitaUI {
       ];
     }
     // approved
-    return [
-      { id: 'home', label: 'Início' },
-      { id: 'user', label: 'Meu Estúdio' },
-    ];
+    return [{ id: 'user', label: 'Meu Estúdio' }];
   }
 
   private getHeaderMenuItems(): {
@@ -1990,6 +2015,7 @@ export class HabitaUI {
     mobileHint?: string;
     portal: PortalArea;
     subTab?: UserSubTab;
+    studioMode?: 'vitrine' | 'editor';
     active: boolean;
   }[] {
     const gate = this.getAccessGate();
@@ -2013,21 +2039,32 @@ export class HabitaUI {
       mobileHint?: string;
       portal: PortalArea;
       subTab?: UserSubTab;
+      studioMode?: 'vitrine' | 'editor';
       active: boolean;
     }[] = [
       {
-        id: 'home',
+        id: 'vitrine',
         label: 'Início',
-        portal: 'home',
-        active: this.activePortal === 'home',
+        mobileHint: 'Vitrine & projetos',
+        portal: 'user',
+        subTab: 'floorplan',
+        studioMode: 'vitrine',
+        active:
+          this.activePortal === 'user' &&
+          this.userSubTab === 'floorplan' &&
+          this.studioViewMode === 'vitrine',
       },
       {
         id: 'floorplan',
-        label: 'Planta 2D',
-        mobileHint: 'Projetos & editor',
+        label: 'Editor 2D',
+        mobileHint: 'Planta baixa & terreno',
         portal: 'user',
         subTab: 'floorplan',
-        active: this.activePortal === 'user' && this.userSubTab === 'floorplan',
+        studioMode: 'editor',
+        active:
+          this.activePortal === 'user' &&
+          this.userSubTab === 'floorplan' &&
+          this.studioViewMode === 'editor',
       },
       {
         id: 'maquette',
@@ -2100,7 +2137,13 @@ export class HabitaUI {
         hintSpan.textContent = item.mobileHint;
         btn.append(hintSpan);
       }
-      btn.addEventListener('click', () => this.setPortal(item.portal, item.subTab));
+      btn.addEventListener('click', () => {
+        if (item.studioMode) {
+          this.studioViewMode = item.studioMode;
+          if (item.studioMode === 'vitrine') this.projectsPanelOpen = false;
+        }
+        this.setPortal(item.portal, item.subTab);
+      });
       stack.append(btn);
     }
 
@@ -2113,13 +2156,17 @@ export class HabitaUI {
     // In-app Upgrade CTA for Monthly Plan Subscribers inside Mobile Drawer
     const gate = this.getAccessGate();
     if (gate === 'approved' && this.isMonthlySubscriber()) {
+      const upgradeDiffKz = Math.max(
+        0,
+        this.paymentSettings.planPriceKz - (this.paymentSettings.monthlyPlanPriceKz ?? PLAN_DEFAULTS.monthlyPriceKz),
+      );
       const upgBtn = document.createElement('button');
       upgBtn.type = 'button';
       upgBtn.className =
         'min-h-[44px] w-full flex items-center justify-between rounded-lg border border-[#E7CFAF] bg-[#FFF8EB] px-3.5 py-2 text-left text-xs font-bold text-[#9A5A16] hover:bg-[#FCEFD8] normal-case';
       upgBtn.innerHTML = `
         <span>Atualizar para o Plano Vitalício</span>
-        <span class="font-mono-tech text-[11px] font-bold">${formatKwanza(this.paymentSettings.planPriceKz)}</span>
+        <span class="font-mono-tech text-[11px] font-bold">+${formatKwanza(upgradeDiffKz)}</span>
       `;
       upgBtn.addEventListener('click', () => this.openUpgradeToVitalicio());
       stack.append(upgBtn);
@@ -2200,7 +2247,11 @@ export class HabitaUI {
       <span class="font-display text-sm font-bold tracking-tight text-[#1D232A]">Habita Studio</span>
     `;
     brand.addEventListener('click', () => {
-      if (gate === 'guest' || gate === 'approved' || gate === 'admin') {
+      if (gate === 'approved' || gate === 'admin') {
+        this.studioViewMode = 'vitrine';
+        this.projectsPanelOpen = false;
+        this.setPortal('user', 'floorplan');
+      } else if (gate === 'guest') {
         this.setPortal('home');
       } else if (gate === 'needs_profile') {
         this.setPortal('complete_profile');
@@ -2209,7 +2260,7 @@ export class HabitaUI {
       }
     });
 
-    // Zone 2: Unified Desktop Navigation (includes Planta 2D, Maquete 3D, Visita Interior, Drive, Conta, Admin)
+    // Zone 2: Unified Desktop Navigation (includes Início/Vitrine, Editor 2D, Maquete 3D, Visita Interior, Drive, Conta, Admin)
     const nav = document.createElement('nav');
     nav.className = 'hidden lg:flex items-center gap-5';
     nav.setAttribute('aria-label', 'Navegação principal');
@@ -2221,7 +2272,13 @@ export class HabitaUI {
         : 'text-xs font-medium text-[#55606B] hover:text-[#1D232A] whitespace-nowrap shrink-0 normal-case';
       btn.textContent = item.label;
       btn.setAttribute('aria-current', item.active ? 'page' : 'false');
-      btn.addEventListener('click', () => this.setPortal(item.portal, item.subTab));
+      btn.addEventListener('click', () => {
+        if (item.studioMode) {
+          this.studioViewMode = item.studioMode;
+          if (item.studioMode === 'vitrine') this.projectsPanelOpen = false;
+        }
+        this.setPortal(item.portal, item.subTab);
+      });
       nav.append(btn);
     }
 
@@ -2423,7 +2480,7 @@ export class HabitaUI {
               </div>
             </div>
           </div>
-          <p class="mt-1.5 hidden sm:block text-[11px] text-[#64707C]">Vista exterior do lote, fachada e área de lazer · para entrar nos cômodos e escolher andares, clique em <strong>Ver Interior & Andares</strong>.</p>
+          <p class="mt-1.5 text-[10px] sm:text-[11px] text-[#64707C]">1 dedo gira · 2 dedos zoom e mover · 2x toque centraliza · clique em <strong>Ver Interior & Andares</strong> para entrar.</p>
         </div>
       </div>
     `;
@@ -3601,6 +3658,9 @@ export class HabitaUI {
   }
 
   private renderFloorplanEditor() {
+    if (this.activePortal === 'user' && this.userSubTab === 'floorplan') {
+      this.renderHeader();
+    }
     const spec = this.currentFloorPlan;
     const cost = estimateConstructionCost(spec);
     const breakdown = computeAreaBreakdown(spec, this.activeFloorIndex);
@@ -3984,21 +4044,26 @@ export class HabitaUI {
           </div>`
         : '';
 
+      const signedDisplayFirst = (this.getSignedInDisplayName() || '').trim().split(/\s+/)[0] || '';
+      const hubGreeting = signedDisplayFirst ? `Olá, ${signedDisplayFirst} · Vitrine do Estúdio` : 'Vitrine do Estúdio';
+
       this.floorplanModalEl.innerHTML = `
         <div class="mx-auto max-w-7xl px-3 py-4 sm:px-4 sm:py-5 md:px-8 space-y-4 sm:space-y-5 pb-24 sm:pb-28">
-          <div class="flex flex-col gap-3 border-b border-[#DED9CF] pb-3.5 sm:pb-4 md:flex-row md:items-end md:justify-between">
+          <div class="flex flex-col gap-3 border-b border-[#DED9CF] pb-3.5 sm:pb-4 lg:flex-row lg:items-end lg:justify-between">
             <div class="space-y-1">
               <p class="font-mono-tech text-[10px] sm:text-[11px] uppercase tracking-[0.12em] text-[#165B68]">
-                Vitrine do Estúdio · ${DEFAULT_PROJECT_TEMPLATES.length} Modelos
+                ${escapeHtml(hubGreeting)} · ${DEFAULT_PROJECT_TEMPLATES.length} Modelos
               </p>
-              <h1 class="font-display text-lg sm:text-xl md:text-2xl font-bold text-[#1D232A] leading-tight">Escolha um modelo pronto ou crie o seu</h1>
-              <p class="text-xs text-[#55606B]">Veja a planta, baixe o PDF A3 direto, abra a maquete 3D ou guarde nos seus projetos com um toque.</p>
+              <h1 class="font-display text-lg sm:text-xl md:text-2xl font-bold text-[#1D232A] leading-tight">Escolha um projeto pronto ou abra uma área do estúdio</h1>
+              <p class="text-xs text-[#55606B]">Veja plantas baixas, baixe o PDF A3, explore a maquete 3D, faça visita interior 360° ou crie o seu projeto.</p>
             </div>
             <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
               <button type="button" data-new-project-btn class="min-h-[42px] sm:min-h-[44px] rounded-lg bg-[#165B68] px-3 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap text-center">+ Novo Projeto</button>
               <button type="button" data-toggle-projects-btn class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap text-center">Meus Projetos${this.savedProjects.length > 0 ? ` (${this.savedProjects.length})` : ''}</button>
               <button type="button" data-switch-editor-btn class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#165B68] bg-[#EEF6F8] px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#165B68] hover:bg-[#DCEEEF] normal-case whitespace-nowrap text-center">Editor 2D</button>
               <button type="button" data-back-3d class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#1D232A] bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap text-center">Maquete 3D</button>
+              <button type="button" data-vitrine-walk class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap text-center">Visita 360°</button>
+              <button type="button" data-vitrine-drive class="min-h-[42px] sm:min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap text-center">Drive & Gmail</button>
             </div>
           </div>
 
@@ -4186,6 +4251,14 @@ export class HabitaUI {
 
       this.floorplanModalEl.querySelector('[data-back-3d]')?.addEventListener('click', () => {
         this.setPortal('user', 'maquette');
+      });
+
+      this.floorplanModalEl.querySelector('[data-vitrine-walk]')?.addEventListener('click', () => {
+        this.setPortal('user', 'walk');
+      });
+
+      this.floorplanModalEl.querySelector('[data-vitrine-drive]')?.addEventListener('click', () => {
+        this.setPortal('user', 'drive');
       });
 
       this.floorplanModalEl.querySelectorAll<HTMLButtonElement>('[data-open-proj]').forEach((btn) => {

@@ -17,7 +17,11 @@ export interface ConfirmPaymentResult {
 }
 
 export interface PaymentsViewCallbacks {
-  onConfirmPayment: (method: PaymentMethod, planTier: PlanTier) => Promise<ConfirmPaymentResult>;
+  onConfirmPayment: (
+    method: PaymentMethod,
+    planTier: PlanTier,
+    isUpgrade?: boolean,
+  ) => Promise<ConfirmPaymentResult>;
   onOpenStudio: () => void;
   onSignOut: () => void;
   onCheckApprovalStatus?: () => Promise<boolean>;
@@ -76,6 +80,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
   let isSubmitting = false;
   let showDetailsWhenAwaiting = false;
   let isCheckingApproval = false;
+  let upgradedFromMonthlyInCheckout = false;
 
   const copyValue = async (text: string, btn: HTMLButtonElement) => {
     const prev = btn.textContent;
@@ -308,14 +313,16 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
 
     const isMonthlyUpgradeOrRenewal =
       approvalStatus === 'aprovado' && planTier === 'mensal_1000';
+    const isUpgradeCheckout =
+      (isMonthlyUpgradeOrRenewal || upgradedFromMonthlyInCheckout) &&
+      chosenPlan === 'vitalicio_3500';
     const upgradeDifferenceKz = Math.max(
       0,
       settings.planPriceKz - settings.monthlyPlanPriceKz,
     );
-    const activePriceKz =
-      isMonthlyUpgradeOrRenewal && chosenPlan === 'vitalicio_3500'
-        ? upgradeDifferenceKz
-        : getPlanPriceForTier(chosenPlan, settings);
+    const activePriceKz = isUpgradeCheckout
+      ? upgradeDifferenceKz
+      : getPlanPriceForTier(chosenPlan, settings);
 
     wrapper.innerHTML = '';
 
@@ -363,12 +370,11 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     priceBox.className = 'shrink-0 text-left sm:text-right';
     const priceLabel = document.createElement('div');
     priceLabel.className = 'text-xs text-[#606B76]';
-    priceLabel.textContent =
-      isMonthlyUpgradeOrRenewal && chosenPlan === 'vitalicio_3500'
-        ? 'Diferença de Upgrade Vitalício'
-        : chosenPlan === 'mensal_1000'
-          ? 'Plano Mensal (30 dias)'
-          : 'Plano Vitalício';
+    priceLabel.textContent = isUpgradeCheckout
+      ? 'Diferença de Upgrade Vitalício'
+      : chosenPlan === 'mensal_1000'
+        ? 'Plano Mensal (30 dias)'
+        : 'Plano Vitalício';
     const priceVal = document.createElement('div');
     priceVal.className = 'font-display text-2xl sm:text-3xl font-bold text-[#165B68] tabular-nums';
     priceVal.dataset.testid = 'payment-selected-price';
@@ -496,6 +502,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       const effectiveTier = requestedPlanTier || chosenPlan;
       const isUpgradeSummary =
         isUpgradePendingApproval ||
+        upgradedFromMonthlyInCheckout ||
         (planTier === 'mensal_1000' && effectiveTier === 'vitalicio_3500');
       const requestedTierTitle =
         isUpgradeSummary
@@ -718,12 +725,22 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       },
       {
         id: 'vitalicio_3500',
-        title: isMonthlyUpgradeOrRenewal ? 'Atualizar para Vitalício' : 'Plano Vitalício',
-        price: isMonthlyUpgradeOrRenewal ? upgradeDifferenceKz : settings.planPriceKz,
-        tag: isMonthlyUpgradeOrRenewal ? 'Pague apenas a diferença' : 'Recomendado · Ilimitado',
-        subtitle: isMonthlyUpgradeOrRenewal
-          ? `Diferença de ${formatKwanza(upgradeDifferenceKz)} (${formatKwanza(settings.planPriceKz)} - ${formatKwanza(settings.monthlyPlanPriceKz)}) para acesso vitalício definitivo sem mensalidades.`
-          : 'Pagamento único, sem mensalidades e plantas 100% ilimitadas.',
+        title:
+          isMonthlyUpgradeOrRenewal || upgradedFromMonthlyInCheckout
+            ? 'Atualizar para Vitalício'
+            : 'Plano Vitalício',
+        price:
+          isMonthlyUpgradeOrRenewal || upgradedFromMonthlyInCheckout
+            ? upgradeDifferenceKz
+            : settings.planPriceKz,
+        tag:
+          isMonthlyUpgradeOrRenewal || upgradedFromMonthlyInCheckout
+            ? 'Pague apenas a diferença'
+            : 'Recomendado · Ilimitado',
+        subtitle:
+          isMonthlyUpgradeOrRenewal || upgradedFromMonthlyInCheckout
+            ? `Diferença de ${formatKwanza(upgradeDifferenceKz)} (${formatKwanza(settings.planPriceKz)} - ${formatKwanza(settings.monthlyPlanPriceKz)}) para acesso vitalício definitivo sem mensalidades.`
+            : 'Pagamento único, sem mensalidades e plantas 100% ilimitadas.',
       },
     ];
 
@@ -762,6 +779,9 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       cardBtn.append(topRow, pPrice, pSub);
       cardBtn.addEventListener('click', () => {
         chosenPlan = p.id;
+        if (p.id === 'mensal_1000') {
+          upgradedFromMonthlyInCheckout = false;
+        }
         confirmError = '';
         render();
       });
@@ -826,20 +846,27 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     selectorSection.append(selLabel, radioGroup);
     container.append(selectorSection);
 
+    if (upgradedFromMonthlyInCheckout && !isMonthlyUpgradeOrRenewal && chosenPlan === 'vitalicio_3500') {
+      const diffNotice = document.createElement('div');
+      diffNotice.className = 'rounded-xl border border-[#BFD9DF] bg-[#EEF6F8] p-4 space-y-1 text-xs text-[#2E3740]';
+      diffNotice.innerHTML = `
+        <div class="text-sm font-bold text-[#165B68]">Upgrade para o Plano Vitalício selecionado</div>
+        <p>Como já iniciou no Plano Mensal (${formatKwanza(settings.monthlyPlanPriceKz)}), transfira apenas a diferença de <strong>${formatKwanza(upgradeDifferenceKz)}</strong> usando os dados abaixo e clique em Confirmar para enviar o comprovativo ao administrador.</p>
+      `;
+      container.append(diffNotice);
+    }
+
     // Step 3: Only selected method details
     const detailSection = document.createElement('div');
     detailSection.className = 'space-y-2.5';
     const detailLabel = document.createElement('div');
     detailLabel.className = 'text-xs font-semibold text-[#2E3740]';
+    detailLabel.textContent = '3. Dados para efetuar o pagamento';
     detailSection.append(
       detailLabel,
-      renderMethodDetails(
-        settings,
-        chosenPlan,
-        activePriceKz,
-        isMonthlyUpgradeOrRenewal && chosenPlan === 'vitalicio_3500',
-      ),
+      renderMethodDetails(settings, chosenPlan, activePriceKz, isUpgradeCheckout),
     );
+    container.append(detailSection);
 
     // Step 4: Confirm payment -> WhatsApp handoff
     const confirmSection = document.createElement('div');
@@ -847,8 +874,9 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
 
     const confText = document.createElement('p');
     confText.className = 'text-sm text-[#4E5A65]';
-    confText.textContent =
-      `Após efetuar o pagamento de ${formatKwanza(activePriceKz)}, clique no botão abaixo para registar o pedido e enviar o comprovativo no WhatsApp do suporte.`;
+    confText.textContent = isUpgradeCheckout
+      ? `Após transferir a diferença de ${formatKwanza(activePriceKz)}, clique no botão abaixo para registar o pedido de upgrade e enviar o comprovativo no WhatsApp do suporte.`
+      : `Após efetuar o pagamento de ${formatKwanza(activePriceKz)}, clique no botão abaixo para registar o pedido e enviar o comprovativo no WhatsApp do suporte.`;
     confirmSection.append(confText);
 
     if (paymentConfirmedAt && !lastWhatsAppUrl) {
@@ -876,7 +904,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       'min-h-[46px] rounded-xl bg-[#165B68] px-6 py-3 text-sm font-semibold text-white hover:bg-[#0F434D] disabled:opacity-60 normal-case whitespace-nowrap';
     confirmBtn.textContent = isSubmitting
       ? 'Registrando...'
-      : chosenPlan === 'vitalicio_3500' && isMonthlyUpgradeOrRenewal
+      : isUpgradeCheckout
         ? `Confirmar Atualização Vitalício (${formatKwanza(activePriceKz)})`
         : `Confirmar Pagamento (${formatKwanza(activePriceKz)})`;
 
@@ -889,9 +917,12 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
           settings,
           onConfirmUpgrade: () => {
             chosenPlan = 'vitalicio_3500';
+            upgradedFromMonthlyInCheckout = true;
             render();
+            wrapper.scrollTo({ top: 0, behavior: 'smooth' });
           },
           onDismiss: () => {
+            upgradedFromMonthlyInCheckout = false;
             void executePaymentSubmission();
           },
         });
@@ -904,7 +935,11 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       confirmError = '';
       isSubmitting = true;
       render();
-      const result = await callbacks.onConfirmPayment(chosenMethod, chosenPlan);
+      const result = await callbacks.onConfirmPayment(
+        chosenMethod,
+        chosenPlan,
+        isUpgradeCheckout,
+      );
       isSubmitting = false;
       if (!result.ok) {
         confirmError = result.error ?? 'Não foi possível confirmar agora. Tente novamente.';

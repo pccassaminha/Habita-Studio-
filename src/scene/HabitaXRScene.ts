@@ -89,13 +89,24 @@ export class HabitaXRScene extends xb.Script {
   private initialized = false;
 
   private isPointerDragging = false;
-  private activePointerId: number | null = null;
+  private activePointers = new Map<number, { x: number; y: number }>();
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private lastPinchDist = 0;
+  private lastMidX = 0;
+  private lastMidY = 0;
+  private pointerDownX = 0;
+  private pointerDownY = 0;
+  private pointerMovedDist = 0;
+  private lastTapTime = 0;
+  private lastTapX = 0;
+  private lastTapY = 0;
+  private isRightOrShiftPan = false;
 
   private boundPointerDown!: (e: PointerEvent) => void;
   private boundPointerMove!: (e: PointerEvent) => void;
   private boundPointerUp!: (e: PointerEvent) => void;
+  private boundContextMenu!: (e: MouseEvent) => void;
   private boundWheel!: (e: WheelEvent) => void;
   private boundKeyDown!: (e: KeyboardEvent) => void;
   private boundKeyUp!: (e: KeyboardEvent) => void;
@@ -159,7 +170,7 @@ export class HabitaXRScene extends xb.Script {
     this.stageGroup.rotation.x = 0.22;
     this.stageGroup.rotation.y = this.currentYaw;
     (this.stageGroup as THREE.Object3D & { xb?: Record<string, unknown> }).xb = {
-      manipulation: true,
+      manipulation: false,
     };
     this.add(this.stageGroup);
 
@@ -187,21 +198,57 @@ export class HabitaXRScene extends xb.Script {
     this.rebuildMaquette(this.currentFloorPlan);
     this.applyLighting();
     this.buildSpatialCard();
+    this.disableSimulatorControls();
     this.bindDesktopControls();
     this.stageGroup.visible = this.sceneVisible;
-    if (this.spatialCard) this.spatialCard.visible = this.sceneVisible;
+    if (this.spatialCard) {
+      this.spatialCard.visible = this.sceneVisible && Boolean(xb.core?.renderer?.xr?.isPresenting);
+    }
     this.syncBackgroundEnvironment();
   }
 
+  private disableSimulatorControls() {
+    const sim = xb.core?.simulator as
+      | {
+          controls?: {
+            setEnabled?: (enabled: boolean) => void;
+            disconnect?: () => void;
+            enabled?: boolean;
+          };
+        }
+      | undefined;
+    if (sim?.controls) {
+      sim.controls.setEnabled?.(false);
+      sim.controls.disconnect?.();
+      if ('enabled' in sim.controls) {
+        sim.controls.enabled = false;
+      }
+    }
+    const canvas = xb.core?.renderer?.domElement;
+    if (canvas) {
+      canvas.style.touchAction = 'none';
+      canvas.style.userSelect = 'none';
+      canvas.style.setProperty('-webkit-user-select', 'none');
+      canvas.style.setProperty('-webkit-touch-callout', 'none');
+    }
+  }
+
   public override onSimulatorStarted() {
+    this.disableSimulatorControls();
     this.syncBackgroundEnvironment();
   }
 
   public setSceneVisible(visible: boolean) {
     this.sceneVisible = visible;
     this.stageGroup.visible = visible;
+    if (visible) {
+      this.disableSimulatorControls();
+    } else {
+      this.activePointers.clear();
+      this.isPointerDragging = false;
+    }
     if (this.spatialCard) {
-      this.spatialCard.visible = visible;
+      this.spatialCard.visible = visible && Boolean(xb.core?.renderer?.xr?.isPresenting);
     }
     this.syncBackgroundEnvironment();
   }
@@ -264,54 +311,193 @@ export class HabitaXRScene extends xb.Script {
     this.add(this.spatialCard);
   }
 
+  private applyScreenPan(dx: number, dy: number) {
+    const panScale = 0.0022 / Math.max(0.55, this.currentScale);
+    const cos = Math.cos(this.currentYaw);
+    const sin = Math.sin(this.currentYaw);
+    const deltaLocalX = (dx * cos - dy * sin) * panScale;
+    const deltaLocalZ = (dx * sin + dy * cos) * panScale;
+    this.targetPanX = THREE.MathUtils.clamp(this.targetPanX + deltaLocalX, -0.65, 0.65);
+    this.targetPanZ = THREE.MathUtils.clamp(this.targetPanZ + deltaLocalZ, -0.65, 0.65);
+  }
+
   private bindDesktopControls() {
     const canvas = xb.core.renderer.domElement;
+    if (!canvas) return;
+    canvas.style.touchAction = 'none';
+    canvas.style.userSelect = 'none';
+    canvas.style.setProperty('-webkit-user-select', 'none');
+    canvas.style.setProperty('-webkit-touch-callout', 'none');
+    canvas.style.cursor = 'grab';
+
+    const getTwoPointers = () => {
+      const vals = Array.from(this.activePointers.values());
+      return vals.length >= 2 ? ([vals[0], vals[1]] as const) : null;
+    };
+
+    this.boundContextMenu = (e: MouseEvent) => {
+      if (this.sceneVisible) e.preventDefault();
+    };
 
     this.boundPointerDown = (e: PointerEvent) => {
-      if (e.target !== canvas) return;
-      if (this.activePointerId !== null) return;
-      this.activePointerId = e.pointerId;
+      if (!this.sceneVisible || e.target !== canvas) return;
+      if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2 && e.button !== 1) return;
+      e.preventDefault();
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore pointer capture errors on synthetic events
+      }
+
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.isPointerDragging = true;
-      this.lastPointerX = e.clientX;
-      this.lastPointerY = e.clientY;
       this.autoRotate = false;
+      canvas.style.cursor = 'grabbing';
+
+      if (this.activePointers.size === 1) {
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+        this.pointerDownX = e.clientX;
+        this.pointerDownY = e.clientY;
+        this.pointerMovedDist = 0;
+        this.lastPinchDist = 0;
+        this.isRightOrShiftPan =
+          e.pointerType === 'mouse' && (e.button === 2 || e.button === 1 || e.shiftKey);
+      } else if (this.activePointers.size === 2) {
+        const pair = getTwoPointers();
+        if (pair) {
+          this.lastPinchDist = Math.hypot(pair[1].x - pair[0].x, pair[1].y - pair[0].y);
+          this.lastMidX = (pair[0].x + pair[1].x) * 0.5;
+          this.lastMidY = (pair[0].y + pair[1].y) * 0.5;
+          this.pointerMovedDist = 999; // prevent double-tap trigger after multi-touch
+        }
+      }
     };
+
     this.boundPointerMove = (e: PointerEvent) => {
-      if (!this.isPointerDragging) return;
-      if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
+      if (!this.sceneVisible || !this.activePointers.has(e.pointerId)) return;
+      e.preventDefault();
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (this.activePointers.size >= 2) {
+        const pair = getTwoPointers();
+        if (!pair) return;
+        const dist = Math.hypot(pair[1].x - pair[0].x, pair[1].y - pair[0].y);
+        const midX = (pair[0].x + pair[1].x) * 0.5;
+        const midY = (pair[0].y + pair[1].y) * 0.5;
+
+        if (this.lastPinchDist > 8 && dist > 8) {
+          if (this.viewMode === 'walk') {
+            const pinchDelta = dist - this.lastPinchDist;
+            if (Math.abs(pinchDelta) > 0.5) {
+              this.applyWalkMovement(0, pinchDelta > 0 ? 1 : -1, Math.min(0.45, Math.abs(pinchDelta) * 0.012));
+            }
+          } else {
+            const bounds = this.getViewBounds();
+            const ratio = dist / this.lastPinchDist;
+            this.targetScale = THREE.MathUtils.clamp(
+              this.targetScale * ratio,
+              bounds.minScale,
+              bounds.maxScale,
+            );
+            this.applyScreenPan(midX - this.lastMidX, midY - this.lastMidY);
+          }
+        }
+        this.lastPinchDist = dist;
+        this.lastMidX = midX;
+        this.lastMidY = midY;
+        return;
+      }
+
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
+      this.pointerMovedDist += Math.hypot(dx, dy);
+
+      const touchBoost = e.pointerType === 'touch' ? 1.28 : 1.0;
 
       if (this.viewMode === 'walk') {
-        // Street-view style drag to look 360° horizontally and tilt slightly up/down
-        this.targetWalkYaw += dx * 0.0065;
+        // Street-view style drag to look 360° horizontally and tilt smoothly up/down
+        this.targetWalkYaw += dx * 0.0068 * touchBoost;
         this.targetWalkPitch = THREE.MathUtils.clamp(
-          this.targetWalkPitch - dy * 0.0045,
+          this.targetWalkPitch - dy * 0.0046 * touchBoost,
           -0.42,
           0.48,
         );
         return;
       }
 
-      this.targetYaw += dx * 0.008;
+      if (this.isRightOrShiftPan) {
+        this.applyScreenPan(dx, dy);
+        return;
+      }
+
+      this.targetYaw += dx * 0.0085 * touchBoost;
       const bounds = this.getViewBounds();
       this.targetPitch = THREE.MathUtils.clamp(
-        this.targetPitch + dy * 0.005,
+        this.targetPitch + dy * 0.0056 * touchBoost,
         bounds.minPitch,
         bounds.maxPitch,
       );
     };
+
     this.boundPointerUp = (e: PointerEvent) => {
-      if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
-      this.activePointerId = null;
-      this.isPointerDragging = false;
+      if (!this.activePointers.has(e.pointerId)) return;
+      const wasSingle = this.activePointers.size === 1;
+      this.activePointers.delete(e.pointerId);
+      try {
+        if (canvas.hasPointerCapture(e.pointerId)) {
+          canvas.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+
+      if (this.activePointers.size === 1) {
+        // Smooth handoff from 2 fingers down to 1 finger without jumping
+        const remaining = Array.from(this.activePointers.values())[0];
+        this.lastPointerX = remaining.x;
+        this.lastPointerY = remaining.y;
+        this.lastPinchDist = 0;
+        this.isRightOrShiftPan = false;
+        return;
+      }
+
+      if (this.activePointers.size === 0) {
+        this.isPointerDragging = false;
+        this.lastPinchDist = 0;
+        this.isRightOrShiftPan = false;
+        canvas.style.cursor = 'grab';
+
+        // Double-tap / double-click on canvas in orbit mode recenters the maquette
+        if (
+          wasSingle &&
+          e.type === 'pointerup' &&
+          this.viewMode !== 'walk' &&
+          this.pointerMovedDist < 14
+        ) {
+          const now = performance.now();
+          const tapDist = Math.hypot(
+            this.pointerDownX - this.lastTapX,
+            this.pointerDownY - this.lastTapY,
+          );
+          if (now - this.lastTapTime < 320 && tapDist < 34) {
+            this.resetFraming();
+            this.lastTapTime = 0;
+          } else {
+            this.lastTapTime = now;
+            this.lastTapX = this.pointerDownX;
+            this.lastTapY = this.pointerDownY;
+          }
+        }
+      }
     };
+
     this.boundWheel = (e: WheelEvent) => {
-      if (e.target !== canvas) return;
+      if (!this.sceneVisible || e.target !== canvas) return;
+      e.preventDefault();
       if (this.viewMode === 'walk') {
-        // Mouse wheel steps forward/backward in first-person
         this.walkStep(0, e.deltaY < 0 ? 1 : -1);
         return;
       }
@@ -322,14 +508,25 @@ export class HabitaXRScene extends xb.Script {
         bounds.maxScale,
       );
     };
+
     this.boundKeyDown = (e: KeyboardEvent) => {
-      if (typeof e.key !== 'string') return;
+      if (!this.sceneVisible || typeof e.key !== 'string') return;
       const activeTag = document.activeElement?.tagName;
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
       const k = e.key.toLowerCase();
       if (this.viewMode === 'walk') {
         if (k === 'w' || k === 'a' || k === 's' || k === 'd' || e.key.startsWith('Arrow')) {
-          this.pressedKeys.add(k === 'arrowup' ? 'w' : k === 'arrowdown' ? 's' : k === 'arrowleft' ? 'a' : k === 'arrowright' ? 'd' : k);
+          this.pressedKeys.add(
+            k === 'arrowup'
+              ? 'w'
+              : k === 'arrowdown'
+                ? 's'
+                : k === 'arrowleft'
+                  ? 'a'
+                  : k === 'arrowright'
+                    ? 'd'
+                    : k,
+          );
           return;
         }
       }
@@ -347,18 +544,29 @@ export class HabitaXRScene extends xb.Script {
         this.zoomBy(-0.28);
       }
     };
+
     this.boundKeyUp = (e: KeyboardEvent) => {
       if (typeof e.key !== 'string') return;
       const k = e.key.toLowerCase();
-      const mapped = k === 'arrowup' ? 'w' : k === 'arrowdown' ? 's' : k === 'arrowleft' ? 'a' : k === 'arrowright' ? 'd' : k;
+      const mapped =
+        k === 'arrowup'
+          ? 'w'
+          : k === 'arrowdown'
+            ? 's'
+            : k === 'arrowleft'
+              ? 'a'
+              : k === 'arrowright'
+                ? 'd'
+                : k;
       this.pressedKeys.delete(mapped);
     };
 
-    window.addEventListener('pointerdown', this.boundPointerDown);
-    window.addEventListener('pointermove', this.boundPointerMove);
+    canvas.addEventListener('pointerdown', this.boundPointerDown, { passive: false });
+    canvas.addEventListener('contextmenu', this.boundContextMenu);
+    canvas.addEventListener('wheel', this.boundWheel, { passive: false });
+    window.addEventListener('pointermove', this.boundPointerMove, { passive: false });
     window.addEventListener('pointerup', this.boundPointerUp);
     window.addEventListener('pointercancel', this.boundPointerUp);
-    window.addEventListener('wheel', this.boundWheel, { passive: true });
     window.addEventListener('keydown', this.boundKeyDown);
     window.addEventListener('keyup', this.boundKeyUp);
   }
@@ -788,8 +996,13 @@ export class HabitaXRScene extends xb.Script {
     const isCutaway = this.viewMode === 'interior' || this.viewMode === 'top';
     const dampFactor = 1 - Math.exp(-8 * dt);
 
+    const isXrPresenting = Boolean(xb.core?.renderer?.xr?.isPresenting);
+    const stageXb = (this.stageGroup as THREE.Object3D & { xb?: Record<string, unknown> }).xb;
+    if (stageXb) {
+      stageXb.manipulation = isXrPresenting;
+    }
     if (this.spatialCard) {
-      this.spatialCard.visible = this.sceneVisible && !isWalk;
+      this.spatialCard.visible = this.sceneVisible && !isWalk && isXrPresenting;
     }
 
     if (isWalk && this.maquetteHandles) {
@@ -917,13 +1130,17 @@ export class HabitaXRScene extends xb.Script {
   }
 
   dispose() {
-    if (this.boundPointerDown) window.removeEventListener('pointerdown', this.boundPointerDown);
+    const canvas = xb.core?.renderer?.domElement;
+    if (canvas) {
+      if (this.boundPointerDown) canvas.removeEventListener('pointerdown', this.boundPointerDown);
+      if (this.boundContextMenu) canvas.removeEventListener('contextmenu', this.boundContextMenu);
+      if (this.boundWheel) canvas.removeEventListener('wheel', this.boundWheel);
+    }
     if (this.boundPointerMove) window.removeEventListener('pointermove', this.boundPointerMove);
     if (this.boundPointerUp) {
       window.removeEventListener('pointerup', this.boundPointerUp);
       window.removeEventListener('pointercancel', this.boundPointerUp);
     }
-    if (this.boundWheel) window.removeEventListener('wheel', this.boundWheel);
     if (this.boundKeyDown) window.removeEventListener('keydown', this.boundKeyDown);
     if (this.boundKeyUp) window.removeEventListener('keyup', this.boundKeyUp);
 

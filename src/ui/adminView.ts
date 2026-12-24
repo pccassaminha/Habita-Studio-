@@ -578,15 +578,20 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         u.selectedPaymentMethod && isValidPaymentMethod(u.selectedPaymentMethod)
           ? u.selectedPaymentMethod
           : 'multicaixa_express';
+      const mPrice = currentState.paymentSettings.monthlyPlanPriceKz ?? PLAN_DEFAULTS.monthlyPriceKz;
+      const mLimit = currentState.paymentSettings.monthlyPlanLimit ?? PLAN_DEFAULTS.monthlyLimit;
+      const lPrice = currentState.paymentSettings.planPriceKz ?? PLAN_DEFAULTS.lifetimePriceKz;
+      const upgradeDiff = Math.max(0, lPrice - mPrice);
+      const isUpgradingFromMonthly = u.planTier === 'mensal_1000';
       const suggestedTier: PlanTier =
         u.requestedPlanTier === 'vitalicio_3500' || u.planTier === 'vitalicio_3500'
           ? 'vitalicio_3500'
           : 'mensal_1000';
       const suggestedAmount =
-        u.requestedPlanTier === 'vitalicio_3500' && u.planTier === 'mensal_1000'
-          ? getPlanPriceForTier('vitalicio_3500', currentState.paymentSettings)
+        suggestedTier === 'vitalicio_3500' && isUpgradingFromMonthly
+          ? upgradeDiff
           : u.planTier === 'mensal_1000'
-            ? getPlanPriceForTier('mensal_1000', currentState.paymentSettings)
+            ? mPrice
             : 0;
 
       const h = document.createElement('h3');
@@ -608,12 +613,9 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       planSel.id = 'adm-chg-plan';
       planSel.className =
         'mt-1 min-h-[44px] w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2 text-sm text-[#1D232A]';
-      const mPrice = currentState.paymentSettings.monthlyPlanPriceKz ?? PLAN_DEFAULTS.monthlyPriceKz;
-      const mLimit = currentState.paymentSettings.monthlyPlanLimit ?? PLAN_DEFAULTS.monthlyLimit;
-      const lPrice = currentState.paymentSettings.planPriceKz ?? PLAN_DEFAULTS.lifetimePriceKz;
       planSel.innerHTML = `
         <option value="mensal_1000" ${suggestedTier === 'mensal_1000' ? 'selected' : ''}>Plano Mensal — ${formatKwanza(mPrice)} (30 dias · ${mLimit} plantas)</option>
-        <option value="vitalicio_3500" ${suggestedTier === 'vitalicio_3500' ? 'selected' : ''}>Plano Vitalício — ${formatKwanza(lPrice)} (Ilimitado)</option>
+        <option value="vitalicio_3500" ${suggestedTier === 'vitalicio_3500' ? 'selected' : ''}>${isUpgradingFromMonthly ? `Upgrade Vitalício — Diferença ${formatKwanza(upgradeDiff)} (Ilimitado)` : `Plano Vitalício — ${formatKwanza(lPrice)} (Ilimitado)`}</option>
       `;
       planBox.append(planLbl, planSel);
 
@@ -637,7 +639,11 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       );
       planSel.addEventListener('change', () => {
         const tier = planSel.value === 'vitalicio_3500' ? 'vitalicio_3500' : 'mensal_1000';
-        amtF.inp.value = String(getPlanPriceForTier(tier, currentState.paymentSettings));
+        amtF.inp.value = String(
+          tier === 'vitalicio_3500' && isUpgradingFromMonthly
+            ? upgradeDiff
+            : getPlanPriceForTier(tier, currentState.paymentSettings),
+        );
         renewCb.checked = tier === 'mensal_1000';
       });
 
