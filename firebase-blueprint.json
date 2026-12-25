@@ -110,6 +110,20 @@
           "type": "boolean",
           "description": "Whether notifications are enabled."
         },
+        "recoveryAttemptsCount": {
+          "type": "integer",
+          "description": "Number of admin recovery outreach attempts (WhatsApp, email, or SMS) sent to a pending user."
+        },
+        "lastRecoveryAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp of the most recent admin recovery outreach attempt."
+        },
+        "lastRecoveryChannel": {
+          "type": "string",
+          "enum": ["whatsapp", "email", "sms"],
+          "description": "Channel used for the most recent recovery outreach attempt."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

@@ -71,6 +71,9 @@ export interface AdminUserRow {
   selectedPaymentMethod: PaymentMethod | string | null;
   paymentReference?: string | null;
   paymentConfirmedAt: string | null;
+  recoveryAttemptsCount?: number;
+  lastRecoveryAt?: string | null;
+  lastRecoveryChannel?: 'whatsapp' | 'email' | 'sms' | null;
   createdAt?: string | null;
   role: string;
 }
@@ -183,6 +186,10 @@ export interface AdminViewCallbacks {
   onEnableDesktopNotifications?: () => Promise<NotificationPermission | 'unsupported'>;
   onTestAdminAlert?: () => Promise<void>;
   onSendSmsReminder?: (user: AdminUserRow) => Promise<void>;
+  onRecordRecoveryAttempt?: (
+    user: AdminUserRow,
+    channel: 'whatsapp' | 'email' | 'sms',
+  ) => Promise<void>;
   onDeduplicateBilling?: () => Promise<void>;
   onDeleteBillingEntry?: (entry: AdminBillingEntryRow) => Promise<void>;
   onSelectTab?: (tab: AdminTab) => void;
@@ -1276,6 +1283,36 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           topRow.append(waitTag);
         }
 
+        const recoveryCount = Math.max(0, Math.round(Number(u.recoveryAttemptsCount) || 0));
+        if ((mode === 'pending' || mode === 'archived') && recoveryCount > 0) {
+          const channelLabel =
+            u.lastRecoveryChannel === 'whatsapp'
+              ? 'WhatsApp'
+              : u.lastRecoveryChannel === 'email'
+                ? 'Gmail'
+                : u.lastRecoveryChannel === 'sms'
+                  ? 'SMS'
+                  : '';
+          const recTag = document.createElement('span');
+          recTag.className =
+            'inline-flex items-center gap-1 rounded-md border border-[#C7D7FE] bg-[#EFF4FF] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#1D4ED8] whitespace-nowrap';
+          const lastAtLabel = u.lastRecoveryAt ? formatTimestamp(u.lastRecoveryAt) : '';
+          recTag.title =
+            lastAtLabel && channelLabel
+              ? `Última tentativa de recuperação via ${channelLabel} em ${lastAtLabel}`
+              : lastAtLabel
+                ? `Última tentativa de recuperação em ${lastAtLabel}`
+                : 'Tentativa de recuperação enviada';
+          const countLabel =
+            recoveryCount === 1
+              ? '1× recuperação'
+              : `${recoveryCount}× recuperações`;
+          recTag.innerHTML =
+            '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4Z"/></svg>' +
+            `<span>${escapeHtml(channelLabel ? `${countLabel} · ${channelLabel}` : countLabel)}</span>`;
+          topRow.append(recTag);
+        }
+
         if (u.profileCompleted === false) {
           const profTag = document.createElement('span');
           profTag.className =
@@ -1468,7 +1505,10 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
                 'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#14533C] hover:bg-[#E9F5EE] normal-case whitespace-nowrap';
               waBtn.innerHTML =
                 '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>WhatsApp</span>';
-              waBtn.addEventListener('click', closeMenuDeferred);
+              waBtn.addEventListener('click', () => {
+                void callbacks.onRecordRecoveryAttempt?.(u, 'whatsapp');
+                closeMenuDeferred();
+              });
               menuItems.push(waBtn);
             }
           }
@@ -1488,7 +1528,10 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
               'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#165B68] hover:bg-[#EEF6F8] normal-case whitespace-nowrap';
             gmailLink.innerHTML =
               '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg><span>Mensagem Gmail</span>';
-            gmailLink.addEventListener('click', closeMenuDeferred);
+            gmailLink.addEventListener('click', () => {
+              void callbacks.onRecordRecoveryAttempt?.(u, 'email');
+              closeMenuDeferred();
+            });
             menuItems.push(gmailLink);
           }
 
@@ -1505,6 +1548,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
               smsBtn.textContent = 'Lembrar SMS';
               smsBtn.addEventListener('click', () => {
                 openRowMenuKey = null;
+                void callbacks.onRecordRecoveryAttempt?.(u, 'sms');
                 void callbacks.onSendSmsReminder?.(u);
                 render();
               });
@@ -1516,7 +1560,10 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
               smsLink.className =
                 'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#9A5A16] hover:bg-[#FFF8EB] normal-case whitespace-nowrap';
               smsLink.textContent = 'SMS rápido';
-              smsLink.addEventListener('click', closeMenuDeferred);
+              smsLink.addEventListener('click', () => {
+                void callbacks.onRecordRecoveryAttempt?.(u, 'sms');
+                closeMenuDeferred();
+              });
               menuItems.push(smsLink);
             }
           }

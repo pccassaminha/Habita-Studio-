@@ -71,6 +71,7 @@ service cloud.firestore {
           'generationsUsed', 'selectedPaymentMethod', 'paymentConfirmedAt',
           'paymentReference', 'driveFolderId', 'pwaInstalled', 'pwaPlatform',
           'pwaInstalledAt', 'pwaLastSeenAt', 'pwaNotificationsEnabled',
+          'recoveryAttemptsCount', 'lastRecoveryAt', 'lastRecoveryChannel',
           'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid == expectedUid && isValidId(data.uid)
@@ -98,6 +99,9 @@ service cloud.firestore {
         && isOptionalString(data, 'pwaInstalledAt', 40)
         && isOptionalString(data, 'pwaLastSeenAt', 40)
         && data.pwaNotificationsEnabled is bool
+        && (!('recoveryAttemptsCount' in data) || (data.recoveryAttemptsCount is int && data.recoveryAttemptsCount >= 0 && data.recoveryAttemptsCount <= 10000))
+        && isOptionalString(data, 'lastRecoveryAt', 40)
+        && (!('lastRecoveryChannel' in data) || (data.lastRecoveryChannel is string && (data.lastRecoveryChannel == 'whatsapp' || data.lastRecoveryChannel == 'email' || data.lastRecoveryChannel == 'sms')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -271,6 +275,9 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && (!('generationsUsed' in incoming()) || incoming().generationsUsed == 0)
+        && !('recoveryAttemptsCount' in incoming())
+        && !('lastRecoveryAt' in incoming())
+        && !('lastRecoveryChannel' in incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
@@ -295,7 +302,8 @@ service cloud.firestore {
             'planTier', 'requestedPlanTier', 'planExpiresAt', 'generationsUsed',
             'selectedPaymentMethod', 'paymentConfirmedAt', 'paymentReference',
             'driveFolderId', 'pwaInstalled', 'pwaPlatform', 'pwaInstalledAt',
-            'pwaLastSeenAt', 'pwaNotificationsEnabled', 'updatedAt'
+            'pwaLastSeenAt', 'pwaNotificationsEnabled', 'recoveryAttemptsCount',
+            'lastRecoveryAt', 'lastRecoveryChannel', 'updatedAt'
           ]))
           // Tier 2: Owner updates own profile details and marks profileCompleted
           || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([

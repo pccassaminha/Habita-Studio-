@@ -463,6 +463,9 @@ export interface FirestoreUserProfile {
   pwaInstalledAt: string | null;
   pwaLastSeenAt: string | null;
   pwaNotificationsEnabled: boolean;
+  recoveryAttemptsCount: number;
+  lastRecoveryAt: string | null;
+  lastRecoveryChannel: 'whatsapp' | 'email' | 'sms' | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -491,6 +494,13 @@ function mapUserDoc(uid: string, d: DocumentData): FirestoreUserProfile {
   const requestedPlanTier = isValidPlanTier(d.requestedPlanTier) ? d.requestedPlanTier : null;
   const planExpiresAt = d.planExpiresAt ? String(d.planExpiresAt) : null;
   const generationsUsed = Math.max(0, Math.round(Number(d.generationsUsed) || 0));
+  const recoveryAttemptsCount = Math.max(0, Math.round(Number(d.recoveryAttemptsCount) || 0));
+  const lastRecoveryAt = d.lastRecoveryAt ? clampString(d.lastRecoveryAt, 40) : null;
+  const rawChannel = String(d.lastRecoveryChannel ?? '');
+  const lastRecoveryChannel: 'whatsapp' | 'email' | 'sms' | null =
+    rawChannel === 'whatsapp' || rawChannel === 'email' || rawChannel === 'sms'
+      ? rawChannel
+      : null;
 
   return {
     id: numericId,
@@ -515,6 +525,9 @@ function mapUserDoc(uid: string, d: DocumentData): FirestoreUserProfile {
     pwaInstalledAt: d.pwaInstalledAt ? String(d.pwaInstalledAt) : null,
     pwaLastSeenAt: d.pwaLastSeenAt ? String(d.pwaLastSeenAt) : null,
     pwaNotificationsEnabled: Boolean(d.pwaNotificationsEnabled),
+    recoveryAttemptsCount,
+    lastRecoveryAt,
+    lastRecoveryChannel,
     createdAt: timestampToIso(d.createdAt),
     updatedAt: timestampToIso(d.updatedAt),
   };
@@ -1058,6 +1071,9 @@ export async function listAdminBootstrap(): Promise<{
       selectedPaymentMethod: p.selectedPaymentMethod,
       paymentReference: p.paymentReference,
       paymentConfirmedAt: p.paymentConfirmedAt,
+      recoveryAttemptsCount: p.recoveryAttemptsCount,
+      lastRecoveryAt: p.lastRecoveryAt,
+      lastRecoveryChannel: p.lastRecoveryChannel,
       createdAt: p.createdAt,
       role: p.role,
     }));
@@ -1110,6 +1126,9 @@ export function subscribePendingUsers(
           selectedPaymentMethod: p.selectedPaymentMethod,
           paymentReference: p.paymentReference,
           paymentConfirmedAt: p.paymentConfirmedAt,
+          recoveryAttemptsCount: p.recoveryAttemptsCount,
+          lastRecoveryAt: p.lastRecoveryAt,
+          lastRecoveryChannel: p.lastRecoveryChannel,
           createdAt: p.createdAt,
           role: p.role,
         }))
@@ -1200,6 +1219,27 @@ export async function deduplicateAdminBillingEntries(): Promise<{ removed: numbe
     return { removed: duplicateDocIds.length };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'billing_entries');
+  }
+}
+
+export async function recordAdminRecoveryAttempt(
+  userId: number,
+  channel: 'whatsapp' | 'email' | 'sms',
+): Promise<{ lastRecoveryAt: string; lastRecoveryChannel: 'whatsapp' | 'email' | 'sms' }> {
+  const uid = resolveUserUid(userId);
+  if (!uid) throw new Error('Usuário não encontrado. Atualize a lista.');
+  const path = `users/${uid}`;
+  const nowIso = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      recoveryAttemptsCount: increment(1),
+      lastRecoveryAt: nowIso,
+      lastRecoveryChannel: channel,
+      updatedAt: serverTimestamp(),
+    });
+    return { lastRecoveryAt: nowIso, lastRecoveryChannel: channel };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

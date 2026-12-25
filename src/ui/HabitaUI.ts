@@ -1613,6 +1613,27 @@ export class HabitaUI {
             const wait = computePendingWaitInfo(user);
             await this.dispatchServerSmsReminder(user, wait.stage, wait.label, true);
           },
+          onRecordRecoveryAttempt: async (user, channel) => {
+            const nowIso = new Date().toISOString();
+            const bump = (row: AdminUserRow): AdminUserRow =>
+              row.id === user.id
+                ? {
+                    ...row,
+                    recoveryAttemptsCount: Math.max(0, Number(row.recoveryAttemptsCount) || 0) + 1,
+                    lastRecoveryAt: nowIso,
+                    lastRecoveryChannel: channel,
+                  }
+                : row;
+            this.managedUsers = this.managedUsers.map(bump);
+            this.adminPendingUsers = this.adminPendingUsers.map(bump);
+            this.refreshAdminView();
+            try {
+              const { recordAdminRecoveryAttempt } = await this.getFirestoreLib();
+              await recordAdminRecoveryAttempt(user.id, channel);
+            } catch (err) {
+              console.warn('recordAdminRecoveryAttempt failed:', err);
+            }
+          },
           onSelectTab: (tab: AdminTab) => {
             this.savedAdminTabDraft = tab;
             this.persistCurrentRoute(tab);
