@@ -364,6 +364,44 @@ class PwaManager {
     });
     this.emit();
   }
+
+  async showAdminAlertNotification(params: {
+    title: string;
+    body: string;
+    tag: string;
+    userId: number | string;
+    onClick?: () => void;
+  }): Promise<boolean> {
+    if (typeof window === 'undefined' || !('Notification' in window)) return false;
+    if (Notification.permission !== 'granted') return false;
+    try {
+      if (this.swRegistration?.active) {
+        this.swRegistration.active.postMessage({
+          type: 'SHOW_ADMIN_ALERT',
+          title: params.title,
+          body: params.body,
+          tag: params.tag,
+          userId: String(params.userId),
+        });
+        return true;
+      }
+      const n = new Notification(params.title, {
+        body: params.body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        tag: params.tag,
+        requireInteraction: true,
+      });
+      n.onclick = () => {
+        window.focus();
+        params.onClick?.();
+        n.close();
+      };
+      return true;
+    } catch {
+      return false;
+    }
+  }
 }
 
 export const pwaManager = new PwaManager();

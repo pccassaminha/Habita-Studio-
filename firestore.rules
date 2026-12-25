@@ -134,6 +134,30 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPaymentMethodItem(item) {
+      return item is map
+        && item.keys().hasAll([
+          'id', 'type', 'label', 'enabled',
+          'accountValue', 'holderName', 'bankOrEntity', 'instructions'
+        ])
+        && item.keys().hasOnly([
+          'id', 'type', 'label', 'enabled',
+          'accountValue', 'holderName', 'bankOrEntity', 'instructions'
+        ])
+        && isValidId(item.id)
+        && item.type is string && (
+          item.type == 'multicaixa_express'
+          || item.type == 'transferencia_iban'
+          || item.type == 'referencia'
+        )
+        && item.label is string && item.label.size() >= 1 && item.label.size() <= 80
+        && item.enabled is bool
+        && item.accountValue is string && item.accountValue.size() <= 80
+        && item.holderName is string && item.holderName.size() <= 140
+        && item.bankOrEntity is string && item.bankOrEntity.size() <= 100
+        && item.instructions is string && item.instructions.size() <= 240;
+    }
+
     function isValidPaymentSettings(data) {
       return data.keys().hasAll([
           'planPriceKz', 'iban', 'ibanHolder', 'bankName',
@@ -143,7 +167,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'planPriceKz', 'monthlyPlanPriceKz', 'monthlyPlanLimit', 'iban', 'ibanHolder', 'bankName',
           'multicaixaExpressNumber', 'referenceEntityCode', 'referenceEntityName',
-          'referenceNumber', 'whatsappSupportNumber', 'updatedAt'
+          'referenceNumber', 'whatsappSupportNumber', 'paymentMethods', 'updatedAt'
         ])
         && data.planPriceKz is int && data.planPriceKz >= 0 && data.planPriceKz <= 50000000
         && (!('monthlyPlanPriceKz' in data) || (data.monthlyPlanPriceKz is int && data.monthlyPlanPriceKz >= 0 && data.monthlyPlanPriceKz <= 50000000))
@@ -156,6 +180,12 @@ service cloud.firestore {
         && data.referenceEntityName is string && data.referenceEntityName.size() <= 140
         && data.referenceNumber is string && data.referenceNumber.size() <= 40
         && data.whatsappSupportNumber is string && data.whatsappSupportNumber.size() <= 40
+        && (!('paymentMethods' in data) || (
+          data.paymentMethods is list
+          && data.paymentMethods.size() >= 1
+          && data.paymentMethods.size() <= 20
+          && isValidPaymentMethodItem(data.paymentMethods[0])
+        ))
         && data.updatedAt is timestamp;
     }
 

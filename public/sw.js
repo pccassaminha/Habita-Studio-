@@ -56,16 +56,49 @@ self.addEventListener('message', (event) => {
       }),
     );
   }
+  if (data.type === 'SHOW_ADMIN_ALERT') {
+    const title = typeof data.title === 'string' ? data.title : 'Nova inscrição no Habita Studio';
+    const body =
+      typeof data.body === 'string'
+        ? data.body
+        : 'Um novo cliente precisa de aprovação. Toque para abrir.';
+    const userId = data.userId !== undefined ? String(data.userId) : '';
+    const tag = typeof data.tag === 'string' && data.tag ? data.tag : `habita-admin-${userId || 'pending'}`;
+    const targetUrl = userId
+      ? `/?openAdminPending=${encodeURIComponent(userId)}`
+      : '/?openAdminPending=1';
+    event.waitUntil(
+      self.registration.showNotification(title, {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        tag,
+        renotify: true,
+        requireInteraction: true,
+        data: { url: targetUrl, kind: 'admin_pending', userId },
+      }),
+    );
+    return;
+  }
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  const notifData = event.notification.data || {};
+  const targetUrl = notifData.url || '/';
+  const isAdminPending = notifData.kind === 'admin_pending';
+  const userId = notifData.userId || '';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         if ('focus' in client) {
           client.focus();
+          if (isAdminPending && 'postMessage' in client) {
+            client.postMessage({
+              type: 'OPEN_ADMIN_PENDING',
+              userId,
+            });
+          }
           return;
         }
       }

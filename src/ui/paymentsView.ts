@@ -1,10 +1,14 @@
 import { formatKwanza } from '../logic/floorplan.ts';
 import {
   PAYMENT_METHOD_LABELS,
+  PAYMENT_METHOD_SHORT_LABELS,
+  PAYMENT_METHOD_SUBTITLES,
   buildWhatsAppDirectChatUrl,
   buildWhatsAppPaymentMessage,
   buildWhatsAppPaymentUrl,
+  getActivePaymentMethods,
   type PaymentMethod,
+  type PaymentMethodItem,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
 import { getPlanPriceForTier, type PlanTier } from '../logic/plans.ts';
@@ -21,6 +25,7 @@ export interface PaymentsViewCallbacks {
     method: PaymentMethod,
     planTier: PlanTier,
     isUpgrade?: boolean,
+    selectedMethodItem?: PaymentMethodItem,
   ) => Promise<ConfirmPaymentResult>;
   onOpenStudio: () => void;
   onSignOut: () => void;
@@ -44,24 +49,6 @@ export interface PaymentsViewState {
   canAccessStudio: boolean;
 }
 
-const METHOD_OPTIONS: { id: PaymentMethod; subtitle: string; code: string }[] = [
-  {
-    id: 'multicaixa_express',
-    code: '01',
-    subtitle: 'Pagamento rápido pelo telemóvel',
-  },
-  {
-    id: 'referencia',
-    code: '02',
-    subtitle: 'ATM ou Multicaixa Express',
-  },
-  {
-    id: 'transferencia_iban',
-    code: '03',
-    subtitle: 'Transferência bancária (24h outros bancos)',
-  },
-];
-
 export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
   element: HTMLElement;
   update: (state: PaymentsViewState) => void;
@@ -73,6 +60,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
 
   let state: PaymentsViewState | null = null;
   let chosenMethod: PaymentMethod = 'multicaixa_express';
+  let chosenMethodItemId: string | null = null;
   let chosenPlan: PlanTier = 'mensal_1000';
   let lastWhatsAppUrl = '';
   let lastWhatsAppMessage = '';
@@ -81,6 +69,14 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
   let showDetailsWhenAwaiting = false;
   let isCheckingApproval = false;
   let upgradedFromMonthlyInCheckout = false;
+
+  const resolveSelectedMethodItem = (settings: PaymentSettings): PaymentMethodItem => {
+    const active = getActivePaymentMethods(settings);
+    const byId = chosenMethodItemId ? active.find((m) => m.id === chosenMethodItemId) : undefined;
+    if (byId) return byId;
+    const byType = active.find((m) => m.type === chosenMethod);
+    return byType ?? active[0];
+  };
 
   const copyValue = async (text: string, btn: HTMLButtonElement) => {
     const prev = btn.textContent;
@@ -131,13 +127,15 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
 
   const renderMethodDetails = (
     settings: PaymentSettings,
+    selectedItem: PaymentMethodItem,
     planTier: PlanTier,
     activePriceKz: number,
     isUpgrade = false,
   ): HTMLElement => {
     const card = document.createElement('div');
     card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 sm:p-6 space-y-4';
-    card.setAttribute('data-payment-method-details', chosenMethod);
+    card.setAttribute('data-payment-method-details', selectedItem.type);
+    card.setAttribute('data-payment-method-item-id', selectedItem.id);
 
     const header = document.createElement('div');
     header.className = 'flex flex-wrap items-center justify-between gap-2 border-b border-[#EAE5DA] pb-3';
@@ -145,7 +143,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     const titleWrap = document.createElement('div');
     const title = document.createElement('h2');
     title.className = 'font-display text-lg font-bold text-[#1D232A]';
-    title.textContent = PAYMENT_METHOD_LABELS[chosenMethod];
+    title.textContent = selectedItem.label || PAYMENT_METHOD_LABELS[selectedItem.type];
     const amt = document.createElement('p');
     amt.className = 'text-xs text-[#606B76] tabular-nums';
     amt.textContent =
@@ -156,10 +154,28 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
           : `Plano Vitalício (plantas ilimitadas · pagamento único): ${formatKwanza(activePriceKz)}`;
     titleWrap.append(title, amt);
 
-    header.append(titleWrap);
+    const typeChip = document.createElement('span');
+    typeChip.className =
+      selectedItem.type === 'referencia'
+        ? 'rounded bg-[#FBF6EC] border border-[#E6D5B8] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#9A5A16]'
+        : selectedItem.type === 'transferencia_iban'
+          ? 'rounded bg-[#F4F0E8] border border-[#DED9CF] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#4E5A65]'
+          : 'rounded bg-[#EEF6F8] border border-[#BFD9DF] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#165B68]';
+    typeChip.textContent = PAYMENT_METHOD_SHORT_LABELS[selectedItem.type];
+
+    header.append(titleWrap, typeChip);
     card.append(header);
 
-    if (chosenMethod === 'multicaixa_express') {
+    const appendCustomNote = (parent: HTMLElement) => {
+      if (!selectedItem.instructions) return;
+      const note = document.createElement('div');
+      note.className =
+        'rounded-lg border border-[#BFD9DF] bg-[#EEF6F8] px-3 py-2 text-[11px] text-[#165B68]';
+      note.textContent = selectedItem.instructions;
+      parent.append(note);
+    };
+
+    if (selectedItem.type === 'multicaixa_express') {
       const box = document.createElement('div');
       box.className = 'rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-4 space-y-2';
       const lbl = document.createElement('div');
@@ -168,11 +184,21 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       const val = document.createElement('div');
       val.className = 'font-mono-tech text-2xl font-bold tracking-wide text-[#165B68] select-all tabular-nums';
       val.dataset.testid = 'payment-mcx-value';
-      val.textContent = settings.multicaixaExpressNumber;
+      val.textContent = selectedItem.accountValue;
+      box.append(lbl, val);
+
+      if (selectedItem.holderName) {
+        const holder = document.createElement('div');
+        holder.className = 'text-xs font-semibold text-[#1D232A]';
+        holder.textContent = `Titular: ${selectedItem.holderName}`;
+        box.append(holder);
+      }
+
       const hint = document.createElement('p');
       hint.className = 'text-xs text-[#55606B]';
       hint.textContent = `Abra o Multicaixa Express, envie ${formatKwanza(activePriceKz)} para o número acima e guarde o comprovativo.`;
-      box.append(lbl, val, hint);
+      box.append(hint);
+      appendCustomNote(box);
 
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
@@ -180,14 +206,14 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
         'min-h-[40px] rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-4 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap';
       copyBtn.textContent = 'Copiar número Express';
       copyBtn.addEventListener('click', () => {
-        void copyValue(settings.multicaixaExpressNumber, copyBtn);
+        void copyValue(selectedItem.accountValue, copyBtn);
       });
 
       card.append(box, copyBtn);
       return card;
     }
 
-    if (chosenMethod === 'transferencia_iban') {
+    if (selectedItem.type === 'transferencia_iban') {
       const box = document.createElement('div');
       box.className = 'rounded-xl border border-[#EAE5DA] bg-[#FAF8F3] p-4 space-y-3';
 
@@ -198,7 +224,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       const ibanVal = document.createElement('div');
       ibanVal.className = 'mt-0.5 font-mono-tech text-sm sm:text-base font-bold text-[#165B68] break-all select-all tabular-nums';
       ibanVal.dataset.testid = 'payment-iban-value';
-      ibanVal.textContent = settings.iban;
+      ibanVal.textContent = selectedItem.accountValue;
       ibanWrap.append(ibanLbl, ibanVal);
 
       const holderWrap = document.createElement('div');
@@ -209,11 +235,11 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       const holderVal = document.createElement('div');
       holderVal.className = 'mt-0.5 text-sm font-semibold text-[#1D232A]';
       holderVal.dataset.testid = 'payment-iban-holder';
-      holderVal.textContent = settings.ibanHolder;
+      holderVal.textContent = selectedItem.holderName;
       const bankSmall = document.createElement('div');
       bankSmall.className = 'mt-0.5 text-[11px] text-[#64707C]';
       bankSmall.dataset.testid = 'payment-bank-name';
-      bankSmall.textContent = settings.bankName;
+      bankSmall.textContent = selectedItem.bankOrEntity;
       holderWrap.append(holderLbl, holderVal, bankSmall);
 
       const notice = document.createElement('div');
@@ -221,6 +247,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       notice.textContent = 'Atenção: Transferências de outros bancos demoram até 24h. Use transferência instantânea via KWIK para cair na hora ou escolha Multicaixa Express / Referência.';
 
       box.append(ibanWrap, holderWrap, notice);
+      appendCustomNote(box);
 
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
@@ -228,7 +255,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
         'min-h-[40px] rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-4 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap';
       copyBtn.textContent = 'Copiar IBAN';
       copyBtn.addEventListener('click', () => {
-        void copyValue(settings.iban, copyBtn);
+        void copyValue(selectedItem.accountValue, copyBtn);
       });
 
       card.append(box, copyBtn);
@@ -249,7 +276,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     const entVal = document.createElement('div');
     entVal.className = 'mt-0.5 font-mono-tech text-xl font-bold text-[#1D232A] select-all tabular-nums';
     entVal.dataset.testid = 'payment-entity-code';
-    entVal.textContent = settings.referenceEntityCode;
+    entVal.textContent = selectedItem.bankOrEntity;
     entWrap.append(entLbl, entVal);
 
     const refWrap = document.createElement('div');
@@ -259,7 +286,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     const refVal = document.createElement('div');
     refVal.className = 'mt-0.5 font-mono-tech text-xl font-bold text-[#165B68] select-all tabular-nums';
     refVal.dataset.testid = 'payment-ref-number';
-    refVal.textContent = settings.referenceNumber;
+    refVal.textContent = selectedItem.accountValue;
     refWrap.append(refLbl, refVal);
 
     grid.append(entWrap, refWrap);
@@ -272,10 +299,11 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     const confirmName = document.createElement('div');
     confirmName.className = 'mt-0.5 text-sm font-bold text-[#1D232A]';
     confirmName.dataset.testid = 'payment-entity-name';
-    confirmName.textContent = settings.referenceEntityName;
+    confirmName.textContent = selectedItem.holderName;
     confirmBox.append(confirmLbl, confirmName);
 
     box.append(grid, confirmBox);
+    appendCustomNote(box);
 
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
@@ -284,7 +312,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     copyBtn.textContent = 'Copiar Entidade e Referência';
     copyBtn.addEventListener('click', () => {
       void copyValue(
-        `Entidade: ${settings.referenceEntityCode} | Referência: ${settings.referenceNumber}`,
+        `Entidade: ${selectedItem.bankOrEntity} | Referência: ${selectedItem.accountValue}`,
         copyBtn,
       );
     });
@@ -791,7 +819,12 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     planSection.append(planSelLabel, planGrid);
     container.append(planSection);
 
-    // Step 2: Method selector (single choice)
+    // Step 2: Method selector (all active configured methods)
+    const activeMethods = getActivePaymentMethods(settings);
+    const selectedMethodItem = resolveSelectedMethodItem(settings);
+    chosenMethod = selectedMethodItem.type;
+    chosenMethodItemId = selectedMethodItem.id;
+
     const selectorSection = document.createElement('div');
     selectorSection.className = 'space-y-2.5';
 
@@ -800,48 +833,76 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     selLabel.textContent = '2. Escolha o método de pagamento';
 
     const radioGroup = document.createElement('div');
-    radioGroup.className = 'grid gap-3 sm:grid-cols-3';
+    radioGroup.className =
+      activeMethods.length === 1
+        ? 'grid gap-3'
+        : activeMethods.length === 2
+          ? 'grid gap-3 sm:grid-cols-2'
+          : 'grid gap-3 sm:grid-cols-2 lg:grid-cols-3';
     radioGroup.setAttribute('role', 'radiogroup');
     radioGroup.setAttribute('aria-label', 'Método de pagamento');
 
-    for (const opt of METHOD_OPTIONS) {
-      const isSelected = chosenMethod === opt.id;
+    activeMethods.forEach((item, index) => {
+      const isSelected = selectedMethodItem.id === item.id;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.setAttribute('role', 'radio');
       btn.setAttribute('aria-checked', String(isSelected));
-      btn.dataset.paymentMethodOption = opt.id;
+      btn.dataset.paymentMethodOption = item.type;
+      btn.dataset.paymentMethodItemId = item.id;
       btn.className = isSelected
-        ? 'min-h-[72px] rounded-xl border-2 border-[#165B68] bg-[#EEF6F8] p-3.5 text-left transition-colors normal-case'
-        : 'min-h-[72px] rounded-xl border border-[#DED9CF] bg-white p-3.5 text-left hover:border-[#B9B3A5] transition-colors normal-case';
+        ? 'min-h-[76px] rounded-xl border-2 border-[#165B68] bg-[#EEF6F8] p-3.5 text-left transition-colors normal-case'
+        : 'min-h-[76px] rounded-xl border border-[#DED9CF] bg-white p-3.5 text-left hover:border-[#B9B3A5] transition-colors normal-case';
 
-      const codeEl = document.createElement('div');
+      const topMeta = document.createElement('div');
+      topMeta.className = 'flex items-center justify-between gap-2';
+
+      const codeEl = document.createElement('span');
       codeEl.className = isSelected
-        ? 'font-mono-tech text-[11px] font-semibold text-[#165B68]'
-        : 'font-mono-tech text-[11px] text-[#7A848E]';
-      codeEl.textContent = opt.code;
+        ? 'font-mono-tech text-[11px] font-semibold text-[#165B68] tabular-nums'
+        : 'font-mono-tech text-[11px] text-[#7A848E] tabular-nums';
+      codeEl.textContent = String(index + 1).padStart(2, '0');
+
+      const kindTag = document.createElement('span');
+      kindTag.className =
+        item.type === 'referencia'
+          ? 'rounded bg-[#FBF6EC] px-1.5 py-0.5 font-mono-tech text-[10px] font-semibold text-[#9A5A16]'
+          : item.type === 'transferencia_iban'
+            ? 'rounded bg-[#F4F0E8] px-1.5 py-0.5 font-mono-tech text-[10px] font-semibold text-[#4E5A65]'
+            : 'rounded bg-[#E3F0F3] px-1.5 py-0.5 font-mono-tech text-[10px] font-semibold text-[#165B68]';
+      kindTag.textContent =
+        item.type === 'transferencia_iban'
+          ? 'IBAN'
+          : item.type === 'referencia'
+            ? 'Ref.'
+            : 'Express';
+
+      topMeta.append(codeEl, kindTag);
 
       const labelEl = document.createElement('div');
-      labelEl.className = 'mt-0.5 text-sm font-bold text-[#1D232A]';
-      labelEl.textContent =
-        opt.id === 'transferencia_iban'
-          ? 'Transferência (IBAN)'
-          : opt.id === 'referencia'
-            ? 'Referência'
-            : 'Multicaixa Express';
+      labelEl.className = 'mt-1 text-sm font-bold text-[#1D232A]';
+      labelEl.textContent = item.label || PAYMENT_METHOD_SHORT_LABELS[item.type];
 
       const subEl = document.createElement('div');
-      subEl.className = 'mt-0.5 text-[11px] text-[#55606B]';
-      subEl.textContent = opt.subtitle;
+      subEl.className = 'mt-0.5 text-[11px] text-[#55606B] truncate';
+      subEl.textContent =
+        item.type === 'transferencia_iban' && item.bankOrEntity
+          ? item.bankOrEntity
+          : item.type === 'multicaixa_express' && item.accountValue
+            ? item.accountValue
+            : item.type === 'referencia' && item.bankOrEntity
+              ? `Entidade ${item.bankOrEntity}`
+              : PAYMENT_METHOD_SUBTITLES[item.type];
 
-      btn.append(codeEl, labelEl, subEl);
+      btn.append(topMeta, labelEl, subEl);
       btn.addEventListener('click', () => {
-        chosenMethod = opt.id;
+        chosenMethod = item.type;
+        chosenMethodItemId = item.id;
         confirmError = '';
         render();
       });
       radioGroup.append(btn);
-    }
+    });
 
     selectorSection.append(selLabel, radioGroup);
     container.append(selectorSection);
@@ -864,7 +925,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     detailLabel.textContent = '3. Dados para efetuar o pagamento';
     detailSection.append(
       detailLabel,
-      renderMethodDetails(settings, chosenPlan, activePriceKz, isUpgradeCheckout),
+      renderMethodDetails(settings, selectedMethodItem, chosenPlan, activePriceKz, isUpgradeCheckout),
     );
     container.append(detailSection);
 
@@ -939,6 +1000,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
         chosenMethod,
         chosenPlan,
         isUpgradeCheckout,
+        selectedMethodItem,
       );
       isSubmitting = false;
       if (!result.ok) {

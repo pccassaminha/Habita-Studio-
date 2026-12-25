@@ -48,6 +48,7 @@ import {
 import {
   DEFAULT_PAYMENT_SETTINGS,
   type PaymentMethod,
+  type PaymentMethodItem,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
 import {
@@ -96,6 +97,18 @@ import type { PlanLightboxOptions } from './planLightbox.ts';
 import type { createWalkTourOverlay, InteriorViewSubMode } from './walkTourOverlay.ts';
 import { pwaManager, type PwaSyncPayload } from '../lib/pwa.ts';
 import { installGlobalDoubleClickGuard, runLockedAction } from '../lib/clickGuard.ts';
+import {
+  buildSmsReminderMessage,
+  computePendingWaitInfo,
+  evaluateDueAdminAlerts,
+  getStageLabel,
+  loadAdminAlertSettings,
+  loadFiredAlertKeys,
+  saveAdminAlertSettings,
+  saveFiredAlertKeys,
+  type AdminAlertSettings,
+  type AdminAlertStage,
+} from '../logic/adminAlerts.ts';
 
 const AUTH_HINT_STORAGE_KEY = 'habita_auth_hint';
 const PUBLIC_PLAN_PRICE_STORAGE_KEY = 'habita_public_plan_kz';
@@ -267,6 +280,19 @@ export class HabitaUI {
   private driveView: ReturnType<typeof createDriveGmailView> | null = null;
   private drivePromise: Promise<ReturnType<typeof createDriveGmailView>> | null = null;
 
+  private adminAlertSettings: AdminAlertSettings = loadAdminAlertSettings();
+  private adminFiredAlertKeys: Set<string> = loadFiredAlertKeys();
+  private adminPendingUsers: AdminUserRow[] = [];
+  private adminPendingUnsub: (() => void) | null = null;
+  private adminOverdueTimer: number | null = null;
+  private adminPendingInitialSync = true;
+  private adminBellMenuOpen = false;
+  private adminSmsConfigured: boolean | null = null;
+  private adminSmsHasDefaultPhone = false;
+  private adminSmsStatusChecked = false;
+  private pendingFocusAdminUserId: string | null = null;
+  private adminBellPopoverEl: HTMLElement | null = null;
+
   private headerEl!: HTMLElement;
   private mobileDrawerEl!: HTMLElement;
   private userSubNavEl!: HTMLElement;
@@ -305,6 +331,7 @@ export class HabitaUI {
     });
     this.applyCachedPublicPlanPrice();
     this.restoreActiveProjectDraft();
+    this.bindAdminNotificationListeners();
     void this.bootAuthIfNeeded();
   }
 
@@ -712,6 +739,7 @@ export class HabitaUI {
 
   private resetServerProfileState() {
     this.stopPaymentApprovalPolling();
+    this.stopAdminPendingMonitor();
     this.serverRole = 'user';
     this.serverDisplayName = '';
     this.serverPhone = '';
@@ -1015,6 +1043,13 @@ export class HabitaUI {
       void this.loadPaymentSettings();
     } else if (gate === 'admin') {
       // Open studio directly without downloading heavy admin analytics until the Admin panel is opened
+      this.startAdminPendingMonitor();
+      if (this.pendingFocusAdminUserId) {
+        const uid = this.pendingFocusAdminUserId;
+        this.pendingFocusAdminUserId = null;
+        this.openAdminPendingUser(uid === '1' ? null : uid);
+        return;
+      }
       this.activePortal = 'user';
       this.userSubTab = preferredStudioTab;
       void this.loadSavedProjects();
@@ -1082,8 +1117,8 @@ export class HabitaUI {
         import('./paymentsView.ts'),
       ).then(({ createPaymentsView }) => {
         const view = createPaymentsView({
-          onConfirmPayment: (method, planTier, isUpgrade) =>
-            this.submitPaymentConfirmation(method, planTier, isUpgrade),
+          onConfirmPayment: (method, planTier, isUpgrade, selectedMethodItem) =>
+            this.submitPaymentConfirmation(method, planTier, isUpgrade, selectedMethodItem),
           onOpenStudio: () => {
             this.studioViewMode = 'vitrine';
             this.projectsPanelOpen = false;
@@ -1330,6 +1365,23 @@ export class HabitaUI {
               });
             });
             return resLocked ?? false;
+          },
+          onUpdateAlertSettings: (next) => {
+            this.adminAlertSettings = next;
+            saveAdminAlertSettings(next);
+            this.refreshAdminView();
+            this.renderHeader();
+            this.showToast('Preferências de alerta e SMS guardadas!');
+          },
+          onEnableDesktopNotifications: async () => {
+            return this.enableAdminDesktopNotifications();
+          },
+          onTestAdminAlert: async () => {
+            await this.triggerTestAdminAlert();
+          },
+          onSendSmsReminder: async (user) => {
+            const wait = computePendingWaitInfo(user);
+            await this.dispatchServerSmsReminder(user, wait.stage, wait.label, true);
           },
           onSelectTab: (tab: AdminTab) => {
             void this.ensureAdminTabData(tab);
@@ -1872,11 +1924,18 @@ export class HabitaUI {
     method: PaymentMethod,
     planTier: PlanTier = 'mensal_1000',
     isUpgrade = false,
+    selectedMethodItem?: PaymentMethodItem,
   ): Promise<ConfirmPaymentResult> {
     return withProcessing('A confirmar pagamento...', async () => {
       try {
         const { confirmMyPayment } = await this.getFirestoreLib();
-        const result = await confirmMyPayment(method, this.paymentSettings, planTier, isUpgrade);
+        const result = await confirmMyPayment(
+          method,
+          this.paymentSettings,
+          planTier,
+          isUpgrade,
+          selectedMethodItem,
+        );
         this.serverSelectedPaymentMethod = result.profile.selectedPaymentMethod ?? method;
         this.serverPaymentConfirmedAt = result.profile.paymentConfirmedAt ?? new Date().toISOString();
         this.serverPlanTier = result.profile.planTier;
@@ -2167,6 +2226,390 @@ export class HabitaUI {
     });
   }
 
+  private bindAdminNotificationListeners() {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      const deepUser = url.searchParams.get('openAdminPending');
+      if (deepUser) {
+        this.pendingFocusAdminUserId = deepUser;
+        url.searchParams.delete('openAdminPending');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // Ignore URL parsing errors
+    }
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        const data = event.data as { type?: string; userId?: string } | null;
+        if (data?.type === 'OPEN_ADMIN_PENDING' && this.getAccessGate() === 'admin') {
+          this.openAdminPendingUser(data.userId || null);
+        }
+      });
+    }
+    document.addEventListener('click', (e) => {
+      if (!this.adminBellMenuOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-admin-bell-wrap]')) return;
+      this.adminBellMenuOpen = false;
+      this.renderAdminBellPopover();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.adminBellMenuOpen) {
+        this.adminBellMenuOpen = false;
+        this.renderAdminBellPopover();
+      }
+    });
+  }
+
+  private playAdminAlertChime() {
+    if (!this.adminAlertSettings.soundEnabled) return;
+    try {
+      const AudioCtx =
+        window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const playTone = (freq: number, start: number, dur: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + start);
+        gain.gain.setValueAtTime(0.001, now + start);
+        gain.gain.exponentialRampToValueAtTime(0.11, now + start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + start);
+        osc.stop(now + start + dur + 0.02);
+      };
+      playTone(660, 0, 0.16);
+      playTone(880, 0.15, 0.24);
+      window.setTimeout(() => void ctx.close().catch(() => undefined), 600);
+    } catch {
+      // Audio playback may be blocked until user interaction
+    }
+  }
+
+  private async checkAdminSmsStatus() {
+    if (this.adminSmsStatusChecked || this.getAccessGate() !== 'admin') return;
+    this.adminSmsStatusChecked = true;
+    try {
+      const { auth, resolveApiUrl } = await this.getFirebaseLib();
+      const token = await auth.currentUser?.getIdToken().catch(() => '');
+      if (!token) return;
+      const res = await fetch(resolveApiUrl('/api/admin/sms-status'), {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { configured?: boolean; hasDefaultPhone?: boolean };
+      this.adminSmsConfigured = Boolean(data.configured);
+      this.adminSmsHasDefaultPhone = Boolean(data.hasDefaultPhone);
+      this.refreshAdminView();
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private async dispatchServerSmsReminder(
+    user: AdminUserRow,
+    stage: AdminAlertStage,
+    elapsedLabel: string,
+    manual = false,
+  ): Promise<boolean> {
+    if (!manual && (!this.adminAlertSettings.smsEnabled || this.adminSmsConfigured !== true)) {
+      return false;
+    }
+    try {
+      const { auth, resolveApiUrl } = await this.getFirebaseLib();
+      const token = await auth.currentUser?.getIdToken().catch(() => '');
+      if (!token) return false;
+      const message = buildSmsReminderMessage(user, stage, elapsedLabel);
+      const res = await fetch(resolveApiUrl('/api/admin/send-sms-reminder'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          toPhone: this.adminAlertSettings.smsPhone,
+          message,
+          stage,
+          userId: user.id,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; configured?: boolean };
+      if (!res.ok || !data.ok) {
+        if (manual) {
+          this.showToast(data.error || 'Não foi possível enviar o SMS de lembrete.');
+        }
+        return false;
+      }
+      if (manual) {
+        this.showToast('SMS de lembrete enviado com sucesso!');
+      }
+      return true;
+    } catch {
+      if (manual) {
+        this.showToast('Erro de rede ao tentar enviar o SMS de lembrete.');
+      }
+      return false;
+    }
+  }
+
+  private async enableAdminDesktopNotifications(): Promise<NotificationPermission | 'unsupported'> {
+    const res = await pwaManager.enableUpdateNotifications();
+    if (res === 'granted') {
+      this.adminAlertSettings = {
+        ...this.adminAlertSettings,
+        enabled: true,
+        desktopEnabled: true,
+      };
+      saveAdminAlertSettings(this.adminAlertSettings);
+      this.playAdminAlertChime();
+      this.showToast('Alertas de inscrição ativados! Você será avisado sempre que houver novo registo.');
+      this.refreshAdminView();
+      this.renderHeader();
+    } else if (res === 'denied') {
+      this.showToast('Notificações bloqueadas no navegador. Ative-as nas definições do site.');
+      this.refreshAdminView();
+    } else {
+      this.showToast('Este navegador não suporta notificações do sistema; os alertas internos continuam ativos.');
+      this.refreshAdminView();
+    }
+    return res;
+  }
+
+  private async triggerTestAdminAlert() {
+    this.playAdminAlertChime();
+    const target = this.adminPendingUsers[0];
+    const title = 'Teste de alerta — Habita Studio';
+    const body = target
+      ? `Clique para abrir e destacar ${target.displayName || target.email}.`
+      : 'Notificações configuradas! Você será avisado quando surgir uma inscrição.';
+    if (pwaManager.getSnapshot().notificationPermission === 'granted') {
+      await pwaManager.showAdminAlertNotification({
+        title,
+        body,
+        tag: 'habita-admin-test',
+        userId: target?.id ?? '',
+        onClick: () => this.openAdminPendingUser(target?.id ?? null),
+      });
+    }
+    this.showToast('Alerta de teste disparado!');
+  }
+
+  private startAdminPendingMonitor() {
+    if (this.getAccessGate() !== 'admin' || this.adminPendingUnsub) return;
+    this.adminPendingInitialSync = true;
+    void this.checkAdminSmsStatus();
+    void this.getFirestoreLib().then(({ subscribePendingUsers }) => {
+      if (this.getAccessGate() !== 'admin' || this.adminPendingUnsub) return;
+      this.adminPendingUnsub = subscribePendingUsers((pendingRows) => {
+        this.adminPendingUsers = pendingRows;
+        // Merge pending rows into managedUsers if bootstrap is loaded so Admin rows stay live
+        if (this.adminBootstrapLoaded) {
+          const nonPending = this.managedUsers.filter((u) => u.approvalStatus !== 'pendente');
+          const pendingIds = new Set(pendingRows.map((p) => p.id));
+          this.managedUsers = [
+            ...pendingRows,
+            ...nonPending.filter((u) => !pendingIds.has(u.id)),
+          ];
+          this.refreshAdminView();
+        }
+        this.evaluateAdminPendingAlerts(this.adminPendingInitialSync);
+        this.adminPendingInitialSync = false;
+        this.renderHeader();
+        if (this.adminBellMenuOpen) this.renderAdminBellPopover();
+      });
+    });
+    if (this.adminOverdueTimer === null) {
+      this.adminOverdueTimer = window.setInterval(() => {
+        if (this.getAccessGate() !== 'admin') return;
+        this.evaluateAdminPendingAlerts(false);
+        this.renderHeader();
+        if (this.activePortal === 'admin' && this.adminView?.getActiveTab() === 'pending') {
+          this.refreshAdminView();
+        }
+        if (this.adminBellMenuOpen) this.renderAdminBellPopover();
+      }, 60_000);
+    }
+  }
+
+  private stopAdminPendingMonitor() {
+    this.adminPendingUnsub?.();
+    this.adminPendingUnsub = null;
+    if (this.adminOverdueTimer !== null) {
+      window.clearInterval(this.adminOverdueTimer);
+      this.adminOverdueTimer = null;
+    }
+    this.adminPendingUsers = [];
+    this.adminBellMenuOpen = false;
+    this.adminBellPopoverEl?.remove();
+    this.adminBellPopoverEl = null;
+    this.adminSmsStatusChecked = false;
+    this.adminSmsConfigured = null;
+    this.adminPendingInitialSync = true;
+  }
+
+  private evaluateAdminPendingAlerts(isInitialSync: boolean) {
+    if (!this.adminAlertSettings.enabled) return;
+    const { newAlerts, overdueAlerts, seedKeys } = evaluateDueAdminAlerts(
+      this.adminPendingUsers,
+      Date.now(),
+      this.adminFiredAlertKeys,
+      { isInitialSync },
+    );
+
+    let changed = false;
+    for (const k of seedKeys) {
+      if (!this.adminFiredAlertKeys.has(k)) {
+        this.adminFiredAlertKeys.add(k);
+        changed = true;
+      }
+    }
+
+    const toFire = [...newAlerts, ...overdueAlerts];
+    if (toFire.length > 0) {
+      this.playAdminAlertChime();
+      for (const alert of toFire) {
+        this.adminFiredAlertKeys.add(alert.key);
+        changed = true;
+        if (this.adminAlertSettings.desktopEnabled && pwaManager.getSnapshot().notificationPermission === 'granted') {
+          void pwaManager.showAdminAlertNotification({
+            title: alert.title,
+            body: alert.body,
+            tag: `habita-admin-${alert.user.id}-${alert.stage}`,
+            userId: alert.user.id,
+            onClick: () => this.openAdminPendingUser(alert.user.id),
+          });
+        }
+        if (alert.stage !== 'new') {
+          void this.dispatchServerSmsReminder(
+            alert.user as AdminUserRow,
+            alert.stage,
+            alert.elapsedLabel,
+            false,
+          );
+        }
+      }
+      const first = toFire[0];
+      this.showToast(`${first.title}: ${first.user.displayName || first.user.email}`);
+    }
+
+    if (changed) {
+      saveFiredAlertKeys(this.adminFiredAlertKeys);
+    }
+  }
+
+  private openAdminPendingUser(userId?: number | string | null) {
+    this.adminBellMenuOpen = false;
+    this.adminBellPopoverEl?.remove();
+    this.adminBellPopoverEl = null;
+    this.setPortal('admin');
+    void this.ensureAdminView().then(async (view) => {
+      if (!view) return;
+      await this.loadAdminBootstrap(true);
+      this.refreshAdminView();
+      if (userId !== null && userId !== undefined && String(userId).trim() !== '') {
+        view.focusUser(userId);
+      } else if (this.adminPendingUsers[0]) {
+        view.focusUser(this.adminPendingUsers[0].id);
+      }
+    });
+  }
+
+  private renderAdminBellPopover() {
+    this.adminBellPopoverEl?.remove();
+    this.adminBellPopoverEl = null;
+    if (!this.adminBellMenuOpen || this.getAccessGate() !== 'admin') return;
+
+    const pop = document.createElement('div');
+    pop.setAttribute('data-admin-bell-wrap', 'true');
+    pop.className =
+      'fixed right-3 top-14 z-50 w-[min(92vw,360px)] rounded-2xl border border-[#D4CFC4] bg-white shadow-2xl overflow-hidden';
+
+    const head = document.createElement('div');
+    head.className = 'flex items-center justify-between gap-2 border-b border-[#EAE5DA] bg-[#FAF8F3] px-4 py-3';
+    const title = document.createElement('div');
+    title.className = 'font-display text-sm font-bold text-[#1D232A]';
+    title.textContent = `Aprovações Pendentes (${this.adminPendingUsers.length})`;
+    const permSnap = pwaManager.getSnapshot().notificationPermission;
+    const isOn = permSnap === 'granted' && this.adminAlertSettings.desktopEnabled;
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = isOn
+      ? 'text-[11px] font-semibold text-[#14533C] hover:underline normal-case whitespace-nowrap'
+      : 'rounded-lg bg-[#165B68] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap';
+    toggleBtn.textContent = isOn ? 'Alertas ativos' : 'Ativar alertas';
+    toggleBtn.addEventListener('click', () => {
+      if (isOn) {
+        this.openAdminPendingUser(null);
+      } else {
+        void this.enableAdminDesktopNotifications().then(() => this.renderAdminBellPopover());
+      }
+    });
+    head.append(title, toggleBtn);
+    pop.append(head);
+
+    const list = document.createElement('div');
+    list.className = 'max-h-80 overflow-y-auto divide-y divide-[#EAE5DA]';
+    if (this.adminPendingUsers.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'px-4 py-6 text-center text-xs text-[#606B76]';
+      empty.textContent = 'Nenhuma inscrição aguardando aprovação neste momento.';
+      list.append(empty);
+    } else {
+      for (const u of this.adminPendingUsers.slice(0, 12)) {
+        const wait = computePendingWaitInfo(u);
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className =
+          'w-full px-4 py-3 text-left hover:bg-[#FFF8EB] transition-colors flex items-start justify-between gap-2 normal-case';
+        const info = document.createElement('div');
+        info.className = 'min-w-0 space-y-0.5';
+        const nm = document.createElement('div');
+        nm.className = 'truncate text-xs font-bold text-[#1D232A]';
+        nm.textContent = u.displayName || u.email;
+        const contact = document.createElement('div');
+        contact.className = 'truncate text-[11px] text-[#55606B]';
+        contact.textContent = u.phone ? `${u.email} · ${u.phone}` : u.email;
+        info.append(nm, contact);
+
+        const badge = document.createElement('span');
+        badge.className = `shrink-0 rounded-md border px-2 py-0.5 font-mono-tech text-[10px] font-semibold whitespace-nowrap ${
+          wait.stage === 'overdue_2h'
+            ? 'bg-[#FDF2F2] border-[#E6B8B5] text-[#B93B32]'
+            : wait.isOverdue
+              ? 'bg-[#FFF5E8] border-[#E7CFAF] text-[#9A5A16]'
+              : 'bg-[#EEF6F8] border-[#BFD9DF] text-[#165B68]'
+        }`;
+        badge.textContent = wait.isOverdue ? getStageLabel(wait.stage) : wait.label;
+
+        row.append(info, badge);
+        row.addEventListener('click', () => this.openAdminPendingUser(u.id));
+        list.append(row);
+      }
+    }
+    pop.append(list);
+
+    const foot = document.createElement('div');
+    foot.className = 'border-t border-[#EAE5DA] bg-[#FAF8F3] px-4 py-2.5 flex items-center justify-between gap-2';
+    const openAll = document.createElement('button');
+    openAll.type = 'button';
+    openAll.className = 'text-xs font-semibold text-[#165B68] hover:underline normal-case';
+    openAll.textContent = 'Abrir fila de ativações →';
+    openAll.addEventListener('click', () => this.openAdminPendingUser(null));
+    const smsHint = document.createElement('span');
+    smsHint.className = 'font-mono-tech text-[10px] text-[#606B76]';
+    smsHint.textContent = this.adminSmsConfigured ? 'SMS 30m/1h/2h ativo' : 'SMS não config.';
+    foot.append(openAll, smsHint);
+    pop.append(foot);
+
+    this.root.append(pop);
+    this.adminBellPopoverEl = pop;
+  }
+
   private refreshAdminView() {
     this.adminView?.update({
       users: this.managedUsers,
@@ -2177,6 +2620,10 @@ export class HabitaUI {
       pwaMetrics: this.pwaMetrics,
       downloadEvents: this.downloadEvents,
       signedInEmail: this.getSignedInEmail(),
+      alertSettings: this.adminAlertSettings,
+      notificationPermission: pwaManager.getSnapshot().notificationPermission,
+      smsConfigured: this.adminSmsConfigured,
+      smsHasDefaultPhone: this.adminSmsHasDefaultPhone,
       loading: {
         bootstrap: this.adminBootstrapLoading,
         billing: this.adminBillingLoading,
@@ -2507,6 +2954,34 @@ export class HabitaUI {
         upgHeaderBtn.textContent = 'Atualizar Vitalício';
         upgHeaderBtn.addEventListener('click', () => this.openUpgradeToVitalicio());
         right.append(upgHeaderBtn);
+      }
+
+      if (gate === 'admin') {
+        const pendingCount = this.adminPendingUsers.length;
+        const hasOverdue = this.adminPendingUsers.some((u) => computePendingWaitInfo(u).isOverdue);
+        const bellBtn = document.createElement('button');
+        bellBtn.type = 'button';
+        bellBtn.setAttribute('data-admin-bell-wrap', 'true');
+        bellBtn.setAttribute('aria-label', `Notificações de aprovação (${pendingCount})`);
+        bellBtn.setAttribute('aria-expanded', String(this.adminBellMenuOpen));
+        bellBtn.className = `relative inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border px-2 text-xs font-semibold transition-colors normal-case shrink-0 ${
+          hasOverdue
+            ? 'border-[#D97706] bg-[#FFF8EB] text-[#9A5A16] hover:bg-[#FCEFD8]'
+            : pendingCount > 0
+              ? 'border-[#BFD9DF] bg-[#EEF6F8] text-[#165B68] hover:bg-[#DCEEEF]'
+              : 'border-[#D4CFC4] bg-white text-[#4E5A65] hover:bg-[#EFECE3]'
+        }`;
+        bellBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>${
+          pendingCount > 0
+            ? `<span class="ml-1 font-mono-tech text-[11px] font-bold tabular-nums">${pendingCount}</span>`
+            : ''
+        }`;
+        bellBtn.addEventListener('click', () => {
+          this.adminBellMenuOpen = !this.adminBellMenuOpen;
+          this.renderHeader();
+          this.renderAdminBellPopover();
+        });
+        right.append(bellBtn);
       }
 
       const nameSpan = document.createElement('span');

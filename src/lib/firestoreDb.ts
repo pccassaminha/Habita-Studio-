@@ -10,6 +10,7 @@ import {
   increment,
   initializeFirestore,
   limit,
+  onSnapshot,
   orderBy,
   persistentLocalCache,
   persistentMultipleTabManager,
@@ -18,6 +19,7 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  where,
   type DocumentData,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -76,7 +78,10 @@ import {
   buildWhatsAppPaymentMessage,
   buildWhatsAppPaymentUrl,
   isValidPaymentMethod,
+  resolvePaymentMethodsList,
+  syncLegacyFieldsFromMethods,
   type PaymentMethod,
+  type PaymentMethodItem,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
 import {
@@ -324,7 +329,7 @@ export async function fetchPaymentSettings(): Promise<PaymentSettings> {
       monthlyPlanPriceKz: resolvedMonthlyPrice,
       monthlyPlanLimit: resolvedMonthlyLimit,
     });
-    return {
+    const baseSettings: PaymentSettings = {
       planPriceKz: resolvedPrice,
       monthlyPlanPriceKz: resolvedMonthlyPrice,
       monthlyPlanLimit: resolvedMonthlyLimit,
@@ -341,12 +346,34 @@ export async function fetchPaymentSettings(): Promise<PaymentSettings> {
       whatsappSupportNumber:
         clampString(d.whatsappSupportNumber, 40) || DEFAULT_PAYMENT_SETTINGS.whatsappSupportNumber,
     };
+    const resolvedMethods = Array.isArray(d.paymentMethods)
+      ? resolvePaymentMethodsList({
+          ...baseSettings,
+          paymentMethods: d.paymentMethods as PaymentMethodItem[],
+        })
+      : resolvePaymentMethodsList(baseSettings);
+    return {
+      ...baseSettings,
+      paymentMethods: resolvedMethods,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
 export async function savePaymentSettings(next: PaymentSettings): Promise<PaymentSettings> {
+  const sanitizedMethods = resolvePaymentMethodsList(next).map((item) => ({
+    id: clampString(item.id, 64),
+    type: item.type,
+    label: clampString(item.label, 80),
+    enabled: Boolean(item.enabled),
+    accountValue: clampString(item.accountValue, 80),
+    holderName: clampString(item.holderName, 140),
+    bankOrEntity: clampString(item.bankOrEntity, 100),
+    instructions: clampString(item.instructions, 240),
+  }));
+  const syncedLegacy = syncLegacyFieldsFromMethods(sanitizedMethods, next);
+
   const sanitized: PaymentSettings = {
     planPriceKz: Math.max(0, Math.min(50_000_000, Math.round(Number(next.planPriceKz) || 0))),
     monthlyPlanPriceKz: Math.max(
@@ -357,14 +384,15 @@ export async function savePaymentSettings(next: PaymentSettings): Promise<Paymen
       1,
       Math.min(1000, Math.round(Number(next.monthlyPlanLimit) || DEFAULT_PAYMENT_SETTINGS.monthlyPlanLimit)),
     ),
-    iban: clampString(next.iban, 80),
-    ibanHolder: clampString(next.ibanHolder, 140),
-    bankName: clampString(next.bankName, 100),
-    multicaixaExpressNumber: clampString(next.multicaixaExpressNumber, 40),
-    referenceEntityCode: clampString(next.referenceEntityCode, 32),
-    referenceEntityName: clampString(next.referenceEntityName, 140),
-    referenceNumber: clampString(next.referenceNumber, 40),
+    iban: clampString(syncedLegacy.iban, 80),
+    ibanHolder: clampString(syncedLegacy.ibanHolder, 140),
+    bankName: clampString(syncedLegacy.bankName, 100),
+    multicaixaExpressNumber: clampString(syncedLegacy.multicaixaExpressNumber, 40),
+    referenceEntityCode: clampString(syncedLegacy.referenceEntityCode, 32),
+    referenceEntityName: clampString(syncedLegacy.referenceEntityName, 140),
+    referenceNumber: clampString(syncedLegacy.referenceNumber, 40),
     whatsappSupportNumber: clampString(next.whatsappSupportNumber, 40),
+    paymentMethods: sanitizedMethods,
   };
 
   try {
@@ -597,6 +625,7 @@ export async function confirmMyPayment(
   settings: PaymentSettings,
   selectedPlanTier: PlanTier = 'mensal_1000',
   forceIsUpgrade = false,
+  selectedMethodItem?: PaymentMethodItem | null,
 ): Promise<{
   profile: FirestoreUserProfile;
   whatsappUrl: string;
@@ -645,6 +674,7 @@ export async function confirmMyPayment(
       isUpgrade,
       monthlyPlanLimit: settings.monthlyPlanLimit,
       referenceEntityName: settings.referenceEntityName,
+      selectedMethodItem: selectedMethodItem ?? null,
     });
     const whatsappUrl = buildWhatsAppPaymentUrl(settings.whatsappSupportNumber, whatsappMessage);
     return { profile, whatsappUrl, whatsappMessage };
@@ -900,6 +930,7 @@ export async function listAdminBootstrap(): Promise<{
       generationsUsed: p.generationsUsed,
       selectedPaymentMethod: p.selectedPaymentMethod,
       paymentConfirmedAt: p.paymentConfirmedAt,
+      createdAt: p.createdAt,
       role: p.role,
     }));
 
@@ -912,6 +943,57 @@ export async function listAdminBootstrap(): Promise<{
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+/**
+ * Admin-only bounded real-time listener for users awaiting activation/approval.
+ * Caller MUST unsubscribe on sign-out or role change.
+ */
+export function subscribePendingUsers(
+  onUpdate: (pendingUsers: AdminUserRow[]) => void,
+  onError?: (err: unknown) => void,
+): () => void {
+  const path = 'users';
+  const q = query(
+    collection(db, 'users'),
+    where('approvalStatus', '==', 'pendente'),
+    limit(100),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows: AdminUserRow[] = snap.docs
+        .map((d) => mapUserDoc(d.id, d.data()))
+        .filter((p) => p.role !== 'admin')
+        .map((p) => ({
+          id: p.id,
+          email: p.email,
+          displayName: p.displayName,
+          phone: p.phone,
+          authProvider: p.authProvider,
+          profileCompleted: p.profileCompleted,
+          approvalStatus: p.approvalStatus,
+          planTier: p.planTier,
+          requestedPlanTier: p.requestedPlanTier,
+          planExpiresAt: p.planExpiresAt,
+          generationsUsed: p.generationsUsed,
+          selectedPaymentMethod: p.selectedPaymentMethod,
+          paymentConfirmedAt: p.paymentConfirmedAt,
+          createdAt: p.createdAt,
+          role: p.role,
+        }))
+        .sort((a, b) => {
+          const ta = Date.parse(a.paymentConfirmedAt || a.createdAt || '') || 0;
+          const tb = Date.parse(b.paymentConfirmedAt || b.createdAt || '') || 0;
+          return tb - ta;
+        });
+      onUpdate(rows);
+    },
+    (error) => {
+      console.warn('subscribePendingUsers failed:', error instanceof Error ? error.message : String(error), path);
+      onError?.(error);
+    },
+  );
 }
 
 export async function toggleAdminUserApproval(

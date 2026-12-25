@@ -292,6 +292,10 @@
           "type": "string",
           "maxLength": 40
         },
+        "paymentMethods": {
+          "type": "array",
+          "description": "Ordered list (max 20) of configured payment methods (multiple Multicaixa Express, IBAN, or Reference entries)."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"

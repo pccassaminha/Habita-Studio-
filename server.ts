@@ -934,6 +934,141 @@ function registerRoutes() {
   });
 
   // =========================================================================
+  // Admin Overdue SMS Reminders (Twilio via server-side env vars; never exposes keys)
+  // =========================================================================
+  const sentSmsReminderKeys = new Map<string, number>();
+
+  const isTwilioConfigured = (): boolean =>
+    Boolean(
+      process.env['TWILIO_ACCOUNT_SID']?.trim() &&
+        process.env['TWILIO_AUTH_TOKEN']?.trim() &&
+        process.env['TWILIO_FROM_NUMBER']?.trim(),
+    );
+
+  const isRequestAdmin = async (req: AuthRequest): Promise<boolean> => {
+    const email = (req.user?.email ?? '').toLowerCase();
+    if (email === 'grupocassaminha@gmail.com') return true;
+    try {
+      const me = await getOrCreateUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? '');
+      return me.role === 'admin';
+    } catch {
+      return false;
+    }
+  };
+
+  app.get('/api/admin/sms-status', requireAuth, async (req: AuthRequest, res) => {
+    if (!(await isRequestAdmin(req))) {
+      res.status(403).json({ error: 'Acesso restrito a administradores.' });
+      return;
+    }
+    const configured = isTwilioConfigured();
+    res.json({
+      configured,
+      provider: configured ? 'twilio' : null,
+      hasDefaultPhone: Boolean(process.env['ADMIN_ALERT_PHONE']?.trim()),
+    });
+  });
+
+  app.post('/api/admin/send-sms-reminder', requireAuth, async (req: AuthRequest, res) => {
+    if (!(await isRequestAdmin(req))) {
+      res.status(403).json({ error: 'Acesso restrito a administradores.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      toPhone?: unknown;
+      message?: unknown;
+      stage?: unknown;
+      userId?: unknown;
+    };
+    const stage = String(body.stage ?? 'overdue_30m').slice(0, 24);
+    const validStages = new Set(['new', 'overdue_30m', 'overdue_1h', 'overdue_2h', 'test']);
+    if (!validStages.has(stage)) {
+      res.status(400).json({ ok: false, error: 'Etapa de alerta inválida.' });
+      return;
+    }
+    const rawTo = String(body.toPhone || process.env['ADMIN_ALERT_PHONE'] || '').trim();
+    const digits = rawTo.replace(/\D+/g, '');
+    const e164 =
+      digits.length === 9 && digits.startsWith('9')
+        ? `+244${digits}`
+        : digits.length >= 9 && digits.length <= 15
+          ? `+${digits}`
+          : '';
+    if (!e164) {
+      res.status(400).json({
+        ok: false,
+        error: 'Informe um número de telemóvel válido para receber o SMS.',
+      });
+      return;
+    }
+    const message = String(body.message ?? '').trim().slice(0, 320);
+    if (message.length < 5) {
+      res.status(400).json({ ok: false, error: 'Mensagem de SMS inválida.' });
+      return;
+    }
+
+    if (!isTwilioConfigured()) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error:
+          'Envio automático de SMS ainda não está configurado no servidor (defina TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN e TWILIO_FROM_NUMBER).',
+      });
+      return;
+    }
+
+    const dedupeKey = `${String(body.userId ?? 'manual')}:${stage}:${e164}`;
+    const lastSent = sentSmsReminderKeys.get(dedupeKey) ?? 0;
+    if (stage !== 'test' && Date.now() - lastSent < 10 * 60_000) {
+      res.json({ ok: true, deduplicated: true });
+      return;
+    }
+
+    try {
+      const sid = process.env['TWILIO_ACCOUNT_SID']!.trim();
+      const token = process.env['TWILIO_AUTH_TOKEN']!.trim();
+      const from = process.env['TWILIO_FROM_NUMBER']!.trim();
+      const authHeader = `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`;
+      const form = new URLSearchParams({ To: e164, From: from, Body: message });
+
+      const twilioRes = await fetch(
+        `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: authHeader,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: form.toString(),
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      const data = (await twilioRes.json().catch(() => ({}))) as {
+        sid?: string;
+        status?: string;
+        message?: string;
+      };
+      if (!twilioRes.ok) {
+        res.status(502).json({
+          ok: false,
+          configured: true,
+          error: data.message || `Falha ao enviar SMS (HTTP ${twilioRes.status}).`,
+        });
+        return;
+      }
+      sentSmsReminderKeys.set(dedupeKey, Date.now());
+      res.json({ ok: true, configured: true, sid: data.sid ?? '', status: data.status ?? 'queued' });
+    } catch (error: unknown) {
+      console.error('POST /api/admin/send-sms-reminder failed:', error);
+      res.status(502).json({
+        ok: false,
+        configured: true,
+        error: 'Não foi possível contactar o servidor de SMS neste momento.',
+      });
+    }
+  });
+
+  // =========================================================================
   // Projects linked to Google Drive (Approved Users or Admin Only)
   // =========================================================================
   app.get('/api/projects', requireAuth, async (req: AuthRequest, res) => {

@@ -2,12 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_PAYMENT_SETTINGS,
+  MAX_PAYMENT_METHODS,
   buildWhatsAppDirectChatUrl,
   buildWhatsAppPaymentMessage,
   buildWhatsAppPaymentUrl,
+  getActivePaymentMethods,
   isValidPaymentMethod,
   normalizeWhatsAppDigits,
+  resolvePaymentMethodsList,
   sanitizePaymentSettingsInput,
+  type PaymentMethodItem,
 } from './paymentSettings.ts';
 
 test('sanitizePaymentSettingsInput accepts valid Angola payment configuration with WhatsApp support', () => {
@@ -98,4 +102,114 @@ test('sanitizePaymentSettingsInput and WhatsApp message handle 1.000 Kz monthly 
   });
   assert.match(msg, /Plano Mensal \(1 mês · até 10 plantas\)/);
   assert.match(msg, /1\.000 Kz \(assinatura mensal\)/);
+});
+
+test('supports multiple Express, IBAN, and Reference entries and syncs legacy fields', () => {
+  const methods: PaymentMethodItem[] = [
+    {
+      id: 'mcx_1',
+      type: 'multicaixa_express',
+      label: 'Express Principal',
+      enabled: true,
+      accountValue: '923 111 222',
+      holderName: 'Habita Studio',
+      bankOrEntity: '',
+      instructions: 'Envio imediato',
+    },
+    {
+      id: 'mcx_2',
+      type: 'multicaixa_express',
+      label: 'Express Alternativo',
+      enabled: true,
+      accountValue: '944 333 444',
+      holderName: '',
+      bankOrEntity: '',
+      instructions: '',
+    },
+    {
+      id: 'iban_bfa',
+      type: 'transferencia_iban',
+      label: 'Banco BFA',
+      enabled: true,
+      accountValue: 'AO06 0006 0000 1234 5678 9012 3',
+      holderName: 'Habita Studio Lda',
+      bankOrEntity: 'Banco BFA',
+      instructions: '',
+    },
+    {
+      id: 'iban_bai',
+      type: 'transferencia_iban',
+      label: 'Banco BAI (Inativo)',
+      enabled: false,
+      accountValue: 'AO06 0040 0000 4829 1034 1015 8',
+      holderName: 'Habita Studio Lda',
+      bankOrEntity: 'Banco BAI',
+      instructions: '',
+    },
+  ];
+
+  const res = sanitizePaymentSettingsInput({
+    ...DEFAULT_PAYMENT_SETTINGS,
+    paymentMethods: methods,
+  });
+  assert.equal(res.valid, true);
+  assert.equal(res.data.paymentMethods?.length, 4);
+  assert.equal(res.data.multicaixaExpressNumber, '923 111 222');
+  assert.equal(res.data.bankName, 'Banco BFA');
+  assert.equal(res.data.iban, 'AO06 0006 0000 1234 5678 9012 3');
+
+  const active = getActivePaymentMethods(res.data);
+  assert.equal(active.length, 3);
+  assert.ok(active.every((m) => m.id !== 'iban_bai'));
+
+  const msg = buildWhatsAppPaymentMessage({
+    displayName: 'Carlos Manuel',
+    phone: '+244 923 999 000',
+    email: 'carlos@exemplo.ao',
+    method: 'multicaixa_express',
+    planPriceKz: 3500,
+    selectedMethodItem: active[1],
+  });
+  assert.match(msg, /Express Alternativo/);
+  assert.match(msg, /944 333 444/);
+});
+
+test('validates multi-method constraints (requires >= 1 enabled, enforces cap, legacy fallback)', () => {
+  const legacyResolved = resolvePaymentMethodsList(DEFAULT_PAYMENT_SETTINGS);
+  assert.equal(legacyResolved.length, 3);
+
+  const noneEnabled = sanitizePaymentSettingsInput({
+    ...DEFAULT_PAYMENT_SETTINGS,
+    paymentMethods: [
+      {
+        id: 'mcx_off',
+        type: 'multicaixa_express',
+        label: 'Express Off',
+        enabled: false,
+        accountValue: '923 000 410',
+        holderName: '',
+        bankOrEntity: '',
+        instructions: '',
+      },
+    ],
+  });
+  assert.equal(noneEnabled.valid, false);
+  assert.ok(noneEnabled.errors.paymentMethods);
+
+  const tooMany = Array.from({ length: MAX_PAYMENT_METHODS + 1 }, (_, i) => ({
+    id: `mcx_${i}`,
+    type: 'multicaixa_express' as const,
+    label: `Express ${i + 1}`,
+    enabled: true,
+    accountValue: '923 000 410',
+    holderName: '',
+    bankOrEntity: '',
+    instructions: '',
+  }));
+  const overCap = sanitizePaymentSettingsInput({
+    ...DEFAULT_PAYMENT_SETTINGS,
+    paymentMethods: tooMany,
+  });
+  assert.equal(overCap.valid, false);
+  assert.ok(overCap.errors.paymentMethods);
 });
