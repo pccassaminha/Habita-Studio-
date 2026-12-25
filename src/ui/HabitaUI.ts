@@ -109,6 +109,7 @@ import {
   computePendingWaitInfo,
   evaluateDueAdminAlerts,
   getStageLabel,
+  isExpiredPendingWait,
   loadAdminAlertSettings,
   loadFiredAlertKeys,
   saveAdminAlertSettings,
@@ -1035,7 +1036,7 @@ export class HabitaUI {
     if (this.activePortal === 'home') return;
     try {
       const adminTab: AdminTab =
-        adminTabOverride ?? this.adminView?.getActiveTab() ?? this.savedAdminTabDraft ?? 'pending';
+        adminTabOverride ?? this.adminView?.getActiveTab() ?? this.savedAdminTabDraft ?? 'dashboard';
       this.savedAdminTabDraft = adminTab;
       const payload: PersistedRouteState = {
         portal: this.activePortal,
@@ -1057,6 +1058,7 @@ export class HabitaUI {
       const validPortals = new Set<PortalArea>(['home', 'complete_profile', 'payments', 'user', 'admin']);
       const validSubTabs = new Set<UserSubTab>(['maquette', 'walk', 'floorplan', 'drive', 'account']);
       const validAdminTabs = new Set<AdminTab>([
+        'dashboard',
         'billing',
         'pending',
         'active',
@@ -1078,7 +1080,7 @@ export class HabitaUI {
             : rawAdminTab;
       const adminTab: AdminTab = validAdminTabs.has(normalizedAdminTab as AdminTab)
         ? (normalizedAdminTab as AdminTab)
-        : 'pending';
+        : 'dashboard';
       return { portal, userSubTab, studioViewMode, adminTab };
     } catch {
       return null;
@@ -2310,7 +2312,13 @@ export class HabitaUI {
 
   private async ensureAdminTabData(tab: AdminTab, force = false) {
     if (this.getAccessGate() !== 'admin') return;
-    if (tab === 'billing') {
+    if (tab === 'dashboard') {
+      await Promise.all([
+        !this.adminBootstrapLoaded || force ? this.loadAdminBootstrap(force) : Promise.resolve(),
+        this.loadAdminBilling(force),
+        !this.paymentSettingsLoaded || force ? this.loadPaymentSettings(force) : Promise.resolve(),
+      ]);
+    } else if (tab === 'billing') {
       await this.loadAdminBilling(force);
     } else if (tab === 'downloads') {
       await this.loadAdminDownloads(force);
@@ -2999,7 +3007,8 @@ export class HabitaUI {
         if (this.getAccessGate() !== 'admin') return;
         this.evaluateAdminPendingAlerts(false);
         this.renderHeader();
-        if (this.activePortal === 'admin' && this.adminView?.getActiveTab() === 'pending') {
+        const activeAdminTab = this.adminView?.getActiveTab();
+        if (this.activePortal === 'admin' && (activeAdminTab === 'pending' || activeAdminTab === 'dashboard')) {
           this.refreshAdminView();
         }
         if (this.adminBellMenuOpen) this.renderAdminBellPopover();
@@ -3204,15 +3213,20 @@ export class HabitaUI {
         sigLine.textContent = `${planShort} · ${cap.hasMethod ? cap.shortSummary : 'Aguardando toque no pagamento'}`;
         info.append(nm, contact, sigLine);
 
+        const isExpiredBell = isExpiredPendingWait(wait);
         const badge = document.createElement('span');
         badge.className = `shrink-0 rounded-md border px-2 py-0.5 font-mono-tech text-[10px] font-semibold whitespace-nowrap ${
-          wait.stage === 'overdue_next_day_12h' || wait.stage === 'overdue_3h'
+          isExpiredBell
             ? 'bg-[#FDF2F2] border-[#E6B8B5] text-[#B93B32]'
             : wait.isOverdue
               ? 'bg-[#FFF5E8] border-[#E7CFAF] text-[#9A5A16]'
               : 'bg-[#EEF6F8] border-[#BFD9DF] text-[#165B68]'
         }`;
-        badge.textContent = wait.isOverdue ? getStageLabel(wait.stage) : wait.label;
+        badge.textContent = isExpiredBell
+          ? 'Expirado'
+          : wait.isOverdue
+            ? getStageLabel(wait.stage)
+            : wait.label;
         badge.title = `Pendente ${wait.label}`;
 
         row.append(info, badge);

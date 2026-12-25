@@ -120,7 +120,7 @@ export function getStageLabel(stage: AdminAlertStage): string {
     case 'overdue_next_day_12h':
       return 'Expirado';
     case 'overdue_3h':
-      return 'Expirado';
+      return '3h+ em atraso';
     case 'overdue_1h':
       return '1h+ em atraso';
     default:
@@ -176,11 +176,21 @@ export function computePendingWaitInfo(
   };
 }
 
-export const AWAITING_PAYMENT_THRESHOLD_MS = 3 * 60 * 60 * 1000;
+export const AWAITING_PAYMENT_THRESHOLD_MS = 5 * 60 * 60 * 1000;
 
 /**
- * Returns true when a non-admin pending request has crossed the 3-hour mark
- * without approval and should appear in the "Aguardando Pagamento" section.
+ * Returns true once a pending request has waited at least 5 hours and should
+ * be classified as "Expirado".
+ */
+export function isExpiredPendingWait(
+  wait: Pick<PendingWaitInfo, 'refMs' | 'elapsedMs'>,
+): boolean {
+  return wait.refMs !== null && wait.elapsedMs >= AWAITING_PAYMENT_THRESHOLD_MS;
+}
+
+/**
+ * Returns true when a non-admin pending request has crossed the 5-hour mark
+ * without approval and should appear in the "Expirados" section.
  */
 export function isAwaitingPaymentPending(
   user: AdminAlertCandidate,
@@ -188,12 +198,12 @@ export function isAwaitingPaymentPending(
 ): boolean {
   if (user.role === 'admin' || user.approvalStatus !== 'pendente') return false;
   const wait = computePendingWaitInfo(user, nowMs);
-  return wait.refMs !== null && wait.elapsedMs >= AWAITING_PAYMENT_THRESHOLD_MS;
+  return isExpiredPendingWait(wait);
 }
 
 /**
- * Splits pending non-admin requests into fresh pending (< 3h) and
- * awaiting payment (>= 3h) so the main Pending queue stays uncluttered.
+ * Splits pending non-admin requests into fresh pending (< 5h) and
+ * expired (>= 5h) so the main Pending queue and dashboard stay uncluttered.
  */
 export function partitionPendingUsers<T extends AdminAlertCandidate>(
   users: T[],

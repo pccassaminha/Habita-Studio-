@@ -41,6 +41,7 @@ import {
   computePendingWaitInfo,
   getStageLabel,
   isAwaitingPaymentPending,
+  isExpiredPendingWait,
   partitionPendingUsers,
   type AdminAlertSettings,
 } from '../logic/adminAlerts.ts';
@@ -50,6 +51,8 @@ import {
   normalizePhone,
   validateRegisterInput,
 } from '../logic/validation.ts';
+import type { DashboardRange } from '../logic/adminDashboard.ts';
+import { renderAdminDashboardSection } from './adminDashboardSection.ts';
 
 function escapeHtml(value: string): string {
   return value
@@ -202,6 +205,7 @@ export interface AdminViewCallbacks {
 }
 
 export type AdminTab =
+  | 'dashboard'
   | 'billing'
   | 'pending'
   | 'active'
@@ -277,7 +281,8 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     'pointer-auto fixed inset-x-0 top-14 bottom-0 z-30 overflow-y-auto bg-[#F6F4EF] text-[#1D232A]';
   wrapper.setAttribute('aria-label', 'Área Administrativa do Habita Studio');
 
-  let activeTab: AdminTab = 'pending';
+  let activeTab: AdminTab = 'dashboard';
+  let dashboardRange: DashboardRange = '14d';
   let billingPeriod: 'month' | 'all' = 'month';
   let searchQuery = '';
   let awaitingPaymentSearchQuery = '';
@@ -1191,9 +1196,9 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       p.className = 'text-xs text-[#606B76]';
       p.textContent =
         mode === 'pending'
-          ? 'Pedidos recentes (menos de 3h). Após 3 horas sem aprovação, passam automaticamente para Expirados.'
+          ? 'Pedidos recentes (menos de 5h). Após 5 horas sem aprovação, passam automaticamente para Expirados.'
           : mode === 'awaiting_payment'
-            ? 'Pedidos que passaram de 3 horas sem aprovação. Envie recuperação pelo WhatsApp ou Gmail, aprove ao confirmar o talão ou recuse para arquivar.'
+            ? 'Pedidos que passaram de 5 horas sem aprovação. Envie recuperação pelo WhatsApp ou Gmail, aprove ao confirmar o talão ou recuse para arquivar.'
             : mode === 'archived'
               ? 'Pedidos recusados por falta de pagamento. Se o cliente pagar depois, confirme o pagamento aqui — ou elimine a transação.'
               : 'Contas com acesso completo ao Habita Studio. Avise o cliente no WhatsApp ou use o menu de ações (⋮).';
@@ -1251,9 +1256,9 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       empty.className = 'py-10 text-center text-xs text-[#606B76]';
       empty.textContent =
         mode === 'pending'
-          ? 'Nenhum pedido pendente recente (menos de 3h).'
+          ? 'Nenhum pedido pendente recente (menos de 5h).'
           : mode === 'awaiting_payment'
-            ? 'Nenhum pedido expirado (+3h) neste momento.'
+            ? 'Nenhum pedido expirado (+5h) neste momento.'
             : mode === 'archived'
               ? 'Nenhuma transação recusada ou arquivada.'
               : 'Nenhum cliente ativo encontrado com este filtro.';
@@ -1296,13 +1301,10 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
         if (isPendingLike && waitInfo) {
           const waitTag = document.createElement('span');
-          const isExpiredWait =
-            mode === 'awaiting_payment' ||
-            waitInfo.stage === 'overdue_3h' ||
-            waitInfo.stage === 'overdue_next_day_12h';
+          const isExpiredWait = mode === 'awaiting_payment' || isExpiredPendingWait(waitInfo);
           const waitCls = isExpiredWait
             ? 'bg-[#FDF2F2] border-[#E6B8B5] text-[#B93B32]'
-            : waitInfo.stage === 'overdue_1h'
+            : waitInfo.isOverdue
               ? 'bg-[#FFF5E8] border-[#E7CFAF] text-[#9A5A16]'
               : 'bg-[#EEF6F8] border-[#BFD9DF] text-[#165B68]';
           waitTag.className = `rounded-md border px-2 py-0.5 font-mono-tech text-[10px] font-semibold whitespace-nowrap ${waitCls}`;
@@ -2625,6 +2627,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       ? currentState.pwaMetrics.installedCount
       : currentState.pwaInstalledCount;
     const tabs: { id: AdminTab; label: string }[] = [
+      { id: 'dashboard', label: 'Dashboard' },
       { id: 'pending', label: `Aprovações Pendentes (${pendingUsers.length})` },
       { id: 'active', label: `Clientes Ativos (${activeUsers.length})` },
       {
@@ -3273,7 +3276,46 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       host.append(box);
     };
 
-    if (activeTab === 'billing') {
+    if (activeTab === 'dashboard') {
+      if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
+        renderTabLoading(container, 'Carregando painel executivo...');
+      } else {
+        renderAdminDashboardSection({
+          container,
+          entries: currentState.billingSummary.entries ?? [],
+          users: clientUsers,
+          freshPendingUsers: pendingUsers,
+          expiredPendingUsers: awaitingPaymentUsers,
+          pendingPotentialKz: currentState.billingSummary.pendingPotentialKz,
+          totalProjects: currentState.totalProjects,
+          paymentSettings: currentState.paymentSettings,
+          range: dashboardRange,
+          loadingBilling: currentState.loading.billing,
+          loadedBilling: currentState.loaded.billing,
+          onChangeRange: (nextRange) => {
+            dashboardRange = nextRange;
+            render();
+          },
+          onApprovePendingUser: (u) => {
+            const matched =
+              currentState.users.find((row) => String(row.id) === String(u.id)) ?? null;
+            if (!matched) return;
+            targetUser = matched;
+            modalMode = 'approve_user';
+            render();
+          },
+          onInspectPendingUser: (u) => {
+            focusUserRow(u.id);
+          },
+          onOpenTab: (tab) => {
+            activeTab = tab;
+            callbacks.onSelectTab?.(tab);
+            render();
+          },
+          formatTimestamp,
+        });
+      }
+    } else if (activeTab === 'billing') {
       if (currentState.loading.billing && !currentState.loaded.billing) {
         renderTabLoading(container, 'Carregando dados de faturamento...');
       } else {

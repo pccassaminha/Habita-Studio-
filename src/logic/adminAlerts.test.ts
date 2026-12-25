@@ -12,6 +12,7 @@ import {
   formatSmsE164,
   getStageLabel,
   isAwaitingPaymentPending,
+  isExpiredPendingWait,
   partitionPendingUsers,
   type AdminAlertCandidate,
 } from './adminAlerts.ts';
@@ -218,24 +219,24 @@ test('buildApprovedWelcomeWhatsApp generates organized liberation message with d
   assert.equal(/\p{Extended_Pictographic}/u.test(monthly.message), false);
 });
 
-test('partitionPendingUsers moves pending requests >= 3 hours into awaitingPayment and keeps < 3h fresh', () => {
+test('partitionPendingUsers moves pending requests >= 5 hours into awaitingPayment (Expirados) and keeps < 5h fresh', () => {
   const nowMs = Date.parse('2026-12-25T15:00:00.000Z');
   const fresh10m: AdminAlertCandidate = {
     ...baseUser,
     id: 1,
     createdAt: new Date(nowMs - 10 * 60_000).toISOString(),
   };
-  const fresh2h59m: AdminAlertCandidate = {
+  const fresh4h59m: AdminAlertCandidate = {
     ...baseUser,
     id: 2,
-    createdAt: new Date(nowMs - 179 * 60_000).toISOString(),
+    createdAt: new Date(nowMs - 299 * 60_000).toISOString(),
   };
-  const awaitingExact3h: AdminAlertCandidate = {
+  const expiredExact5h: AdminAlertCandidate = {
     ...baseUser,
     id: 3,
-    createdAt: new Date(nowMs - 180 * 60_000).toISOString(),
+    createdAt: new Date(nowMs - 300 * 60_000).toISOString(),
   };
-  const awaiting6h: AdminAlertCandidate = {
+  const expired6h: AdminAlertCandidate = {
     ...baseUser,
     id: 4,
     createdAt: new Date(nowMs - 360 * 60_000).toISOString(),
@@ -266,14 +267,17 @@ test('partitionPendingUsers moves pending requests >= 3 hours into awaitingPayme
   };
 
   assert.equal(isAwaitingPaymentPending(fresh10m, nowMs), false);
-  assert.equal(isAwaitingPaymentPending(fresh2h59m, nowMs), false);
-  assert.equal(isAwaitingPaymentPending(awaitingExact3h, nowMs), true);
-  assert.equal(isAwaitingPaymentPending(awaiting6h, nowMs), true);
+  assert.equal(isAwaitingPaymentPending(fresh4h59m, nowMs), false);
+  assert.equal(isAwaitingPaymentPending(expiredExact5h, nowMs), true);
+  assert.equal(isAwaitingPaymentPending(expired6h, nowMs), true);
   assert.equal(isAwaitingPaymentPending(noTimestamp, nowMs), false);
   assert.equal(isAwaitingPaymentPending(approvedOld, nowMs), false);
 
+  assert.equal(isExpiredPendingWait(computePendingWaitInfo(fresh4h59m, nowMs)), false);
+  assert.equal(isExpiredPendingWait(computePendingWaitInfo(expiredExact5h, nowMs)), true);
+
   const { freshPending, awaitingPayment } = partitionPendingUsers(
-    [fresh10m, fresh2h59m, awaitingExact3h, awaiting6h, noTimestamp, approvedOld, archivedOld, adminUser],
+    [fresh10m, fresh4h59m, expiredExact5h, expired6h, noTimestamp, approvedOld, archivedOld, adminUser],
     nowMs,
   );
   assert.deepEqual(
@@ -286,10 +290,10 @@ test('partitionPendingUsers moves pending requests >= 3 hours into awaitingPayme
   );
 });
 
-test('getStageLabel returns Expirado once a pending request passes 3 hours', () => {
+test('getStageLabel keeps 3h+ non-expired and marks next-day 12h as Expirado', () => {
   assert.equal(getStageLabel('new'), 'Nova inscrição');
   assert.equal(getStageLabel('overdue_1h'), '1h+ em atraso');
-  assert.equal(getStageLabel('overdue_3h'), 'Expirado');
+  assert.equal(getStageLabel('overdue_3h'), '3h+ em atraso');
   assert.equal(getStageLabel('overdue_next_day_12h'), 'Expirado');
 });
 

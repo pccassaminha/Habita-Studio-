@@ -1,5 +1,5 @@
 /* Habita Studio Service Worker — lightweight, API-safe, controlled updates */
-const APP_VERSION = 'habita-v1.0.1';
+const APP_VERSION = 'habita-v1.0.2';
 const SHELL_CACHE = `habita-shell-${APP_VERSION}`;
 const SHELL_ASSETS = [
   '/',
@@ -119,6 +119,13 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
   if (url.pathname.startsWith('/sw.js')) return;
+  if (
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/node_modules/')
+  ) {
+    return;
+  }
 
   // Network-first for HTML navigations so users see fresh releases immediately
   if (req.mode === 'navigate') {
