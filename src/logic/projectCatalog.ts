@@ -1,10 +1,12 @@
 import {
   ARCHITECTURAL_STYLE_PALETTES,
   MODULE_LABELS,
+  POOL_POSITIONS,
   generateModularFloorPlan,
   type ArchitecturalStyle,
   type BuildingArchetype,
   type FloorPlanSpec,
+  type PoolPosition,
   type ProjectModule,
 } from './floorplan.ts';
 
@@ -50,6 +52,7 @@ export interface CatalogProjectTemplate {
   architecturalStyle: ArchitecturalStyle;
   modules: ProjectModule[];
   typologyTag: string;
+  poolPosition?: PoolPosition;
 }
 
 interface RecipeVariant {
@@ -61,6 +64,7 @@ interface RecipeVariant {
   modules: ProjectModule[];
   desc: string;
   typologyTag: string;
+  poolPosition?: PoolPosition;
 }
 
 function buildCategory(
@@ -81,6 +85,7 @@ function buildCategory(
     architecturalStyle: v.style,
     modules: v.modules,
     typologyTag: v.typologyTag,
+    poolPosition: v.poolPosition ?? POOL_POSITIONS[idx % POOL_POSITIONS.length],
   }));
 }
 
@@ -128,6 +133,9 @@ const VIVENDA_T2 = buildCategory('vivenda_t2', 'vivenda_t2', 'Vivenda T2', [
   { suffix: 'Europeia 15×15m', plotWidth: 15, plotDepth: 15, stories: 1, style: 'europeu', modules: ['garagem', 'varanda', 'lavandaria'], desc: 'Lote quadrado 15×15m em estilo europeu luminoso com suíte, garagem e varanda.', typologyTag: 'T2' },
   { suffix: 'África do Sul 15×15m', plotWidth: 15, plotDepth: 15, stories: 1, style: 'africa_sul', modules: ['garagem', 'varanda', 'area_gourmet'], desc: 'Estilo sul-africano em lote 15×15m com pedra natural, stoep/braai e 2 quartos confortáveis.', typologyTag: 'T2' },
   { suffix: 'Brasil Moderna 15×15m', plotWidth: 15, plotDepth: 15, stories: 1, style: 'brasil', modules: ['garagem', 'varanda', 'area_gourmet'], desc: 'Casa contemporânea brasileira em lote 15×15m com ripado cumaru e área gourmet.', typologyTag: 'T2' },
+  { suffix: 'Piscina à Esquerda 14×22m', plotWidth: 14, plotDepth: 22, stories: 1, style: 'mediterraneo', modules: ['garagem', 'piscina', 'varanda'], desc: 'Piscina posicionada à esquerda com deck solar e sala aberta para o jardim.', typologyTag: 'T2', poolPosition: 'rear_left' },
+  { suffix: 'Piscina Central 16×24m', plotWidth: 16, plotDepth: 24, stories: 1, style: 'tropical', modules: ['garagem', 'piscina', 'area_gourmet'], desc: 'Piscina centralizada nos fundos ladeada por jardim e varanda gourmet.', typologyTag: 'T2', poolPosition: 'rear_center' },
+  { suffix: 'Piscina Lateral 16×22m', plotWidth: 16, plotDepth: 22, stories: 1, style: 'americano', modules: ['garagem', 'piscina', 'varanda'], desc: 'Corredor lateral amplo com piscina à esquerda e circulação livre.', typologyTag: 'T2', poolPosition: 'side_left' },
 ]);
 
 const VIVENDA_T3 = buildCategory('vivenda_t3', 'vivenda_t3', 'Vivenda T3', [
@@ -156,6 +164,10 @@ const VIVENDA_T3 = buildCategory('vivenda_t3', 'vivenda_t3', 'Vivenda T3', [
   { suffix: 'África do Sul 20×20m', plotWidth: 20, plotDepth: 20, stories: 1, style: 'africa_sul', modules: ['garagem', 'varanda', 'piscina', 'area_gourmet'], desc: 'Residência contemporânea sul-africana em lote 20×20m com stoep/braai, piscina e garagem.', typologyTag: 'T3' },
   { suffix: 'Brasil Gourmet 15×15m', plotWidth: 15, plotDepth: 15, stories: 2, style: 'brasil', modules: ['garagem', 'varanda', 'area_gourmet', 'piscina'], desc: 'Sobrado brasileiro em terreno 15×15m com laje em balanço, ripado cumaru e lazer completo.', typologyTag: 'T3' },
   { suffix: 'Americana 15×15m', plotWidth: 15, plotDepth: 15, stories: 2, style: 'americano', modules: ['garagem', 'varanda', 'escritorio_casa'], desc: 'Casa americana 2 pisos em lote 15×15m com sala aberta, varanda frontal e escritório.', typologyTag: 'T3' },
+  { suffix: 'Piscina à Esquerda 15×24m', plotWidth: 15, plotDepth: 24, stories: 1, style: 'europeu', modules: ['garagem', 'piscina', 'varanda'], desc: 'Volumetria limpa com piscina posicionada à esquerda e área verde livre à direita.', typologyTag: 'T3', poolPosition: 'rear_left' },
+  { suffix: 'Piscina Central 17×26m', plotWidth: 17, plotDepth: 26, stories: 1, style: 'dubai', modules: ['garagem', 'piscina', 'patio_interno'], desc: 'Villa contemporânea com piscina espelho centralizada e pátio privativo.', typologyTag: 'T3', poolPosition: 'rear_center' },
+  { suffix: 'Piscina Lateral Direita 18×24m', plotWidth: 18, plotDepth: 24, stories: 1, style: 'brasil', modules: ['garagem', 'piscina', 'area_gourmet'], desc: 'Lazer na lateral direita com piscina alongada e varanda gourmet integrada.', typologyTag: 'T3', poolPosition: 'side_right' },
+  { suffix: '2 Pisos Piscina Esquerda', plotWidth: 14, plotDepth: 23, stories: 2, style: 'africa_sul', modules: ['garagem', 'piscina', 'area_gourmet'], desc: 'Sobrado sul-africano com piscina à esquerda, stoep coberto e 3 quartos cima.', typologyTag: 'T3', poolPosition: 'rear_left' },
 ]);
 
 const VIVENDA_T4 = buildCategory('vivenda_t4', 'vivenda_t4', 'Vivenda T4', [
@@ -175,7 +187,10 @@ const VIVENDA_T4 = buildCategory('vivenda_t4', 'vivenda_t4', 'Vivenda T4', [
   { suffix: 'Chinesa 3 Pisos', plotWidth: 16, plotDepth: 25, stories: 3, style: 'chines', modules: ['garagem', 'terraco_lazer', 'patio_interno'], desc: 'Beirais escalonados em 3 níveis com pátio interior sereno.', typologyTag: 'T4' },
   { suffix: 'Dubai Villa 20×20m', plotWidth: 20, plotDepth: 20, stories: 2, style: 'dubai', modules: ['garagem', 'piscina', 'varanda', 'terraco_lazer'], desc: 'Villa estilo Dubai em lote quadrado 20×20m com Majlis, piscina e terraço panorâmico.', typologyTag: 'T4' },
   { suffix: 'Brasil Resort 20×20m', plotWidth: 20, plotDepth: 20, stories: 2, style: 'brasil', modules: ['garagem', 'piscina', 'area_gourmet', 'varanda'], desc: 'Mansão brasileira em lote 20×20m com área gourmet integrada, piscina e deck em madeira.', typologyTag: 'T4' },
-  { suffix: 'África do Sul Estate 20×20m', plotWidth: 20, plotDepth: 20, stories: 2, style: 'africa_sul', modules: ['garagem', 'piscina', 'area_gourmet', 'escritorio_casa'], desc: 'Estate sul-africano 2 pisos em lote 20×20m com stoep/braai, escritório e piscina.', typologyTag: 'T4' },
+  { suffix: 'África do Sul Estate 20×20m', plotWidth: 20, plotDepth: 20, stories: 2, style: 'africa_sul', modules: ['garagem', 'piscina', 'area_gourmet', 'escritorio_casa'], desc: 'Estate sul-africano 2 pisos em lote 20×20m com stoep/braai, escritório e piscina.', typologyTag: 'T4', poolPosition: 'rear_left' },
+  { suffix: 'Piscina Central 20×30m', plotWidth: 20, plotDepth: 30, stories: 2, style: 'mediterraneo', modules: ['garagem', 'piscina', 'area_gourmet', 'varanda'], desc: 'Mansão com piscina simétrica centralizada no quintal e varanda de lazer.', typologyTag: 'T4', poolPosition: 'rear_center' },
+  { suffix: 'Piscina Lateral 22×28m', plotWidth: 22, plotDepth: 28, stories: 1, style: 'tropical', modules: ['garagem', 'piscina', 'area_gourmet', 'lavandaria'], desc: 'Residência ampla térrea com piscina lateral esquerda e jardins livres.', typologyTag: 'T4', poolPosition: 'side_left' },
+  { suffix: 'Compacta Vertical 11×18m', plotWidth: 11, plotDepth: 18, stories: 3, style: 'livre', modules: ['garagem', 'terraco_lazer', 'escritorio_casa'], desc: 'Solução inteligente de 3 pisos para 4 quartos em terreno urbano compacto.', typologyTag: 'T4', poolPosition: 'rear_center' },
 ]);
 
 const ANEXO_RENDA = buildCategory('anexo_renda', 'casa_anexo', 'Casa + Anexo', [
@@ -457,6 +472,7 @@ export function instantiateProjectTemplate(template: CatalogProjectTemplate): Fl
     plotWidth: template.plotWidth,
     plotDepth: template.plotDepth,
     stories: template.stories,
+    poolPosition: template.poolPosition,
     title: template.title,
   });
   spec.savedProjectId = undefined;

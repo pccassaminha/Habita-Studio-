@@ -168,10 +168,35 @@ export function rearrangeFloorPlanRooms(
       }
     : undefined;
 
+  const basePoolPos = spec.poolPosition ?? 'rear_right';
+  const nextPoolPosition =
+    modeIdx === 0
+      ? basePoolPos === 'rear_right'
+        ? 'rear_left'
+        : basePoolPos === 'rear_left'
+          ? 'rear_right'
+          : basePoolPos === 'side_right'
+            ? 'side_left'
+            : basePoolPos === 'side_left'
+              ? 'side_right'
+              : 'rear_left'
+      : modeIdx === 1
+        ? basePoolPos === 'rear_center'
+          ? 'side_right'
+          : 'rear_center'
+        : basePoolPos === 'rear_right'
+          ? 'side_left'
+          : basePoolPos === 'rear_left'
+            ? 'side_right'
+            : basePoolPos === 'side_left'
+              ? 'rear_right'
+              : 'rear_left';
+
   return {
     label,
     spec: {
       ...spec,
+      poolPosition: nextPoolPosition,
       rooms,
       ...(openings ? { openings } : {}),
       ...(furniture ? { furniture } : {}),

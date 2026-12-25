@@ -442,17 +442,241 @@ export interface FloorPlanSpec {
   wallThicknessInt?: number;
   stories: number;
   hasPool: boolean;
+  /** Preferred pool placement inside real free yard (varied across models & layout flips) */
+  poolPosition?: PoolPosition;
   hasPergola: boolean;
   wallColor: string;
   roofColor: string;
   accentColor: string;
   memorial: string;
-  /** Honest architectural notes when a tight lot omits backyard or optional modules */
+  /** Honest architectural notes when a tight lot omits backyard/extras or adapts stories */
   fitNotes?: string[];
   rooms: RoomSpec[];
   openings?: OpeningSpec[];
   furniture?: FurnitureSpec[];
   electrical?: ElectricalPlanData;
+}
+
+export type PoolPosition = 'rear_right' | 'rear_left' | 'rear_center' | 'side_right' | 'side_left';
+
+export const POOL_POSITIONS: readonly PoolPosition[] = [
+  'rear_right',
+  'rear_left',
+  'rear_center',
+  'side_right',
+  'side_left',
+] as const;
+
+export interface PoolRect {
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  placement: PoolPosition;
+}
+
+/**
+ * Single source of truth for swimming pool placement in REAL meters across
+ * interactive 2D SVG, A3 technical PDF SVG, and the 3D maquette.
+ * Never overlaps rooms and returns null if real unoccupied yard is too small.
+ */
+export function computePoolRect(
+  spec: Pick<FloorPlanSpec, 'plotWidth' | 'plotDepth' | 'hasPool' | 'poolPosition'>,
+  rooms: RoomSpec[],
+): PoolRect | null {
+  if (!spec.hasPool) return null;
+  const maxZ = rooms.length > 0 ? Math.max(...rooms.map((r) => r.z + r.depth)) : 0;
+  const maxX = rooms.length > 0 ? Math.max(...rooms.map((r) => r.x + r.width)) : 0;
+  const minX = rooms.length > 0 ? Math.min(...rooms.map((r) => r.x)) : 0;
+  const rearYard = round2(Math.max(0, spec.plotDepth - maxZ));
+  const leftYard = round2(Math.max(0, minX));
+  const rightYard = round2(Math.max(0, spec.plotWidth - maxX));
+
+  const canRear = rearYard >= 1.9;
+  const canLeft = leftYard >= 2.1;
+  const canRight = rightYard >= 2.1;
+  if (!canRear && !canLeft && !canRight) return null;
+
+  const pref: PoolPosition = spec.poolPosition ?? 'rear_right';
+
+  const makeRear = (align: 'rear_right' | 'rear_left' | 'rear_center'): PoolRect => {
+    const width = round2(clamp(spec.plotWidth * 0.42, 2.6, 6.0));
+    const depth = round2(clamp(rearYard - 0.65, 1.35, 3.4));
+    const pad = 0.45;
+    const x =
+      align === 'rear_left'
+        ? pad
+        : align === 'rear_center'
+          ? round2((spec.plotWidth - width) / 2)
+          : round2(spec.plotWidth - width - pad);
+    const z = round2(maxZ + (rearYard - depth) / 2);
+    return { x: clamp(x, 0.25, Math.max(0.25, spec.plotWidth - width - 0.25)), z, width, depth, placement: align };
+  };
+
+  const makeSide = (side: 'side_left' | 'side_right'): PoolRect => {
+    const yard = side === 'side_left' ? leftYard : rightYard;
+    const width = round2(clamp(yard - 0.6, 1.5, 3.0));
+    const depth = round2(clamp(spec.plotDepth * 0.28, 3.0, 6.0));
+    const x =
+      side === 'side_left'
+        ? round2((leftYard - width) / 2)
+        : round2(maxX + (rightYard - width) / 2);
+    const z = round2(clamp(spec.plotDepth - depth - 0.6, 0.6, Math.max(0.6, spec.plotDepth - depth - 0.35)));
+    return { x, z, width, depth, placement: side };
+  };
+
+  if (pref === 'side_left') {
+    if (canLeft) return makeSide('side_left');
+    if (canRear) return makeRear('rear_left');
+    return makeSide('side_right');
+  }
+  if (pref === 'side_right') {
+    if (canRight) return makeSide('side_right');
+    if (canRear) return makeRear('rear_right');
+    return makeSide('side_left');
+  }
+  if (pref === 'rear_left') {
+    if (canRear) return makeRear('rear_left');
+    if (canLeft) return makeSide('side_left');
+    return makeSide('side_right');
+  }
+  if (pref === 'rear_center') {
+    if (canRear) return makeRear('rear_center');
+    if (canRight) return makeSide('side_right');
+    return makeSide('side_left');
+  }
+  if (canRear) return makeRear('rear_right');
+  if (canRight) return makeSide('side_right');
+  return makeSide('side_left');
+}
+
+function parsePtNumberToken(token: string): number | null {
+  const clean = token.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (/^\d+$/.test(clean)) return Number.parseInt(clean, 10);
+  const words: Record<string, number> = {
+    um: 1,
+    uma: 1,
+    dois: 2,
+    duas: 2,
+    tres: 3,
+    quatro: 4,
+    cinco: 5,
+    seis: 6,
+    sete: 7,
+    oito: 8,
+    nove: 9,
+    dez: 10,
+  };
+  return words[clean] ?? null;
+}
+
+function extractRequestedCount(text: string, nounRegex: RegExp): number | null {
+  const normalized = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const match = normalized.match(nounRegex);
+  if (!match) return null;
+  return parsePtNumberToken(match[1]);
+}
+
+function auditRealisticRequestsAndStories(params: {
+  archetype: BuildingArchetype;
+  buildingType: BuildingType;
+  w: number;
+  d: number;
+  requestedStories: number;
+  customExtras?: string;
+  modules: Set<ProjectModule>;
+}): { stories: number; notes: string[] } {
+  const notes: string[] = [];
+  const area = params.w * params.d;
+  let stories = params.requestedStories;
+  const extrasText = params.customExtras?.trim() ?? '';
+
+  // 1. Audit unrealistic counts in free-text customExtras (NEVER invent impossible quantities!)
+  if (extrasText) {
+    const reqGarages = extractRequestedCount(
+      extrasText,
+      /\b(\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s*(?:garagens|garagem|vagas|carro|carros)\b/,
+    );
+    if (reqGarages !== null) {
+      const maxGarages = area < 140 ? 1 : area < 280 ? 2 : area < 480 ? 3 : 4;
+      if (reqGarages > maxGarages) {
+        notes.push(
+          `Pedido de ${reqGarages} garagens/vagas é inviável no lote real de ${params.w}×${params.d}m (${area.toFixed(0)} m²): ajustado para no máximo ${maxGarages} vaga(s) real(is).`,
+        );
+      }
+    }
+
+    const reqPools = extractRequestedCount(
+      extrasText,
+      /\b(\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s*(?:piscinas|piscina)\b/,
+    );
+    if (reqPools !== null) {
+      const maxPools = area >= 520 ? 2 : 1;
+      if (reqPools > maxPools) {
+        notes.push(
+          `Pedido de ${reqPools} piscinas não cabe realisticamente em ${params.w}×${params.d}m (${area.toFixed(0)} m²): mantida no máximo ${maxPools} piscina real (quando há quintal livre).`,
+        );
+      }
+    }
+
+    const reqKitchens = extractRequestedCount(
+      extrasText,
+      /\b(\d+|um|uma|dois|duas|tres|quatro|cinco|seis)\s*(?:cozinhas|cozinha)\b/,
+    );
+    if (reqKitchens !== null && reqKitchens > 2 && params.buildingType === 'casa') {
+      notes.push(
+        `Pedido de ${reqKitchens} cozinhas em lote residencial de ${params.w}×${params.d}m foi limitado para preservar dimensões habitáveis reais.`,
+      );
+    }
+
+    const reqBedrooms = extractRequestedCount(
+      extrasText,
+      /\b(\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito)\s*(?:quartos|quarto|suites|suite)\b/,
+    );
+    const tMatch = extrasText.toLowerCase().match(/\bt([3-8])\b/);
+    const bedroomCount = Math.max(reqBedrooms ?? 0, tMatch ? Number.parseInt(tMatch[1], 10) : 0);
+    if (bedroomCount >= 4 && params.buildingType === 'casa' && stories === 1) {
+      const minSingleFloorArea = bedroomCount * 38;
+      if (area < minSingleFloorArea) {
+        const neededStories = area < minSingleFloorArea * 0.62 ? 3 : 2;
+        stories = Math.max(stories, neededStories);
+        notes.push(
+          `Terreno compacto (${params.w}×${params.d}m) para ${bedroomCount} quartos no térreo: adaptado automaticamente para ${getStoryLabel(stories)} para manter conforto e medidas reais.`,
+        );
+      }
+    }
+  }
+
+  // 2. Smart multi-story auto-adaptation when a small lot cannot comfortably hold the archetype on 1 floor
+  if (params.buildingType === 'casa' && stories === 1) {
+    const needsMulti =
+      (params.archetype === 'vivenda_t4' && area < 165) ||
+      (params.archetype === 'vivenda_t3' && area < 125) ||
+      (params.archetype === 'vivenda_t2' && area < 88);
+    if (needsMulti) {
+      stories = area < 82 && params.archetype === 'vivenda_t4' ? 3 : 2;
+      notes.push(
+        `Terreno compacto (${params.w}×${params.d}m) para ${ARCHETYPE_LABELS[params.archetype]} em 1 piso: adaptado automaticamente para ${getStoryLabel(stories)} (R/C + pisos superiores) para preservar dimensões reais.`,
+      );
+    }
+  }
+
+  // 3. Tiny lot garage realism note
+  if (params.modules.has('garagem') && (params.w < 7.0 || area < 84) && params.buildingType === 'casa') {
+    notes.push(
+      `Lote estreito (${params.w}×${params.d}m): a garagem foi dimensionada de forma compacta para não sufocar a sala e os quartos.`,
+    );
+  }
+
+  return { stories, notes };
+}
+
+function pickDefaultPoolPosition(seed: string): PoolPosition {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return POOL_POSITIONS[hash % POOL_POSITIONS.length];
 }
 
 export interface AreaBreakdown {
@@ -1483,6 +1707,7 @@ export function generateModularFloorPlan(params: {
   plotDepth: number;
   stories: number;
   hasPool?: boolean;
+  poolPosition?: PoolPosition;
   title?: string;
 }): FloorPlanSpec {
   const archetype: BuildingArchetype =
@@ -1503,9 +1728,19 @@ export function generateModularFloorPlan(params: {
 
   const w = clamp(Math.round(params.plotWidth * 10) / 10, 6, 60);
   const d = clamp(Math.round(params.plotDepth * 10) / 10, 8, 80);
-  const stories = clamp(Math.round(params.stories || 1), 1, 10);
+  const requestedStories = clamp(Math.round(params.stories || 1), 1, 10);
 
-  const fitNotes: string[] = [];
+  const smartAudit = auditRealisticRequestsAndStories({
+    archetype,
+    buildingType,
+    w,
+    d,
+    requestedStories,
+    customExtras: params.customExtras,
+    modules,
+  });
+  const stories = smartAudit.stories;
+  const fitNotes: string[] = [...smartAudit.notes];
   const wantShop = (modules.has('loja_anexa') || archetype === 'casa_loja') && buildingType === 'casa';
   const wantAnnex = (modules.has('anexo_alugar') || archetype === 'casa_anexo') && buildingType === 'casa';
   const wantFrontBand =
@@ -2415,6 +2650,9 @@ export function generateModularFloorPlan(params: {
     wallThicknessInt: WALL_INT_DEFAULT,
     stories,
     hasPool: realHasPool,
+    poolPosition:
+      params.poolPosition ??
+      pickDefaultPoolPosition(`${archetype}-${params.architecturalStyle ?? 'livre'}-${w}x${d}-${params.title ?? ''}`),
     hasPergola: buildingType === 'casa' || buildingType === 'restaurante',
     wallColor:
       buildingType === 'igreja'
@@ -3200,37 +3438,39 @@ export function buildEditableLayeredSvg(
     .join('\n    ');
 
   const maxRoomZ = rooms.length > 0 ? Math.max(...rooms.map((r) => r.z + r.depth)) : 0;
-  const maxRoomX = rooms.length > 0 ? Math.max(...rooms.map((r) => r.x + r.width)) : 0;
   const realRearYardM = round2(Math.max(0, spec.plotDepth - maxRoomZ));
-  const realRightYardM = round2(Math.max(0, spec.plotWidth - maxRoomX));
+  const poolRect = safeFloor === 0 ? computePoolRect(spec, rooms) : null;
 
-  const poolMarkup =
-    spec.hasPool && safeFloor === 0 && (realRearYardM >= 1.9 || realRightYardM >= 2.1)
-      ? (() => {
-          if (realRearYardM >= 1.9) {
-            const poolM_W = round2(clamp(spec.plotWidth * 0.42, 2.6, 6.0));
-            const poolM_D = round2(clamp(realRearYardM - 0.65, 1.35, 3.4));
-            const pw = poolM_W * scale;
-            const ph = poolM_D * scale;
-            const px = padX + (spec.plotWidth - poolM_W - 0.45) * scale;
-            const py = topPad + (maxRoomZ + (realRearYardM - poolM_D) / 2) * scale;
-            return `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${ph.toFixed(1)}" rx="5" fill="#4BA3B5" fill-opacity="0.72" stroke="#165B68" stroke-width="1.8" />
-            <text x="${(px + pw / 2).toFixed(1)}" y="${(py + ph / 2 + 3).toFixed(1)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="${clamp(ph * 0.22, 6.5, 9).toFixed(1)}" font-weight="700" fill="#0F3A44">PISCINA ${poolM_W.toFixed(1)}×${poolM_D.toFixed(1)}m</text>`;
-          }
-          const poolM_W = round2(clamp(realRightYardM - 0.6, 1.5, 3.0));
-          const poolM_D = round2(clamp(spec.plotDepth * 0.28, 3.0, 6.0));
-          const pw = poolM_W * scale;
-          const ph = poolM_D * scale;
-          const px = padX + (maxRoomX + (realRightYardM - poolM_W) / 2) * scale;
-          const py = topPad + (spec.plotDepth - poolM_D - 0.6) * scale;
-          return `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${ph.toFixed(1)}" rx="5" fill="#4BA3B5" fill-opacity="0.72" stroke="#165B68" stroke-width="1.8" />
-          <text x="${(px + pw / 2).toFixed(1)}" y="${(py + ph / 2 + 3).toFixed(1)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="8" font-weight="700" fill="#0F3A44">PISCINA</text>`;
-        })()
-      : '';
+  const poolMarkup = poolRect
+    ? (() => {
+        const px = padX + poolRect.x * scale;
+        const py = topPad + poolRect.z * scale;
+        const pw = poolRect.width * scale;
+        const ph = poolRect.depth * scale;
+        const isVertical = poolRect.placement === 'side_left' || poolRect.placement === 'side_right';
+        const labelText = isVertical
+          ? 'PISCINA'
+          : `PISCINA ${poolRect.width.toFixed(1)}×${poolRect.depth.toFixed(1)}m`;
+        const fs = isVertical ? clamp(pw * 0.2, 6, 8) : clamp(ph * 0.22, 6.5, 9);
+        return `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${ph.toFixed(1)}" rx="5" fill="#4BA3B5" fill-opacity="0.72" stroke="#165B68" stroke-width="1.8" />
+          <text x="${(px + pw / 2).toFixed(1)}" y="${(py + ph / 2 + 3).toFixed(1)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="${fs.toFixed(1)}" font-weight="700" fill="#0F3A44">${labelText}</text>`;
+      })()
+    : '';
+
+  const quintalLabelX =
+    poolRect && poolRect.placement === 'rear_left'
+      ? padX + plotPxW * 0.72
+      : poolRect && poolRect.placement === 'rear_right'
+        ? padX + plotPxW * 0.28
+        : padX + plotPxW / 2;
+  const quintalLabelY =
+    poolRect && poolRect.placement === 'rear_center'
+      ? topPad + (maxRoomZ + 0.28) * scale + 3
+      : topPad + (maxRoomZ + realRearYardM / 2) * scale + 3;
 
   const rearYardBanner =
     realRearYardM >= 1.5 && safeFloor === 0
-      ? `<text x="${(padX + (spec.hasPool ? plotPxW * 0.28 : plotPxW / 2)).toFixed(1)}" y="${(topPad + (maxRoomZ + realRearYardM / 2) * scale + 3).toFixed(1)}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="${clamp(realRearYardM * scale * 0.22, 7.2, 9.2).toFixed(1)}" font-weight="600" fill="#4B6656">QUINTAL ${spec.plotWidth.toFixed(1)}×${realRearYardM.toFixed(1)}m (${(spec.plotWidth * realRearYardM).toFixed(1)} m²)</text>`
+      ? `<text x="${quintalLabelX.toFixed(1)}" y="${quintalLabelY.toFixed(1)}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="${clamp(realRearYardM * scale * 0.22, 7.2, 9.2).toFixed(1)}" font-weight="600" fill="#4B6656">QUINTAL ${spec.plotWidth.toFixed(1)}×${realRearYardM.toFixed(1)}m (${(spec.plotWidth * realRearYardM).toFixed(1)} m²)</text>`
       : '';
 
   const rearBoundaryLabel =
@@ -3407,29 +3647,21 @@ export function buildTechnicalA3Svg(
   const recuoEsq = Math.max(0, round2(minX));
   const recuoDir = Math.max(0, round2(spec.plotWidth - maxX));
 
-  const poolSvg =
-    spec.hasPool && safeFloor === 0 && (recuoFundo >= 1.9 || recuoDir >= 2.1)
-      ? (() => {
-          if (recuoFundo >= 1.9) {
-            const poolM_W = round2(clamp(spec.plotWidth * 0.42, 2.6, 6.0));
-            const poolM_D = round2(clamp(recuoFundo - 0.65, 1.35, 3.4));
-            const pw = poolM_W * scale;
-            const ph = poolM_D * scale;
-            const px = originX + (spec.plotWidth - poolM_W - 0.45) * scale;
-            const py = originY + (maxZ + (recuoFundo - poolM_D) / 2) * scale;
-            return `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${ph.toFixed(1)}" fill="#E1F0F4" stroke="#165B68" stroke-width="2" />
-              <text x="${(px + pw / 2).toFixed(1)}" y="${(py + ph / 2 + 4).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#165B68">PISCINA ${poolM_W.toFixed(1)}×${poolM_D.toFixed(1)}m</text>`;
-          }
-          const poolM_W = round2(clamp(recuoDir - 0.6, 1.5, 3.0));
-          const poolM_D = round2(clamp(spec.plotDepth * 0.28, 3.0, 6.0));
-          const pw = poolM_W * scale;
-          const ph = poolM_D * scale;
-          const px = originX + (maxX + (recuoDir - poolM_W) / 2) * scale;
-          const py = originY + (spec.plotDepth - poolM_D - 0.6) * scale;
-          return `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${ph.toFixed(1)}" fill="#E1F0F4" stroke="#165B68" stroke-width="2" />
-            <text x="${(px + pw / 2).toFixed(1)}" y="${(py + ph / 2 + 4).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#165B68">PISCINA</text>`;
-        })()
-      : '';
+  const a3PoolRect = safeFloor === 0 ? computePoolRect(spec, rooms) : null;
+  const poolSvg = a3PoolRect
+    ? (() => {
+        const px = originX + a3PoolRect.x * scale;
+        const py = originY + a3PoolRect.z * scale;
+        const pw = a3PoolRect.width * scale;
+        const ph = a3PoolRect.depth * scale;
+        const isVertical = a3PoolRect.placement === 'side_left' || a3PoolRect.placement === 'side_right';
+        const label = isVertical
+          ? 'PISCINA'
+          : `PISCINA ${a3PoolRect.width.toFixed(1)}×${a3PoolRect.depth.toFixed(1)}m`;
+        return `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${ph.toFixed(1)}" fill="#E1F0F4" stroke="#165B68" stroke-width="2" />
+          <text x="${(px + pw / 2).toFixed(1)}" y="${(py + ph / 2 + 4).toFixed(1)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#165B68">${label}</text>`;
+      })()
+    : '';
 
   // Dimension lines around lot & construction + Exterior Setbacks (Recuos) + Partial Chain Dimensions
   const dimTopY = originY - 38;

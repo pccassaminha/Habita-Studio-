@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   ARCHITECTURAL_STYLE_PALETTES,
+  computePoolRect,
   generateDefaultFurniture,
   getEffectiveOpenings,
   getFloorRooms,
@@ -2307,27 +2308,30 @@ export function buildArchitecturalMaquette(
 
   root.add(roofGroup);
 
-  // 4. Swimming pool + warm timber sundeck & loungers (inspired by luxury villa references)
+  // 4. Swimming pool + warm timber sundeck & loungers (synced with 2D & PDF via computePoolRect!)
   let poolWaterMesh: THREE.Mesh | null = null;
-  if (spec.hasPool) {
-    const poolW = Math.min(0.18, plotW * 0.2);
-    const poolD = Math.min(0.28, plotD * 0.24);
-    const poolX = plotW / 2 - poolW / 2 - 0.03;
-    const poolZ = plotD / 2 - poolD / 2 - 0.03;
+  const poolRect = computePoolRect(spec, getFloorRooms(spec, 0));
+  if (poolRect) {
+    const poolW = Math.max(0.08, poolRect.width * scale);
+    const poolD = Math.max(0.08, poolRect.depth * scale);
+    const poolX = toLocalX(poolRect.x + poolRect.width / 2);
+    const poolZ = toLocalZ(poolRect.z + poolRect.depth / 2);
+    const deckOnLeft = poolRect.placement !== 'rear_left' && poolRect.placement !== 'side_left';
+    const deckOffsetSign = deckOnLeft ? -1 : 1;
 
     // Warm timber sundeck apron beside pool
-    const deckW = poolW + 0.09;
-    const deckD = poolD + 0.09;
+    const deckW = poolW + 0.08;
+    const deckD = poolD + 0.08;
     const deck = new THREE.Mesh(
       new THREE.BoxGeometry(deckW, 0.015, deckD),
       collarMat,
     );
-    deck.position.set(poolX - 0.024, 0.021, poolZ - 0.018);
+    deck.position.set(poolX + deckOffsetSign * 0.022, 0.021, poolZ - 0.014);
     deck.receiveShadow = castShadow;
     root.add(deck);
 
     const poolBorder = new THREE.Mesh(
-      new THREE.BoxGeometry(poolW + 0.026, 0.02, poolD + 0.026),
+      new THREE.BoxGeometry(poolW + 0.024, 0.02, poolD + 0.024),
       new THREE.MeshStandardMaterial({ color: 0xd4c7b4, roughness: 0.58 }),
     );
     poolBorder.position.set(poolX, 0.025, poolZ);
@@ -2348,15 +2352,17 @@ export function buildArchitecturalMaquette(
     poolWaterMesh.position.set(poolX, 0.037, poolZ);
     root.add(poolWaterMesh);
 
-    // Pair of timber-framed sun loungers with warm terracotta/sand cushions on deck
+    // Pair of timber-framed sun loungers placed on the free deck side
     const loungerFrameMat = new THREE.MeshStandardMaterial({ color: 0x6b4528, roughness: 0.65 });
     const loungerPadMat = new THREE.MeshStandardMaterial({ color: 0xc98b5b, roughness: 0.86 });
-    for (const lz of [-0.042, 0.038]) {
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.006, 0.024), loungerFrameMat);
-      frame.position.set(poolX - poolW / 2 - 0.042, 0.031, poolZ + lz);
+    const loungerX = poolX + deckOffsetSign * (poolW / 2 + 0.034);
+    for (const lz of [-0.034, 0.032]) {
+      if (Math.abs(loungerX) > plotW / 2 - 0.03) continue;
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.006, 0.022), loungerFrameMat);
+      frame.position.set(loungerX, 0.031, poolZ + lz);
       root.add(frame);
-      const pad = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.0045, 0.02), loungerPadMat);
-      pad.position.set(poolX - poolW / 2 - 0.042, 0.036, poolZ + lz);
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.0045, 0.018), loungerPadMat);
+      pad.position.set(loungerX, 0.036, poolZ + lz);
       root.add(pad);
     }
   }
