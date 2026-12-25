@@ -1191,6 +1191,26 @@ export class IsoPreviewCanvas {
         this.addArchBox(items, fx, yBase + 0.52, fz, fw * 0.78, 0.06, fd * 0.74, { topColor: '#43BDD0', wallColor: '#1E7E8F' }, originX, originY, scale);
         break;
       }
+      case 'cinema_tela': {
+        this.addArchBox(items, fx, yBase, fz + fd * 0.08, fw * 0.9, 0.42, fd * 0.85, { topColor: '#694326', wallColor: '#4E311B' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase + 0.42, fz - fd * 0.25, fw, 1.45, Math.max(0.14, fd * 0.3), { topColor: '#1F2C38', wallColor: '#2A638C' }, originX, originY, scale);
+        break;
+      }
+      case 'esteira_gym': {
+        this.addArchBox(items, fx, yBase, fz, fw * 0.88, 0.24, fd * 0.92, { topColor: '#262C33', wallColor: '#1B2026' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase + 0.24, fz - fd * 0.34, fw * 0.82, 0.95, Math.max(0.18, fd * 0.16), { topColor: '#3D4852', wallColor: '#232B33' }, originX, originY, scale);
+        break;
+      }
+      case 'piano': {
+        this.addArchBox(items, fx, yBase, fz - fd * 0.06, fw * 0.92, 0.88, fd * 0.82, { topColor: '#1C2026', wallColor: '#101317' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase + 0.62, fz + fd * 0.38, fw * 0.78, 0.12, fd * 0.16, { topColor: '#F5F2EA', wallColor: '#C8C1B4' }, originX, originY, scale);
+        break;
+      }
+      case 'mesa_bilhar': {
+        this.addArchBox(items, fx, yBase, fz, fw, 0.74, fd, { topColor: '#7A502F', wallColor: '#56361E' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase + 0.74, fz, fw * 0.86, 0.08, fd * 0.82, { topColor: '#138260', wallColor: '#0C5C44' }, originX, originY, scale);
+        break;
+      }
       case 'banco_igreja':
       case 'altar': {
         this.addArchBox(items, fx, yBase, fz, fw, 0.56, fd, { topColor: '#8A5D36', wallColor: '#684324' }, originX, originY, scale);

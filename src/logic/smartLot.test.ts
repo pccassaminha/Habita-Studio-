@@ -6,6 +6,7 @@ import {
   buildTechnicalA3Svg,
   computePoolRect,
   generateModularFloorPlan,
+  getFloorRooms,
 } from './floorplan.ts';
 import { rearrangeFloorPlanRooms } from './layoutVariation.ts';
 import {
@@ -169,3 +170,104 @@ test('places jacuzzi inside spacious bedroom without overlap and enforces realis
   });
   assert.ok(filtered.length >= 4, `Expected at least 4 catalog jacuzzi templates, got ${filtered.length}`);
 });
+
+test('mansao generates zero-overlap luxury ground and upper floors with luxury furniture and smart lot adaptation', () => {
+  const mansion = generateModularFloorPlan({
+    archetype: 'mansao',
+    architecturalStyle: 'dubai',
+    modules: [
+      'garagem',
+      'piscina',
+      'jacuzzi',
+      'cinema',
+      'academia',
+      'spa_sauna',
+      'adega',
+      'brinquedoteca',
+      'elevador',
+      'terraco_lazer',
+      'varanda',
+    ],
+    plotWidth: 26,
+    plotDepth: 38,
+    stories: 3,
+    poolPosition: 'rear_center',
+  });
+
+  assert.equal(mansion.archetype, 'mansao');
+  assert.equal(mansion.buildingType, 'casa');
+  assert.equal(mansion.hasPool, true);
+  assert.ok(mansion.rooms.length >= 10, `Expected spacious mansion ground floor to have >= 10 rooms, got ${mansion.rooms.length}`);
+
+  // Zero overlap between ground floor rooms
+  for (let i = 0; i < mansion.rooms.length; i++) {
+    for (let j = i + 1; j < mansion.rooms.length; j++) {
+      const a = mansion.rooms[i];
+      const b = mansion.rooms[j];
+      const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+      const overlapZ = Math.min(a.z + a.depth, b.z + b.depth) - Math.max(a.z, b.z);
+      assert.ok(
+        !(overlapX > 0.05 && overlapZ > 0.05),
+        `Rooms overlap on mansion ground floor: ${a.name} & ${b.name} (${overlapX.toFixed(2)}×${overlapZ.toFixed(2)})`,
+      );
+    }
+  }
+
+  // Luxury rooms and furniture present
+  const names = mansion.rooms.map((r) => r.name.toLowerCase()).join(' | ');
+  assert.match(names, /porte-coch|hall/);
+  assert.match(names, /garagem/);
+  assert.match(names, /living duplo/);
+  assert.match(names, /adega/);
+  assert.match(names, /master/);
+
+  const furnKinds = new Set((mansion.furniture ?? []).map((f) => f.kind));
+  assert.ok(furnKinds.has('piano'), 'Expected grand piano in spacious mansion living duplo');
+  assert.ok(furnKinds.has('jacuzzi'), 'Expected jacuzzi in mansion suite/spa');
+
+  // Verify upper floor (1º Andar) & rooftop (2º Andar) rooms exist cleanly
+  const f1Rooms = getFloorRooms(mansion, 1);
+  const f2Rooms = getFloorRooms(mansion, 2);
+  assert.ok(f1Rooms.length >= 4, `Expected mansion 1º Andar to include luxury rooms, got ${f1Rooms.length}`);
+  assert.ok(f2Rooms.length >= 3, `Expected mansion 2º Andar to include rooftop sky rooms, got ${f2Rooms.length}`);
+
+  // Smart lot auto-adaptation on compact mansion plot
+  const compactMansion = generateModularFloorPlan({
+    archetype: 'mansao',
+    plotWidth: 12,
+    plotDepth: 13,
+    stories: 1,
+    modules: ['garagem', 'piscina', 'cinema', 'elevador'],
+  });
+  assert.ok(
+    compactMansion.stories >= 2,
+    `Expected compact 12x13 mansion to auto-adapt to >= 2 stories, got ${compactMansion.stories}`,
+  );
+  assert.ok((compactMansion.fitNotes ?? []).some((n) => n.includes('adaptado automaticamente')));
+
+  // Catalog Mansões templates & filters
+  const mansoes = filterProjectTemplates(DEFAULT_PROJECT_TEMPLATES, {
+    category: 'mansao',
+    query: '',
+  });
+  assert.ok(mansoes.length >= 12, `Expected >= 12 Mansões templates, got ${mansoes.length}`);
+
+  const poolPositions = new Set(mansoes.map((t) => instantiateProjectTemplate(t).poolPosition));
+  for (const pos of POOL_POSITIONS) {
+    assert.ok(poolPositions.has(pos), `Expected Mansões catalog to vary poolPosition across ${pos}`);
+  }
+
+  const byCinema = filterProjectTemplates(DEFAULT_PROJECT_TEMPLATES, {
+    category: 'all',
+    feature: 'cinema',
+    query: '',
+  });
+  assert.ok(byCinema.length >= 6, `Expected >= 6 cinema templates, got ${byCinema.length}`);
+
+  const byTypo = filterProjectTemplates(DEFAULT_PROJECT_TEMPLATES, {
+    category: 'all',
+    query: 'massoes',
+  });
+  assert.ok(byTypo.length >= 12, `Expected forgiving 'massoes' search to return mansions, got ${byTypo.length}`);
+});
+

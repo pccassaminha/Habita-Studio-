@@ -7,6 +7,7 @@ export type BuildingArchetype =
   | 'vivenda_t2'
   | 'vivenda_t3'
   | 'vivenda_t4'
+  | 'mansao'
   | 'casa_compacta'
   | 'casa_anexo'
   | 'casa_loja'
@@ -25,7 +26,13 @@ export type ProjectModule =
   | 'patio_interno'
   | 'escritorio_casa'
   | 'lavandaria'
-  | 'jacuzzi';
+  | 'jacuzzi'
+  | 'cinema'
+  | 'academia'
+  | 'spa_sauna'
+  | 'adega'
+  | 'brinquedoteca'
+  | 'elevador';
 
 export type ArchitecturalStyle =
   | 'livre'
@@ -74,7 +81,11 @@ export type FurnitureKind =
   | 'banco_igreja'
   | 'altar'
   | 'guarda_roupa'
-  | 'jacuzzi';
+  | 'jacuzzi'
+  | 'cinema_tela'
+  | 'esteira_gym'
+  | 'piano'
+  | 'mesa_bilhar';
 
 export const BUILDING_TYPE_LABELS: Record<BuildingType, string> = {
   casa: 'Casa Residencial',
@@ -88,6 +99,7 @@ export const ARCHETYPE_LABELS: Record<BuildingArchetype, string> = {
   vivenda_t2: 'Vivenda Familiar T2',
   vivenda_t3: 'Vivenda Familiar T3',
   vivenda_t4: 'Vivenda Familiar T4',
+  mansao: 'Mansão de Alto Padrão',
   casa_compacta: 'Casa Compacta (Terreno Pequeno)',
   casa_anexo: 'Casa + Anexo para Alugar (T0/T1)',
   casa_loja: 'Casa + Lojinha / Farmácia',
@@ -100,6 +112,7 @@ export const ARCHETYPE_DESCRIPTIONS: Record<BuildingArchetype, string> = {
   vivenda_t2: 'Sala, cozinha, suíte master com closet, quarto, WC e garagem.',
   vivenda_t3: 'Três quartos (1 suíte master), sala ampla, cozinha e varanda.',
   vivenda_t4: 'Quatro quartos para família grande com área social integrada.',
+  mansao: 'Porte-cochère, garagem dupla, living duplo, cinema, ginásio, spa/sauna, adega e suítes com closet e jacuzzi.',
   casa_compacta: 'Otimizada para lotes pequenos (ex.: 7×10m a 10×14m) sem desperdício.',
   casa_anexo: 'Casa principal na frente + anexo independente no fundo para renda.',
   casa_loja: 'Lojinha ou farmácia com porta para rua + residência privada atrás.',
@@ -112,6 +125,7 @@ export const ARCHETYPE_TO_BUILDING_TYPE: Record<BuildingArchetype, BuildingType>
   vivenda_t2: 'casa',
   vivenda_t3: 'casa',
   vivenda_t4: 'casa',
+  mansao: 'casa',
   casa_compacta: 'casa',
   casa_anexo: 'casa',
   casa_loja: 'casa',
@@ -132,6 +146,12 @@ export const MODULE_LABELS: Record<ProjectModule, string> = {
   escritorio_casa: 'Escritório / Estudo',
   lavandaria: 'Lavandaria',
   jacuzzi: 'Jacuzzi na Suíte',
+  cinema: 'Cinema Privativo',
+  academia: 'Ginásio / Academia',
+  spa_sauna: 'Spa / Sauna',
+  adega: 'Adega & Bar',
+  brinquedoteca: 'Sala de Jogos',
+  elevador: 'Elevador',
 };
 
 export const ARCHITECTURAL_STYLE_LABELS: Record<ArchitecturalStyle, string> = {
@@ -382,6 +402,10 @@ export const FURNITURE_CATALOG: Record<
   altar: { label: 'Mesa Altar', width: 2.2, depth: 1.0, fill: '#D5BE9A', stroke: '#6E5A3E' },
   guarda_roupa: { label: 'Guarda-roupa', width: 1.8, depth: 0.6, fill: '#D8D1C4', stroke: '#5C646B' },
   jacuzzi: { label: 'Jacuzzi', width: 1.55, depth: 1.2, fill: '#CBEBF2', stroke: '#165B68' },
+  cinema_tela: { label: 'Home Theater / Tela', width: 2.6, depth: 0.45, fill: '#2D3640', stroke: '#1D232A' },
+  esteira_gym: { label: 'Estação Ginásio', width: 1.2, depth: 1.85, fill: '#CFD6DC', stroke: '#3B444E' },
+  piano: { label: 'Piano de Cauda', width: 1.65, depth: 1.45, fill: '#2A2D34', stroke: '#111418' },
+  mesa_bilhar: { label: 'Mesa de Bilhar', width: 2.2, depth: 1.25, fill: '#2C7A5B', stroke: '#5B4028' },
 };
 
 export interface RoomSpec {
@@ -594,16 +618,59 @@ function auditRealisticRequestsAndStories(params: {
   const area = params.w * params.d;
   let stories = params.requestedStories;
   const extrasText = params.customExtras?.trim() ?? '';
-  let maxJacuzzis = params.modules.has('jacuzzi') ? 1 : 0;
+  let maxJacuzzis = params.modules.has('jacuzzi')
+    ? params.archetype === 'mansao'
+      ? 2
+      : 1
+    : 0;
 
-  // 1. Audit unrealistic counts in free-text customExtras (NEVER invent impossible quantities!)
+  // 1. Audit unrealistic counts & detect luxury keywords in free-text customExtras
   if (extrasText) {
+    const normExtras = extrasText
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    if (/\b(?:cinema|home\s*theater|sala\s*de\s*cinema)\b/.test(normExtras)) {
+      params.modules.add('cinema');
+    }
+    if (/\b(?:academia|ginasio|gym|fitness|musculacao)\b/.test(normExtras)) {
+      params.modules.add('academia');
+    }
+    if (/\b(?:sauna|spa|vapor|wellness)\b/.test(normExtras)) {
+      params.modules.add('spa_sauna');
+    }
+    if (/\b(?:adega|bar\s*lounge|wine|garrafeira)\b/.test(normExtras)) {
+      params.modules.add('adega');
+    }
+    if (/\b(?:bilhar|sinuca|sala\s*de\s*jogos|brinquedoteca|games)\b/.test(normExtras)) {
+      params.modules.add('brinquedoteca');
+    }
+    if (/\b(?:elevador|ascensor)\b/.test(normExtras)) {
+      params.modules.add('elevador');
+    }
+
     const reqGarages = extractRequestedCount(
       extrasText,
       /\b(\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s*(?:garagens|garagem|vagas|carro|carros)\b/,
     );
     if (reqGarages !== null) {
-      const maxGarages = area < 140 ? 1 : area < 280 ? 2 : area < 480 ? 3 : 4;
+      const maxGarages =
+        params.archetype === 'mansao'
+          ? area < 260
+            ? 2
+            : area < 500
+              ? 3
+              : area < 850
+                ? 4
+                : 6
+          : area < 140
+            ? 1
+            : area < 280
+              ? 2
+              : area < 480
+                ? 3
+                : 4;
       if (reqGarages > maxGarages) {
         notes.push(
           `Pedido de ${reqGarages} garagens/vagas é inviável no lote real de ${params.w}×${params.d}m (${area.toFixed(0)} m²): ajustado para no máximo ${maxGarages} vaga(s) real(is).`,
@@ -634,12 +701,14 @@ function auditRealisticRequestsAndStories(params: {
     if (mentionsJacuzzi || reqJacuzzis !== null) {
       params.modules.add('jacuzzi');
       const allowedMax =
-        params.archetype === 'vivenda_t4' || params.archetype === 'vivenda_t3'
-          ? 2
-          : params.buildingType === 'casa'
-            ? 1
-            : 0;
-      const wanted = Math.max(1, reqJacuzzis ?? 1);
+        params.archetype === 'mansao'
+          ? 3
+          : params.archetype === 'vivenda_t4' || params.archetype === 'vivenda_t3'
+            ? 2
+            : params.buildingType === 'casa'
+              ? 1
+              : 0;
+      const wanted = Math.max(1, reqJacuzzis ?? (params.archetype === 'mansao' ? 2 : 1));
       maxJacuzzis = Math.min(wanted, allowedMax);
       if (reqJacuzzis !== null && reqJacuzzis > allowedMax) {
         notes.push(
@@ -681,11 +750,19 @@ function auditRealisticRequestsAndStories(params: {
   // 2. Smart multi-story auto-adaptation when a small lot cannot comfortably hold the archetype on 1 floor
   if (params.buildingType === 'casa' && stories === 1) {
     const needsMulti =
+      (params.archetype === 'mansao' && area < 340) ||
       (params.archetype === 'vivenda_t4' && area < 165) ||
       (params.archetype === 'vivenda_t3' && area < 125) ||
       (params.archetype === 'vivenda_t2' && area < 88);
     if (needsMulti) {
-      stories = area < 82 && params.archetype === 'vivenda_t4' ? 3 : 2;
+      stories =
+        params.archetype === 'mansao'
+          ? area < 170
+            ? 3
+            : 2
+          : area < 82 && params.archetype === 'vivenda_t4'
+            ? 3
+            : 2;
       notes.push(
         `Terreno compacto (${params.w}×${params.d}m) para ${ARCHETYPE_LABELS[params.archetype]} em 1 piso: adaptado automaticamente para ${getStoryLabel(stories)} (R/C + pisos superiores) para preservar dimensões reais.`,
       );
@@ -798,6 +875,117 @@ export function getFloorRooms(spec: FloorPlanSpec, floorIndex: number): RoomSpec
   let bedroomCounter = 1;
   let bathCounter = 1;
   return sourceRooms.map((room, idx) => {
+    if (spec.archetype === 'mansao') {
+      const isRooftop = floorIndex >= 2;
+      const lowerName = room.name.toLowerCase();
+      if (room.id === 'elevador') {
+        return { ...room, name: `Elevador (${floorIndex}º)` };
+      }
+      if (room.kind === 'garage') {
+        return {
+          ...room,
+          name: isRooftop ? `Solário Panorâmico (${floorIndex}º)` : `Terraço Panorâmico (${floorIndex}º)`,
+          kind: 'terrace',
+          floorColor: '#E8DFCF',
+        };
+      }
+      if (room.kind === 'terrace') {
+        return {
+          ...room,
+          name: isRooftop ? `Rooftop Lounge (${floorIndex}º)` : `Varanda Panorâmica (${floorIndex}º)`,
+          kind: 'terrace',
+          floorColor: '#E6D9C7',
+        };
+      }
+      if (room.kind === 'corridor') {
+        return { ...room, name: `Galeria Superior (${floorIndex}º)` };
+      }
+      if (room.kind === 'bath') {
+        return { ...room, name: `${room.name} (${floorIndex}º)` };
+      }
+      if (room.kind === 'closet') {
+        return { ...room, name: `Closet Master (${floorIndex}º)` };
+      }
+      if (room.id === 'sala' || room.kind === 'living') {
+        return {
+          ...room,
+          name: isRooftop ? `Sky Lounge & Bar (${floorIndex}º)` : `Mezanino / Sala Íntima (${floorIndex}º)`,
+          kind: 'living',
+          floorColor: '#EDE4D4',
+        };
+      }
+      if (room.id === 'jantar' || room.kind === 'dining') {
+        return {
+          ...room,
+          name: isRooftop ? `Sala de Jogos Sky (${floorIndex}º)` : `Biblioteca / Home Office (${floorIndex}º)`,
+          kind: isRooftop ? 'living' : 'office',
+          floorColor: '#E6E2D8',
+        };
+      }
+      if (room.id === 'cozinha' || room.kind === 'kitchen') {
+        return {
+          ...room,
+          name: isRooftop ? `Copa Gourmet Sky (${floorIndex}º)` : `Sala de Estudo / Lounge (${floorIndex}º)`,
+          kind: isRooftop ? 'kitchen' : 'office',
+          floorColor: '#ECE7DC',
+        };
+      }
+      if (room.id === 'adega' || lowerName.includes('adega')) {
+        return {
+          ...room,
+          name: `Rouparia / Apoio (${floorIndex}º)`,
+          kind: 'storage',
+          floorColor: '#E9E6DE',
+        };
+      }
+      if (room.id === 'cinema' || lowerName.includes('cinema')) {
+        return {
+          ...room,
+          name: isRooftop ? `Mirante Lounge (${floorIndex}º)` : `Home Theater VIP (${floorIndex}º)`,
+          kind: 'living',
+          floorColor: '#DDE0E5',
+        };
+      }
+      if (room.id === 'academia' || lowerName.includes('ginásio') || lowerName.includes('academia')) {
+        return {
+          ...room,
+          name: isRooftop ? `Yoga & Wellness (${floorIndex}º)` : `Ginásio / Fitness (${floorIndex}º)`,
+          kind: 'office',
+          floorColor: '#E2E9EB',
+        };
+      }
+      if (room.id === 'spa_sauna' || lowerName.includes('sauna') || lowerName.includes('spa')) {
+        return {
+          ...room,
+          name: `Suíte Spa (${floorIndex}º)`,
+          kind: 'bedroom',
+          floorColor: '#E0ECEB',
+        };
+      }
+      if (room.id === 'brinquedoteca' || lowerName.includes('jogos')) {
+        return {
+          ...room,
+          name: `Sala de Jogos (${floorIndex}º)`,
+          kind: 'living',
+          floorColor: '#E8E3D9',
+        };
+      }
+      if (room.kind === 'bedroom') {
+        const label =
+          lowerName.includes('master') || room.id === 'suite'
+            ? isRooftop
+              ? 'Suíte Presidencial Sky'
+              : 'Suíte Master Presidencial'
+            : `Suíte Júnior ${bedroomCounter++}`;
+        return {
+          ...room,
+          name: `${label} (${floorIndex}º)`,
+          kind: 'bedroom',
+          floorColor: '#EFE4CC',
+        };
+      }
+      return { ...room, name: `${room.name} (${floorIndex}º)` };
+    }
     if (spec.buildingType === 'casa') {
       const isCompactDuplex = spec.archetype === 'casa_compacta';
       if (room.kind === 'garage') {
@@ -1689,9 +1877,32 @@ export function generateDefaultFurniture(rooms: RoomSpec[], floorIndex = 0): Fur
   };
 
   for (const room of rooms) {
-    if (room.kind === 'living') {
-      pushFitted(room, 'sofa', 'sofa', 0.28, 0.34, 0, 0.9, 0.9);
-      pushFitted(room, 'mesa', 'mesa_jantar', 0.72, 0.72, 0, 0.85, 0.85);
+    const rName = room.name.toLowerCase();
+    const rId = room.id.toLowerCase();
+    if (rId === 'elevador' || rName.includes('elevador')) {
+      continue;
+    }
+    if (rId === 'cinema' || rName.includes('cinema') || rName.includes('home theater')) {
+      pushFitted(room, 'tela', 'cinema_tela', 0.5, 0.2, 0, 0.95, 0.9);
+      pushFitted(room, 'sofa', 'sofa', 0.5, 0.68, 0, 0.95, 0.9);
+    } else if (rId === 'academia' || rName.includes('ginásio') || rName.includes('academia') || rName.includes('fitness')) {
+      pushFitted(room, 'gym1', 'esteira_gym', 0.32, 0.48, 0, 0.88, 0.88);
+      if (room.width >= 3.2) {
+        pushFitted(room, 'gym2', 'esteira_gym', 0.72, 0.48, 0, 0.82, 0.82);
+      }
+    } else if (rId === 'brinquedoteca' || rName.includes('sala de jogos') || rName.includes('bilhar')) {
+      pushFitted(room, 'bilhar', 'mesa_bilhar', 0.5, 0.52, 0, 0.92, 0.92);
+    } else if (rId === 'spa_sauna' || rName.includes('sauna') || rName.includes('spa')) {
+      pushFitted(room, 'spa_jcz', 'jacuzzi', 0.5, 0.48, 0, 0.92, 0.9);
+    } else if (rId === 'adega' || rName.includes('adega')) {
+      pushFitted(room, 'bar', 'balcao_loja', 0.5, 0.42, 0, 0.9, 0.85);
+    } else if (room.kind === 'living') {
+      pushFitted(room, 'sofa', 'sofa', 0.28, 0.36, 0, 0.9, 0.9);
+      if (rName.includes('duplo') && room.width >= 5.2 && room.depth >= 4.2) {
+        pushFitted(room, 'piano', 'piano', 0.76, 0.36, 0, 0.9, 0.9);
+      } else {
+        pushFitted(room, 'mesa', 'mesa_jantar', 0.72, 0.72, 0, 0.85, 0.85);
+      }
     } else if (room.kind === 'bedroom') {
       pushFitted(room, 'cama', 'cama_casal', 0.5, 0.34, 0, 0.92, 0.88);
       if (room.width >= 3.0) {
@@ -1904,7 +2115,8 @@ export function generateModularFloorPlan(params: {
       modules.has('garagem') ||
       archetype === 'vivenda_t2' ||
       archetype === 'vivenda_t3' ||
-      archetype === 'vivenda_t4');
+      archetype === 'vivenda_t4' ||
+      archetype === 'mansao');
 
   // Rigorous architectural footprint bounds (minimum habitable & maximum realistic proportions — NEVER fictitious!)
   const archBounds: Record<
@@ -1917,6 +2129,7 @@ export function generateModularFloorPlan(params: {
     casa_anexo: { minW: 7.6, minD: 8.8, maxW: 14.0, maxD: 15.0 },
     vivenda_t3: { minW: 8.4, minD: 10.6, maxW: 16.0, maxD: 18.2 },
     vivenda_t4: { minW: 9.0, minD: 12.2, maxW: 18.0, maxD: 20.8 },
+    mansao: { minW: 12.0, minD: 15.0, maxW: 30.0, maxD: 36.0 },
     escritorio: { minW: 8.0, minD: 9.0, maxW: 26.0, maxD: 26.0 },
     restaurante: { minW: 8.0, minD: 9.0, maxW: 24.0, maxD: 22.0 },
     igreja: { minW: 10.0, minD: 13.5, maxW: 34.0, maxD: 46.0 },
@@ -2238,6 +2451,172 @@ export function generateModularFloorPlan(params: {
       { id: 'despensa', name: 'Despensa', x: round2(mx + cozW), z: round2(curZ + salaoD), width: despW, depth: backD, kind: 'storage', floorColor: '#E4E0D8' },
       { id: 'wc', name: 'WC Clientes', x: round2(mx + cozW + despW), z: round2(curZ + salaoD), width: wcW, depth: backD, kind: 'bath', floorColor: '#D6E2E3' },
     );
+  } else if (archetype === 'mansao') {
+    // Grand Mansion layout: Porte-Cochère + Double/Triple Garage | Social Wing | Grand Central Gallery (with optional Elevator + Lavabo) | Suites & Wellness Wing
+    const hasGarageBand = availD >= 10.0;
+    if (hasGarageBand) {
+      const bandD = round2(clamp(availD * 0.21, 3.0, 4.8));
+      const porteW = round2(innerW * 0.56);
+      const garW = round2(innerW - porteW);
+      const carLabel = innerW >= 20 ? 'Garagem Tripla' : 'Garagem Dupla';
+      rooms.push(
+        { id: 'varanda', name: 'Porte-Cochère / Hall', x: mx, z: curZ, width: porteW, depth: bandD, kind: 'terrace', floorColor: '#E8DDCC' },
+        { id: 'garagem', name: carLabel, x: round2(mx + porteW), z: curZ, width: garW, depth: bandD, kind: 'garage', floorColor: '#E6E9EC' },
+      );
+      curZ = round2(curZ + bandD);
+      availD = round2(availD - bandD);
+    }
+
+    const corrW = round2(clamp(innerW * 0.125, 1.45, 2.2));
+    const leftW = round2((innerW - corrW) * 0.49);
+    const rightW = round2(innerW - corrW - leftW);
+    const corrX = round2(mx + leftW);
+    const rightX = round2(corrX + corrW);
+
+    // ── Left Wing (Social & Gastronomy): Living Duplo + Jantar Formal + Cozinha Gourmet + Rear Service/Lavabo/Elevador/Adega ──
+    const livingD = round2(availD * 0.39);
+    const diningD = round2(availD * 0.22);
+    const kitchenD = round2(availD * 0.21);
+    const rearLeftD = round2(availD - livingD - diningD - kitchenD);
+    const rearLeftZ = round2(curZ + livingD + diningD + kitchenD);
+    const wantAdega = modules.has('adega');
+    const wantElevador = modules.has('elevador');
+    const rearLeftLabel = wantAdega ? 'Adega & Bar Lounge' : 'Despensa & Lavandaria';
+    const rearLeftId = wantAdega ? 'adega' : 'lavandaria';
+    const rearLeftKind: RoomKind = wantAdega ? 'dining' : 'storage';
+    const rearLeftColor = wantAdega ? '#E5D8C5' : '#E7E4DC';
+
+    // Split rear-left row right against Galeria Central so both Lavabo Social and optional Elevador open straight into the gallery
+    const lavaboW = round2(clamp(leftW * (wantElevador ? 0.26 : 0.3), 1.55, 2.35));
+    const elevW = wantElevador ? round2(clamp(leftW * 0.24, 1.55, 2.1)) : 0;
+    const rearMainW = round2(Math.max(1.8, leftW - lavaboW - elevW));
+
+    rooms.push(
+      { id: 'sala', name: 'Living Duplo & Estar', x: mx, z: curZ, width: leftW, depth: livingD, kind: 'living', floorColor: '#F5F1E7' },
+      { id: 'jantar', name: 'Sala de Jantar Formal', x: mx, z: round2(curZ + livingD), width: leftW, depth: diningD, kind: 'dining', floorColor: '#EFE9DD' },
+      { id: 'cozinha', name: 'Cozinha Gourmet & Ilha', x: mx, z: round2(curZ + livingD + diningD), width: leftW, depth: kitchenD, kind: 'kitchen', floorColor: '#EAE6DD' },
+      { id: rearLeftId, name: rearLeftLabel, x: mx, z: rearLeftZ, width: rearMainW, depth: rearLeftD, kind: rearLeftKind, floorColor: rearLeftColor },
+    );
+
+    let rearSlotX = round2(mx + rearMainW);
+    if (wantElevador && elevW > 0) {
+      rooms.push({
+        id: 'elevador',
+        name: 'Elevador',
+        x: rearSlotX,
+        z: rearLeftZ,
+        width: elevW,
+        depth: rearLeftD,
+        kind: 'storage',
+        floorColor: '#D9DFE4',
+      });
+      rearSlotX = round2(rearSlotX + elevW);
+    }
+    rooms.push({
+      id: 'wc_social',
+      name: 'Lavabo Social',
+      x: rearSlotX,
+      z: rearLeftZ,
+      width: round2(Math.max(1.3, mx + leftW - rearSlotX)),
+      depth: rearLeftD,
+      kind: 'bath',
+      floorColor: '#D6E2E3',
+    });
+
+    // ── Central Spine: Full-depth Galeria Central connecting Porte-Cochère straight to every wing room ──
+    rooms.push({
+      id: 'corredor',
+      name: 'Galeria Central',
+      x: corrX,
+      z: curZ,
+      width: corrW,
+      depth: availD,
+      kind: 'corridor',
+      floorColor: '#F8F6F1',
+    });
+
+    // ── Right Wing: Suíte Hóspedes + Wellness/Leisure (Cinema / Academia / Spa / Jogos) + Suíte Master Presidencial ──
+    const row1D = round2(availD * 0.29);
+    const row2D = round2(availD * 0.30);
+    const masterRowD = round2(availD - row1D - row2D);
+    const row2Z = round2(curZ + row1D);
+    const masterZ = round2(row2Z + row2D);
+
+    // Row 1: Suíte Hóspedes + WC Suíte Hóspedes
+    const guestWcW = round2(clamp(rightW * 0.32, 1.65, 2.4));
+    const guestBedW = round2(rightW - guestWcW);
+    rooms.push(
+      { id: 'quarto1', name: 'Suíte Hóspedes', x: rightX, z: curZ, width: guestBedW, depth: row1D, kind: 'bedroom', floorColor: '#F1E9D8' },
+      { id: 'wc_hospedes', name: 'WC Hóspedes', x: round2(rightX + guestBedW), z: curZ, width: guestWcW, depth: row1D, kind: 'bath', floorColor: '#D6E2E3' },
+    );
+
+    // Row 2: Dynamic luxury entertainment & wellness rooms (up to 2 side-by-side when wide)
+    const leisureSpecs: Array<{ id: string; name: string; kind: RoomKind; color: string }> = [];
+    if (modules.has('cinema')) {
+      leisureSpecs.push({ id: 'cinema', name: 'Cinema Privativo', kind: 'living', color: '#DCE0E6' });
+    }
+    if (modules.has('academia')) {
+      leisureSpecs.push({ id: 'academia', name: 'Ginásio / Academia', kind: 'office', color: '#E1EAEC' });
+    }
+    if (modules.has('spa_sauna')) {
+      leisureSpecs.push({ id: 'spa_sauna', name: 'Spa & Sauna', kind: 'bath', color: '#D7E8E6' });
+    }
+    if (modules.has('brinquedoteca')) {
+      leisureSpecs.push({ id: 'brinquedoteca', name: 'Sala de Jogos', kind: 'living', color: '#EAE3D6' });
+    }
+    if (leisureSpecs.length === 0) {
+      leisureSpecs.push(
+        { id: 'biblioteca', name: 'Escritório / Biblioteca', kind: 'office', color: '#E8E4DA' },
+        { id: 'quarto2', name: 'Suíte 02', kind: 'bedroom', color: '#F0E9D8' },
+      );
+    } else if (leisureSpecs.length === 1 && rightW >= 5.6) {
+      leisureSpecs.push({ id: 'biblioteca', name: 'Escritório / Estudo', kind: 'office', color: '#E8E4DA' });
+    }
+
+    if (leisureSpecs.length >= 2 && rightW >= 5.2) {
+      const wA = round2(rightW * 0.52);
+      const wB = round2(rightW - wA);
+      const a = leisureSpecs[0];
+      const b = leisureSpecs[1];
+      rooms.push(
+        { id: a.id, name: a.name, x: rightX, z: row2Z, width: wA, depth: row2D, kind: a.kind, floorColor: a.color },
+        { id: b.id, name: b.name, x: round2(rightX + wA), z: row2Z, width: wB, depth: row2D, kind: b.kind, floorColor: b.color },
+      );
+    } else {
+      const a = leisureSpecs[0];
+      rooms.push({
+        id: a.id,
+        name: a.name,
+        x: rightX,
+        z: row2Z,
+        width: rightW,
+        depth: row2D,
+        kind: a.kind,
+        floorColor: a.color,
+      });
+    }
+
+    // Row 3: Suíte Master Presidencial + Closet Master + WC Spa Master
+    const masterSideW = round2(clamp(rightW * 0.34, 1.8, 3.0));
+    const masterBedW = round2(rightW - masterSideW);
+    const masterWcD = round2(clamp(masterRowD * 0.56, 1.85, 2.8));
+    const masterClosetD = round2(Math.max(0, masterRowD - masterWcD));
+    rooms.push(
+      { id: 'suite', name: 'Suíte Master Presidencial', x: rightX, z: masterZ, width: masterBedW, depth: masterRowD, kind: 'bedroom', floorColor: '#EFE4CC' },
+      { id: 'wc_suite', name: 'WC Spa Master', x: round2(rightX + masterBedW), z: masterZ, width: masterSideW, depth: masterWcD, kind: 'bath', floorColor: '#D2E2E3' },
+    );
+    if (masterClosetD >= 0.8) {
+      rooms.push({
+        id: 'closet',
+        name: 'Closet Master',
+        x: round2(rightX + masterBedW),
+        z: round2(masterZ + masterWcD),
+        width: masterSideW,
+        depth: masterClosetD,
+        kind: 'closet',
+        floorColor: '#EFE9DD',
+      });
+    }
   } else {
     // Residential family layouts (inspired by user's vivenda-familiar-A3-OFICIAL.pdf)
     const addFrontBand =
@@ -2924,7 +3303,7 @@ export function normalizeFloorPlanSpec(
 
   const sanitizedRooms: RoomSpec[] = Array.isArray(raw.rooms)
     ? raw.rooms
-        .slice(0, 14)
+        .slice(0, 28)
         .map((r, idx): RoomSpec | null => {
           const rw = Number(r.width);
           const rd = Number(r.depth);
@@ -3352,7 +3731,19 @@ function renderFurnitureItemSvg(
              <circle cx="${(-w * 0.24).toFixed(1)}" cy="${(-d * 0.18).toFixed(1)}" r="1.4" fill="#FFFFFF" fill-opacity="0.85" />
              <circle cx="${(w * 0.22).toFixed(1)}" cy="${(d * 0.16).toFixed(1)}" r="1.2" fill="#FFFFFF" fill-opacity="0.85" />
              <circle cx="${(0).toFixed(1)}" cy="${(-d * 0.24).toFixed(1)}" r="1.1" fill="#C9A24E" />`
-          : '';
+          : item.kind === 'mesa_bilhar'
+            ? `<rect x="${(-w / 2 + 2.6).toFixed(1)}" y="${(-d / 2 + 2.6).toFixed(1)}" width="${Math.max(4, w - 5.2).toFixed(1)}" height="${Math.max(4, d - 5.2).toFixed(1)}" rx="2" fill="#237A57" stroke="#5B4028" stroke-width="0.8" />
+               <circle cx="${(-w * 0.18).toFixed(1)}" cy="0" r="1.3" fill="#FFFFFF" />
+               <circle cx="${(w * 0.18).toFixed(1)}" cy="${(-d * 0.08).toFixed(1)}" r="1.2" fill="#D97706" />
+               <circle cx="${(w * 0.22).toFixed(1)}" cy="${(d * 0.1).toFixed(1)}" r="1.2" fill="#DC2626" />`
+            : item.kind === 'piano'
+              ? `<rect x="${(-w / 2 + 2).toFixed(1)}" y="${(d / 2 - Math.max(4, d * 0.26)).toFixed(1)}" width="${Math.max(6, w - 4).toFixed(1)}" height="${Math.max(3, d * 0.22).toFixed(1)}" rx="1" fill="#FFFFFF" stroke="#111418" stroke-width="0.6" />`
+              : item.kind === 'esteira_gym'
+                ? `<rect x="${(-w / 2 + 2.2).toFixed(1)}" y="${(-d / 2 + 3).toFixed(1)}" width="${Math.max(4, w - 4.4).toFixed(1)}" height="${Math.max(4, d * 0.65).toFixed(1)}" rx="2" fill="#46505A" stroke="#1D232A" stroke-width="0.7" />
+                   <line x1="${(-w * 0.35).toFixed(1)}" y1="${(-d * 0.36).toFixed(1)}" x2="${(w * 0.35).toFixed(1)}" y2="${(-d * 0.36).toFixed(1)}" stroke="#165B68" stroke-width="1.3" />`
+                : item.kind === 'cinema_tela'
+                  ? `<line x1="${(-w / 2 + 2).toFixed(1)}" y1="0" x2="${(w / 2 - 2).toFixed(1)}" y2="0" stroke="#7CC8D8" stroke-width="2" />`
+                  : '';
 
   return `<g ${selAttrs} transform="translate(${cx.toFixed(1)},${cz.toFixed(1)}) rotate(${item.rotation})">
     <rect x="${(-w / 2).toFixed(1)}" y="${(-d / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${d.toFixed(1)}" rx="3" fill="${escapeXml(meta.fill)}" fill-opacity="0.88" stroke="${escapeXml(stroke)}" stroke-width="${strokeW}" />

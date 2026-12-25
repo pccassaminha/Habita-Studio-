@@ -1056,6 +1056,106 @@ function buildFurnitureMesh(
     const spoutHead = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.004, 0.012), accentMat);
     spoutHead.position.set(0, floorY + h + 0.016, -fd * 0.38);
     grp.add(spoutHead);
+  } else if (item.kind === 'cinema_tela') {
+    const h = 0.072;
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(fw, h, Math.max(0.01, fd * 0.42)), darkTrimMat);
+    frame.position.set(0, floorY + 0.022 + h / 2, -fd * 0.25);
+    frame.castShadow = castShadow;
+    grp.add(frame);
+    const screenMat = new THREE.MeshStandardMaterial({
+      color: 0x0f2536,
+      emissive: 0x2c6b94,
+      emissiveIntensity: 0.48,
+      roughness: 0.18,
+      metalness: 0.1,
+    });
+    const screen = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.92, h * 0.8, 0.004), screenMat);
+    screen.position.set(0, floorY + 0.022 + h / 2, -fd * 0.25 + Math.max(0.006, fd * 0.22));
+    grp.add(screen);
+    const consoleBase = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.88, 0.018, fd * 0.88), woodWalnutMat);
+    consoleBase.position.set(0, floorY + 0.009, fd * 0.04);
+    consoleBase.castShadow = castShadow;
+    grp.add(consoleBase);
+  } else if (item.kind === 'esteira_gym') {
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.88, 0.01, fd * 0.92), darkTrimMat);
+    deck.position.y = floorY + 0.005;
+    deck.castShadow = castShadow;
+    grp.add(deck);
+    const beltMat = new THREE.MeshStandardMaterial({ color: 0x1b2128, roughness: 0.86, metalness: 0.08 });
+    const belt = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.64, 0.004, fd * 0.72), beltMat);
+    belt.position.set(0, floorY + 0.011, fd * 0.05);
+    grp.add(belt);
+    for (const sx of [-fw * 0.36, fw * 0.36]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.052, 0.008), accentMat);
+      post.position.set(sx, floorY + 0.032, -fd * 0.34);
+      grp.add(post);
+    }
+    const consolePanel = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.84, 0.014, 0.016), darkTrimMat);
+    consolePanel.position.set(0, floorY + 0.058, -fd * 0.34);
+    consolePanel.rotation.x = -0.35;
+    grp.add(consolePanel);
+  } else if (item.kind === 'piano') {
+    const pianoMat = new THREE.MeshPhysicalMaterial({
+      color: 0x14171c,
+      roughness: 0.14,
+      metalness: 0.25,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.08,
+    });
+    const bodyH = 0.024;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.92, bodyH, fd * 0.82), pianoMat);
+    body.position.set(0, floorY + 0.03 + bodyH / 2, -fd * 0.06);
+    body.castShadow = castShadow;
+    grp.add(body);
+    // Raised lid tilted gracefully
+    const lid = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.9, 0.004, fd * 0.68), pianoMat);
+    lid.position.set(fw * 0.06, floorY + 0.062, -fd * 0.08);
+    lid.rotation.z = 0.28;
+    grp.add(lid);
+    // Tapered legs
+    for (const [lx, lz] of [
+      [-fw * 0.36, fd * 0.24],
+      [fw * 0.36, fd * 0.24],
+      [0, -fd * 0.36],
+    ]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.003, 0.03, 8), pianoMat);
+      leg.position.set(lx, floorY + 0.015, lz);
+      grp.add(leg);
+    }
+    // Ivory keys bar
+    const keys = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.78, 0.005, fd * 0.14), ceramicMat);
+    keys.position.set(0, floorY + 0.044, fd * 0.37);
+    grp.add(keys);
+  } else if (item.kind === 'mesa_bilhar') {
+    const baseH = 0.034;
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(fw, baseH, fd), woodWalnutMat);
+    frame.position.y = floorY + baseH / 2 + 0.008;
+    frame.castShadow = castShadow;
+    grp.add(frame);
+    const feltMat = new THREE.MeshStandardMaterial({ color: 0x0f7657, roughness: 0.92, metalness: 0.0 });
+    const felt = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.86, 0.005, fd * 0.82), feltMat);
+    felt.position.y = floorY + baseH + 0.01;
+    grp.add(felt);
+    for (const [lx, lz] of [
+      [-fw * 0.4, -fd * 0.38],
+      [fw * 0.4, -fd * 0.38],
+      [-fw * 0.4, fd * 0.38],
+      [fw * 0.4, fd * 0.38],
+    ]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.014, 0.012), darkTrimMat);
+      leg.position.set(lx, floorY + 0.007, lz);
+      grp.add(leg);
+    }
+    // Cue balls cluster
+    const ballColors = [0xfef3c7, 0xdc2626, 0x2563eb, 0xfacc15];
+    ballColors.forEach((col, bi) => {
+      const b = new THREE.Mesh(
+        new THREE.SphereGeometry(0.0042, 8, 8),
+        new THREE.MeshStandardMaterial({ color: col, roughness: 0.18, metalness: 0.1 }),
+      );
+      b.position.set((bi - 1.5) * 0.01, floorY + baseH + 0.016, (bi % 2 === 0 ? -1 : 1) * 0.008);
+      grp.add(b);
+    });
   } else {
     const h = item.kind === 'balcao_loja' ? 0.046 : 0.036;
     const base = new THREE.Mesh(new THREE.BoxGeometry(fw, h, fd), woodWalnutMat);

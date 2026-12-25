@@ -16,6 +16,7 @@ export type TemplateCategoryId =
   | 'vivenda_t2'
   | 'vivenda_t3'
   | 'vivenda_t4'
+  | 'mansao'
   | 'anexo_renda'
   | 'casa_loja'
   | 'escritorio'
@@ -33,6 +34,7 @@ export const TEMPLATE_CATEGORIES: TemplateCategoryMeta[] = [
   { id: 'vivenda_t2', label: 'T2' },
   { id: 'vivenda_t3', label: 'T3' },
   { id: 'vivenda_t4', label: 'T4' },
+  { id: 'mansao', label: 'Mansões' },
   { id: 'anexo_renda', label: 'Casa + Anexo' },
   { id: 'casa_loja', label: 'Casa + Loja' },
   { id: 'escritorio', label: 'Escritórios' },
@@ -197,6 +199,23 @@ const VIVENDA_T4 = buildCategory('vivenda_t4', 'vivenda_t4', 'Vivenda T4', [
   { suffix: 'África do Sul Spa 22×28m', plotWidth: 22, plotDepth: 28, stories: 1, style: 'africa_sul', modules: ['garagem', 'piscina', 'area_gourmet', 'jacuzzi'], desc: 'Estate térreo amplo com jacuzzi na suíte master, stoep/braai e piscina lateral.', typologyTag: 'T4', poolPosition: 'side_left' },
 ]);
 
+const MANSOES = buildCategory('mansao', 'mansao', 'Mansão', [
+  { suffix: 'Dubai Palm 24×34m', plotWidth: 24, plotDepth: 34, stories: 2, style: 'dubai', modules: ['garagem', 'piscina', 'jacuzzi', 'cinema', 'spa_sauna', 'adega', 'elevador', 'varanda', 'terraco_lazer'], desc: 'Palacete contemporâneo de Dubai com porte-cochère, cinema VIP, spa, elevador, piscina central e terraço panorâmico.', typologyTag: 'Mansão', poolPosition: 'rear_center' },
+  { suffix: 'Dubai Sky Palace 22×32m', plotWidth: 22, plotDepth: 32, stories: 3, style: 'dubai', modules: ['garagem', 'piscina', 'jacuzzi', 'cinema', 'academia', 'adega', 'brinquedoteca', 'elevador', 'terraco_lazer'], desc: 'Três pavimentos em mármore e dourado com sky lounge, elevador, sala de jogos, ginásio e rooftop panorâmico.', typologyTag: 'Mansão', poolPosition: 'rear_right' },
+  { suffix: 'Europeia Chateau 24×36m', plotWidth: 24, plotDepth: 36, stories: 2, style: 'europeu', modules: ['garagem', 'piscina', 'jacuzzi', 'adega', 'escritorio_casa', 'cinema', 'varanda'], desc: 'Arquitetura clássica europeia com galeria central, living duplo, adega climatizada, cinema e piscina à esquerda.', typologyTag: 'Mansão', poolPosition: 'rear_left' },
+  { suffix: 'Americana Hamptons 22×32m', plotWidth: 22, plotDepth: 32, stories: 2, style: 'americano', modules: ['garagem', 'piscina', 'area_gourmet', 'brinquedoteca', 'academia', 'escritorio_casa', 'varanda'], desc: 'Clássica mansão americana com cozinha em ilha, sala de jogos com bilhar, ginásio e piscina lateral direita.', typologyTag: 'Mansão', poolPosition: 'side_right' },
+  { suffix: 'Brasil Alphaville 22×34m', plotWidth: 22, plotDepth: 34, stories: 2, style: 'brasil', modules: ['garagem', 'piscina', 'jacuzzi', 'area_gourmet', 'cinema', 'academia', 'adega', 'varanda'], desc: 'Alto padrão brasileiro com ripado cumaru, adega lounge, home theater, área gourmet e piscina lateral esquerda.', typologyTag: 'Mansão', poolPosition: 'side_left' },
+  { suffix: 'Brasil Resort Térrea 26×38m', plotWidth: 26, plotDepth: 38, stories: 1, style: 'brasil', modules: ['garagem', 'piscina', 'jacuzzi', 'area_gourmet', 'spa_sauna', 'academia', 'adega', 'patio_interno'], desc: 'Mansão térrea estilo resort sem escadas com spa completo, piscina central e jardins integrados.', typologyTag: 'Mansão', poolPosition: 'rear_center' },
+  { suffix: 'África do Sul Sandton 24×34m', plotWidth: 24, plotDepth: 34, stories: 2, style: 'africa_sul', modules: ['garagem', 'piscina', 'jacuzzi', 'area_gourmet', 'cinema', 'adega', 'escritorio_casa', 'elevador'], desc: 'Estate sul-africano imponente em pedra natural com stoep/braai, adega, elevador e piscina à esquerda.', typologyTag: 'Mansão', poolPosition: 'rear_left' },
+  { suffix: 'Mediterrânea Villa Sol 25×36m', plotWidth: 25, plotDepth: 36, stories: 2, style: 'mediterraneo', modules: ['garagem', 'piscina', 'jacuzzi', 'patio_interno', 'spa_sauna', 'adega', 'varanda', 'area_gourmet'], desc: 'Villa mediterrânea com pátio ensolarado, spa e sauna, adega gourmet e piscina espelho central.', typologyTag: 'Mansão', poolPosition: 'rear_center' },
+  { suffix: 'Moderna Minimalista 20×30m', plotWidth: 20, plotDepth: 30, stories: 2, style: 'livre', modules: ['garagem', 'piscina', 'jacuzzi', 'cinema', 'academia', 'elevador', 'terraco_lazer'], desc: 'Linhas puras contemporâneas, living duplo com piano, elevador panorâmico e piscina à direita.', typologyTag: 'Mansão', poolPosition: 'rear_right' },
+  { suffix: 'Tropical Resort 26×38m', plotWidth: 26, plotDepth: 38, stories: 2, style: 'tropical', modules: ['garagem', 'piscina', 'jacuzzi', 'area_gourmet', 'spa_sauna', 'brinquedoteca', 'varanda', 'lavandaria'], desc: 'Refúgio tropical amplo com varandas sombreadas, spa zen, sala de jogos e piscina lateral esquerda.', typologyTag: 'Mansão', poolPosition: 'side_left' },
+  { suffix: 'Neo-Chinesa Imperial 24×36m', plotWidth: 24, plotDepth: 36, stories: 2, style: 'chines', modules: ['garagem', 'piscina', 'jacuzzi', 'patio_interno', 'adega', 'spa_sauna', 'varanda'], desc: 'Simetria imperial com pátio interno zen, galeria nobre, spa reservado e piscina lateral direita.', typologyTag: 'Mansão', poolPosition: 'side_right' },
+  { suffix: 'Japonesa Zen Estate 22×32m', plotWidth: 22, plotDepth: 32, stories: 2, style: 'japones', modules: ['garagem', 'piscina', 'jacuzzi', 'patio_interno', 'spa_sauna', 'academia', 'escritorio_casa'], desc: 'Elegância silenciosa em madeira natural com pátio de luz, spa termal, estúdio e piscina à esquerda.', typologyTag: 'Mansão', poolPosition: 'rear_left' },
+  { suffix: 'Contemporânea Compacta 16×24m', plotWidth: 16, plotDepth: 24, stories: 3, style: 'livre', modules: ['garagem', 'piscina', 'jacuzzi', 'cinema', 'academia', 'elevador', 'terraco_lazer'], desc: 'Mansão vertical inteligente em 3 pisos com elevador, cinema privativo, ginásio e rooftop lounge.', typologyTag: 'Mansão', poolPosition: 'rear_right' },
+  { suffix: 'Presidencial 30×45m', plotWidth: 30, plotDepth: 45, stories: 3, style: 'dubai', modules: ['garagem', 'piscina', 'jacuzzi', 'cinema', 'academia', 'spa_sauna', 'adega', 'brinquedoteca', 'elevador', 'escritorio_casa', 'area_gourmet', 'patio_interno', 'varanda', 'terraco_lazer', 'lavandaria'], desc: 'Edição definitiva com todos os luxos: elevador, cinema VIP, ginásio, spa/sauna, adega, jogos, sky lounge e piscina central.', typologyTag: 'Mansão', poolPosition: 'rear_center' },
+]);
+
 const ANEXO_RENDA = buildCategory('anexo_renda', 'casa_anexo', 'Casa + Anexo', [
   { suffix: 'T0/T1 Tropical', plotWidth: 12, plotDepth: 24, stories: 1, style: 'tropical', modules: ['anexo_alugar', 'varanda'], desc: 'Casa principal na frente e anexo independente no fundo para renda.', typologyTag: 'Renda' },
   { suffix: 'T1 Moderna 12×22m', plotWidth: 12, plotDepth: 22, stories: 1, style: 'livre', modules: ['anexo_alugar', 'garagem'], desc: 'Entradas separadas garantindo privacidade para quem aluga.', typologyTag: 'Renda' },
@@ -272,6 +291,7 @@ const RAW_PROJECT_TEMPLATES: CatalogProjectTemplate[] = [
   ...VIVENDA_T2,
   ...VIVENDA_T3,
   ...VIVENDA_T4,
+  ...MANSOES,
   ...ANEXO_RENDA,
   ...CASA_LOJA,
   ...ESCRITORIO,
@@ -308,6 +328,9 @@ export type TemplateFeatureFilter =
   | 'all'
   | 'piscina'
   | 'jacuzzi'
+  | 'cinema'
+  | 'academia'
+  | 'spa_sauna'
   | 'garagem'
   | 'area_gourmet'
   | 'escritorio_casa'
@@ -325,6 +348,9 @@ export const TEMPLATE_FEATURE_FILTERS: Array<{ id: TemplateFeatureFilter; label:
   { id: 'all', label: 'Todos os extras' },
   { id: 'piscina', label: 'Com Piscina' },
   { id: 'jacuzzi', label: 'Com Jacuzzi' },
+  { id: 'cinema', label: 'Com Cinema' },
+  { id: 'academia', label: 'Com Ginásio' },
+  { id: 'spa_sauna', label: 'Spa / Sauna' },
   { id: 'garagem', label: 'Com Garagem' },
   { id: 'area_gourmet', label: 'Área Gourmet' },
   { id: 'varanda', label: 'Varanda' },
@@ -441,12 +467,18 @@ export function filterProjectTemplates(
           ? '2 pisos 2 andares duplex sobrado dois pisos'
           : `${tpl.stories} pisos ${tpl.stories} andares sobrado multi`;
 
+    const categoryAliases =
+      tpl.category === 'mansao'
+        ? 'mansao mansoes massao massoes palacio luxo alto padrao presidencial estate cinema academia ginasio sauna spa adega bilhar jogos elevador'
+        : '';
+
     const haystack = normalizeSearchText(
       [
         tpl.title,
         tpl.shortDesc,
         tpl.typologyTag,
         tpl.category,
+        categoryAliases,
         stylePalette.shortLabel,
         styleAliases,
         moduleText,
@@ -465,8 +497,23 @@ export function filterProjectTemplates(
       if (tok === 'pool' || tok === 'lazer') {
         return haystack.includes('piscina') || haystack.includes('gourmet') || haystack.includes('lazer');
       }
-      if (tok === 'jacuse' || tok === 'hidromassagem' || tok === 'banheira' || tok === 'spa') {
+      if (tok === 'jacuse' || tok === 'hidromassagem' || tok === 'banheira') {
         return haystack.includes('jacuzzi');
+      }
+      if (tok === 'spa' || tok === 'sauna') {
+        return haystack.includes('spa') || haystack.includes('sauna') || haystack.includes('jacuzzi');
+      }
+      if (tok === 'ginasio' || tok === 'gym' || tok === 'fitness') {
+        return haystack.includes('academia') || haystack.includes('ginasio');
+      }
+      if (tok === 'massao' || tok === 'massoes' || tok === 'mansoes' || tok === 'palacio' || tok === 'luxo') {
+        return haystack.includes('mansao') || haystack.includes('luxo');
+      }
+      if (tok === 'bilhar' || tok === 'snooker' || tok === 'jogos') {
+        return haystack.includes('jogos') || haystack.includes('brinquedoteca') || haystack.includes('bilhar');
+      }
+      if (tok === 'theater' || tok === 'teatro') {
+        return haystack.includes('cinema');
       }
       return haystack.includes(tok);
     });
