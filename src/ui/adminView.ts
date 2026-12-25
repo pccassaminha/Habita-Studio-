@@ -1182,7 +1182,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     desc.className = 'text-xs text-[#4E5A65]';
     desc.textContent =
       overdueCount > 0
-        ? `${overdueCount} inscrição(ões) em atraso (1h, 3h ou dia seguinte às 12h). Clique em qualquer alerta para destacar o cliente abaixo.`
+        ? `${overdueCount} inscrição(ões) em atraso (1h, 3h ou dia seguinte às 12h). Clique em qualquer alerta para abrir o cliente na fila.`
         : 'Receba alertas na nova inscrição e lembretes apenas em 1h, 3h e no dia seguinte às 12h.';
     left.append(title, desc);
 
@@ -1313,10 +1313,6 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     users: AdminUserRow[],
     mode: 'pending' | 'archived' | 'active',
   ) => {
-    if (mode === 'pending') {
-      container.append(renderAlertControlsCard(users));
-    }
-
     const card = document.createElement('div');
     card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-4';
 
@@ -1803,7 +1799,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     container.append(card);
   };
 
-  const renderSettingsTab = (container: HTMLElement) => {
+  const renderSettingsTab = (container: HTMLElement, pendingUsers: AdminUserRow[]) => {
     const s = currentState.paymentSettings;
     if (!draftMethodsDirty) {
       draftMethods = resolvePaymentMethodsList(s).map((m) => ({ ...m }));
@@ -2455,7 +2451,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     });
 
     layout.append(formCard, previewCard);
-    container.append(layout);
+    container.append(layout, renderAlertControlsCard(pendingUsers));
 
     if (pendingFocusMethodId) {
       const targetId = pendingFocusMethodId;
@@ -3249,7 +3245,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       if (currentState.loading.settings && !currentState.loaded.settings) {
         renderTabLoading(container, 'Carregando configurações de pagamento...');
       } else {
-        renderSettingsTab(container);
+        renderSettingsTab(container, pendingUsers);
       }
     }
 
