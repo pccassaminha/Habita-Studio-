@@ -74,7 +74,12 @@ import type {
   MaquetteViewMode,
 } from '../scene/HabitaXRScene.ts';
 import type { LayeredSvgController } from './svgEditor.ts';
-import type { SelectedElementRef } from './elementSheet.ts';
+import {
+  addFurnitureToFirstRoom,
+  addOpeningToFirstRoom,
+  renderElementBottomSheet,
+  type SelectedElementRef,
+} from './elementSheet.ts';
 import type { createDriveGmailView } from './driveGmailView.ts';
 import { createHomeView } from './homeView.ts';
 import { renderExteriorShotDataUrl } from './isoPreviewCanvas.ts';
@@ -250,8 +255,6 @@ export class HabitaUI {
   private electricalPromise: Promise<typeof import('../logic/electrical.ts')> | null = null;
   private svgEditorMod: typeof import('./svgEditor.ts') | null = null;
   private svgEditorPromise: Promise<typeof import('./svgEditor.ts')> | null = null;
-  private elementSheetMod: typeof import('./elementSheet.ts') | null = null;
-  private elementSheetPromise: Promise<typeof import('./elementSheet.ts')> | null = null;
   private authInitPromise: Promise<void> | null = null;
 
   private homeView!: ReturnType<typeof createHomeView>;
@@ -387,39 +390,48 @@ export class HabitaUI {
   }
 
   private getFirebaseLib(): Promise<typeof import('../lib/firebase.ts')> {
-    this.firebaseModPromise ??= import('../lib/firebase.ts');
+    this.firebaseModPromise ??= import('../lib/firebase.ts').catch((err) => {
+      this.firebaseModPromise = null;
+      throw err;
+    });
     return this.firebaseModPromise;
   }
 
   private getFirestoreLib(): Promise<typeof import('../lib/firestoreDb.ts')> {
-    this.firestoreModPromise ??= import('../lib/firestoreDb.ts');
+    this.firestoreModPromise ??= import('../lib/firestoreDb.ts').catch((err) => {
+      this.firestoreModPromise = null;
+      throw err;
+    });
     return this.firestoreModPromise;
   }
 
   private ensureElectricalLib(): Promise<typeof import('../logic/electrical.ts')> {
     if (this.electricalMod) return Promise.resolve(this.electricalMod);
-    this.electricalPromise ??= import('../logic/electrical.ts').then((mod) => {
-      this.electricalMod = mod;
-      return mod;
-    });
+    this.electricalPromise ??= import('../logic/electrical.ts')
+      .then((mod) => {
+        this.electricalMod = mod;
+        return mod;
+      })
+      .catch((err) => {
+        this.electricalPromise = null;
+        throw err;
+      });
     return this.electricalPromise;
   }
 
   private async ensureFloorplanEditorLibs(): Promise<void> {
     const loads: Promise<unknown>[] = [];
     if (!this.svgEditorMod) {
-      this.svgEditorPromise ??= import('./svgEditor.ts').then((mod) => {
-        this.svgEditorMod = mod;
-        return mod;
-      });
+      this.svgEditorPromise ??= import('./svgEditor.ts')
+        .then((mod) => {
+          this.svgEditorMod = mod;
+          return mod;
+        })
+        .catch((err) => {
+          this.svgEditorPromise = null;
+          throw err;
+        });
       loads.push(this.svgEditorPromise);
-    }
-    if (!this.elementSheetMod) {
-      this.elementSheetPromise ??= import('./elementSheet.ts').then((mod) => {
-        this.elementSheetMod = mod;
-        return mod;
-      });
-      loads.push(this.elementSheetPromise);
     }
     if (this.planViewMode !== 'arch' && !this.electricalMod) {
       loads.push(this.ensureElectricalLib());
@@ -488,6 +500,9 @@ export class HabitaUI {
         this.walkTourOverlay = overlay;
         this.root.append(overlay.topBarEl, overlay.minimapEl, overlay.bottomBarEl);
         return overlay;
+      }).catch((err) => {
+        this.walkTourOverlayPromise = null;
+        throw err;
       });
     }
     return this.walkTourOverlayPromise;
@@ -3351,11 +3366,7 @@ export class HabitaUI {
     ) {
       return;
     }
-    if (!this.elementSheetMod) {
-      void this.ensureFloorplanEditorLibs().then(() => this.renderElementSheet());
-      return;
-    }
-    const sheetEl = this.elementSheetMod.renderElementBottomSheet(this.currentFloorPlan, this.selectedElement, {
+    const sheetEl = renderElementBottomSheet(this.currentFloorPlan, this.selectedElement, {
       onUpdateSpec: (mutator) => {
         mutator(this.currentFloorPlan);
         this.currentSvgMarkup = this.buildActive2DSvg(this.selectedElement?.id ?? null, true);
@@ -4137,60 +4148,50 @@ export class HabitaUI {
     </div>`;
 
     const projectsListHtml = this.projectsPanelOpen
-      ? `<div class="rounded-2xl border border-[#DED9CF] bg-white p-4 md:p-5 space-y-5">
-          <div class="space-y-3">
-            <div class="flex items-center justify-between gap-2">
-              <div>
-                <h2 class="font-display text-sm font-bold text-[#1D232A]">Meus Projetos Guardados</h2>
-                <p class="text-[11px] text-[#606B76]">Abra, renomeie ou remova qualquer projeto salvo na sua conta.</p>
-              </div>
-              <button type="button" data-close-projects class="min-h-[36px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 text-xs font-semibold text-[#2E3740] normal-case">Fechar</button>
-            </div>
-            ${
-              this.projectsLoading
-                ? `<p class="text-xs text-[#606B76]">Carregando seus projetos...</p>`
-                : this.savedProjects.length === 0
-                  ? `<p class="rounded-xl border border-dashed border-[#D4CFC4] bg-[#FAF8F3] p-4 text-xs text-[#55606B]">Você ainda não guardou nenhum projeto próprio. Dê um nome no topo e toque em <strong>Guardar</strong> — ou comece agora por um dos modelos prontos abaixo.</p>`
-                  : `<div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                      ${this.savedProjects
-                        .map((proj) => {
-                          const isRenaming = this.renamingProjectId === proj.id;
-                          const dateStr = new Date(proj.updatedAt).toLocaleDateString('pt-BR', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: 'numeric',
-                          });
-                          return `<div class="rounded-xl border ${this.currentFloorPlan.savedProjectId === proj.id ? 'border-[#165B68] bg-[#EEF6F8]/60' : 'border-[#E5DFD2] bg-[#FAF8F3]'} p-3 space-y-2">
-                            ${
-                              isRenaming
-                                ? `<form data-rename-form="${proj.id}" class="flex gap-1.5">
-                                    <input type="text" data-rename-input="${proj.id}" value="${escapeHtml(proj.title)}" class="min-h-[38px] flex-1 rounded-lg border border-[#165B68] bg-white px-2.5 text-xs text-[#1D232A]" required />
-                                    <button type="submit" class="min-h-[38px] rounded-lg bg-[#165B68] px-3 text-xs font-semibold text-white normal-case">OK</button>
-                                  </form>`
-                                : `<div>
-                                    <div class="truncate text-xs font-bold text-[#1D232A]">${escapeHtml(proj.title)}</div>
-                                    <div class="font-mono-tech text-[10px] text-[#606B76]">${escapeHtml(proj.projectType.toUpperCase())} · ${dateStr}</div>
-                                  </div>`
-                            }
-                            <div class="flex flex-wrap items-center gap-1.5">
-                              <button type="button" data-open-proj="${proj.id}" class="min-h-[36px] flex-1 rounded-lg bg-[#165B68] px-2.5 text-[11px] font-semibold text-white normal-case">Abrir</button>
-                              <button type="button" data-start-rename="${proj.id}" class="min-h-[36px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 text-[11px] font-semibold text-[#2E3740] normal-case">Renomear</button>
-                              <button type="button" data-delete-proj="${proj.id}" class="min-h-[36px] rounded-lg border border-[#E6C5C2] bg-white px-2.5 text-[11px] font-semibold text-[#B93B32] normal-case">Apagar</button>
-                            </div>
-                          </div>`;
-                        })
-                        .join('')}
-                    </div>`
-            }
-          </div>
-
-          <div class="border-t border-[#EFEAE0] pt-4 space-y-3">
+      ? `<div class="rounded-2xl border border-[#DED9CF] bg-white p-4 md:p-5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
             <div>
-              <h3 class="font-display text-sm font-bold text-[#1D232A]">Biblioteca de Projetos Padrão (+100 modelos)</h3>
-              <p class="text-[11px] text-[#606B76]">Não precisa começar do zero — escolha qualquer modelo T0–T4, loja, igreja, escritório ou restaurante e personalize depois.</p>
+              <h2 class="font-display text-sm font-bold text-[#1D232A]">Meus Projetos Guardados${this.savedProjects.length > 0 ? ` (${this.savedProjects.length})` : ''}</h2>
+              <p class="text-[11px] text-[#606B76]">Apenas os projetos salvos na sua conta. Os modelos prontos continuam na Vitrine.</p>
             </div>
-            ${templateBrowserHtml}
+            <button type="button" data-close-projects class="min-h-[36px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 text-xs font-semibold text-[#2E3740] normal-case whitespace-nowrap">Fechar</button>
           </div>
+          ${
+            this.projectsLoading
+              ? `<p class="text-xs text-[#606B76]">Carregando seus projetos...</p>`
+              : this.savedProjects.length === 0
+                ? `<p class="rounded-xl border border-dashed border-[#D4CFC4] bg-[#FAF8F3] p-4 text-xs text-[#55606B]">Você ainda não guardou nenhum projeto próprio. Dê um nome no Editor 2D e toque em <strong>Guardar</strong>, ou salve um modelo a partir da <strong>Vitrine</strong>.</p>`
+                : `<div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    ${this.savedProjects
+                      .map((proj) => {
+                        const isRenaming = this.renamingProjectId === proj.id;
+                        const dateStr = new Date(proj.updatedAt).toLocaleDateString('pt-BR', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          year: 'numeric',
+                        });
+                        return `<div class="rounded-xl border ${this.currentFloorPlan.savedProjectId === proj.id ? 'border-[#165B68] bg-[#EEF6F8]/60' : 'border-[#E5DFD2] bg-[#FAF8F3]'} p-3 space-y-2">
+                          ${
+                            isRenaming
+                              ? `<form data-rename-form="${proj.id}" class="flex gap-1.5">
+                                  <input type="text" data-rename-input="${proj.id}" value="${escapeHtml(proj.title)}" class="min-h-[38px] flex-1 rounded-lg border border-[#165B68] bg-white px-2.5 text-xs text-[#1D232A]" required />
+                                  <button type="submit" class="min-h-[38px] rounded-lg bg-[#165B68] px-3 text-xs font-semibold text-white normal-case">OK</button>
+                                </form>`
+                              : `<div>
+                                  <div class="truncate text-xs font-bold text-[#1D232A]">${escapeHtml(proj.title)}</div>
+                                  <div class="font-mono-tech text-[10px] text-[#606B76]">${escapeHtml(proj.projectType.toUpperCase())} · ${dateStr}</div>
+                                </div>`
+                          }
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <button type="button" data-open-proj="${proj.id}" class="min-h-[36px] flex-1 rounded-lg bg-[#165B68] px-2.5 text-[11px] font-semibold text-white normal-case">Abrir</button>
+                            <button type="button" data-start-rename="${proj.id}" class="min-h-[36px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 text-[11px] font-semibold text-[#2E3740] normal-case">Renomear</button>
+                            <button type="button" data-delete-proj="${proj.id}" class="min-h-[36px] rounded-lg border border-[#E6C5C2] bg-white px-2.5 text-[11px] font-semibold text-[#B93B32] normal-case">Apagar</button>
+                          </div>
+                        </div>`;
+                      })
+                      .join('')}
+                  </div>`
+          }
         </div>`
       : '';
 
@@ -5983,10 +5984,9 @@ export class HabitaUI {
       this.showToast(`Nova disposição: ${label} (mesmas medidas)`);
     });
 
-    this.floorplanModalEl.querySelector('[data-add-door]')?.addEventListener('click', async () => {
-      await this.ensureFloorplanEditorLibs();
+    this.floorplanModalEl.querySelector('[data-add-door]')?.addEventListener('click', () => {
       const targetId = this.selectedTargetRoomId || undefined;
-      const added = this.elementSheetMod?.addOpeningToFirstRoom(this.currentFloorPlan, 'door', this.activeFloorIndex, targetId);
+      const added = addOpeningToFirstRoom(this.currentFloorPlan, 'door', this.activeFloorIndex, targetId);
       if (!added) return;
       this.selectedElement = { kind: 'door', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
@@ -5996,10 +5996,9 @@ export class HabitaUI {
       this.showToast(`Nova porta adicionada em "${getChosenTargetRoomLabel()}"! Use o painel abaixo para ajustar.`);
     });
 
-    this.floorplanModalEl.querySelector('[data-add-window]')?.addEventListener('click', async () => {
-      await this.ensureFloorplanEditorLibs();
+    this.floorplanModalEl.querySelector('[data-add-window]')?.addEventListener('click', () => {
       const targetId = this.selectedTargetRoomId || undefined;
-      const added = this.elementSheetMod?.addOpeningToFirstRoom(this.currentFloorPlan, 'window', this.activeFloorIndex, targetId);
+      const added = addOpeningToFirstRoom(this.currentFloorPlan, 'window', this.activeFloorIndex, targetId);
       if (!added) return;
       this.selectedElement = { kind: 'window', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
@@ -6009,11 +6008,10 @@ export class HabitaUI {
       this.showToast(`Nova janela adicionada em "${getChosenTargetRoomLabel()}"! Use o painel abaixo para ajustar.`);
     });
 
-    this.floorplanModalEl.querySelector('[data-add-furniture]')?.addEventListener('click', async () => {
-      await this.ensureFloorplanEditorLibs();
+    this.floorplanModalEl.querySelector('[data-add-furniture]')?.addEventListener('click', () => {
       this.showFurniture2D = true;
       const targetId = this.selectedTargetRoomId || undefined;
-      const added = this.elementSheetMod?.addFurnitureToFirstRoom(this.currentFloorPlan, 'sofa', this.activeFloorIndex, targetId);
+      const added = addFurnitureToFirstRoom(this.currentFloorPlan, 'sofa', this.activeFloorIndex, targetId);
       if (!added) return;
       this.selectedElement = { kind: 'furniture', id: added.id };
       this.currentSvgMarkup = this.buildActive2DSvg(added.id, true);
@@ -6096,11 +6094,16 @@ export class HabitaUI {
       }
       if (!this.svgEditorMod) {
         svgStage.innerHTML = '<div class="py-16 text-center text-xs text-[#606B76]">A carregar editor de planta 2D...</div>';
-        void this.ensureFloorplanEditorLibs().then(() => {
-          if (this.activePortal === 'user' && this.userSubTab === 'floorplan') {
-            this.renderFloorplanEditor();
-          }
-        });
+        void this.ensureFloorplanEditorLibs()
+          .then(() => {
+            if (this.activePortal === 'user' && this.userSubTab === 'floorplan') {
+              this.renderFloorplanEditor();
+            }
+          })
+          .catch(() => {
+            svgStage.innerHTML =
+              '<div class="py-12 text-center text-xs text-[#8A4E4E]">Não foi possível carregar o editor 2D. Toque novamente ou recarregue a página.</div>';
+          });
       } else {
         this.svgController = new this.svgEditorMod.LayeredSvgController(svgStage);
         this.svgController.setOnElementTap(async (kind, id) => {
