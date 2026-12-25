@@ -274,9 +274,8 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   let downloadSearchQuery = '';
   let downloadSelectedUserKey = 'all';
   let downloadFormatFilter: 'all' | DownloadFormat = 'all';
-  let paymentSettingsExpanded = false;
-  let archivedSectionExpanded = false;
-  let pwaSectionExpanded = false;
+  let pendingSubView: 'pending' | 'archived' = 'pending';
+  let settingsSubView: 'none' | 'payment' | 'pwa' = 'none';
   let highlightedUserId: string | null = null;
   let highlightClearTimer: number | null = null;
   let draftMethods: PaymentMethodItem[] = resolvePaymentMethodsList(DEFAULT_PAYMENT_SETTINGS).map(
@@ -1650,7 +1649,8 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     container.append(card);
   };
 
-  const renderSettingsTab = (container: HTMLElement) => {
+  const renderSettingsTab = (container: HTMLElement, options?: { showEditor?: boolean }) => {
+    const showEditor = options?.showEditor === true;
     const s = currentState.paymentSettings;
     if (!draftMethodsDirty) {
       draftMethods = resolvePaymentMethodsList(s).map((m) => ({ ...m }));
@@ -1661,17 +1661,14 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     }
 
     const layout = document.createElement('div');
-    layout.className = 'grid gap-6 lg:grid-cols-12 items-start';
+    layout.className = showEditor ? 'grid gap-6 lg:grid-cols-12 items-start' : 'max-w-2xl';
 
     const formCard = document.createElement('div');
-    formCard.className = paymentSettingsExpanded
-      ? 'lg:col-span-7 rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-5'
-      : 'lg:col-span-7 rounded-2xl border border-[#DED9CF] bg-white px-5 py-4 transition-colors hover:border-[#C5BEB0]';
+    formCard.className =
+      'lg:col-span-7 rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-5';
 
     const head = document.createElement('div');
-    head.className = paymentSettingsExpanded
-      ? 'flex items-start justify-between gap-3 pb-3 border-b border-[#EAE5DA]'
-      : 'flex items-center justify-between gap-3 cursor-pointer';
+    head.className = 'flex items-start justify-between gap-3 pb-3 border-b border-[#EAE5DA]';
 
     const headLeft = document.createElement('div');
     headLeft.className = 'min-w-0';
@@ -1691,47 +1688,30 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
     const desc = document.createElement('p');
     desc.className = 'mt-1 text-xs text-[#606B76]';
-    if (paymentSettingsExpanded) {
-      desc.textContent =
-        'Adicione quantos números Multicaixa Express, contas IBAN ou Referências precisar. Todos os métodos ativos aparecem para os clientes.';
-    } else {
-      const mPricePreview = Number(draftMonthlyPrice) || s.monthlyPlanPriceKz || PLAN_DEFAULTS.monthlyPriceKz;
-      const lPricePreview = Number(draftPlanPrice) || s.planPriceKz;
-      const enabledCount = draftMethods.filter((m) => m.enabled).length;
-      desc.textContent = `Mensal: ${formatKwanza(Math.round(mPricePreview))} · Vitalício: ${formatKwanza(Math.round(lPricePreview))} · ${enabledCount} método${enabledCount === 1 ? '' : 's'} ativo${enabledCount === 1 ? '' : 's'}`;
-    }
+    desc.textContent =
+      'Adicione quantos números Multicaixa Express, contas IBAN ou Referências precisar. Todos os métodos ativos aparecem para os clientes.';
     headLeft.append(titleRow, desc);
 
-    const toggleSettingsBtn = document.createElement('button');
-    toggleSettingsBtn.type = 'button';
-    toggleSettingsBtn.setAttribute('aria-expanded', paymentSettingsExpanded ? 'true' : 'false');
-    toggleSettingsBtn.className = paymentSettingsExpanded
-      ? 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#165B68] bg-[#EEF6F8] px-3.5 py-1.5 text-xs font-semibold text-[#165B68] hover:bg-[#DCECEF] normal-case whitespace-nowrap shrink-0'
-      : 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap shrink-0';
-    toggleSettingsBtn.textContent = paymentSettingsExpanded ? 'Recolher ▴' : 'Editar ▾';
-    toggleSettingsBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      paymentSettingsExpanded = !paymentSettingsExpanded;
-      if (!paymentSettingsExpanded) {
-        addMethodMenuOpen = false;
-      }
+    const closeSettingsBtn = document.createElement('button');
+    closeSettingsBtn.type = 'button';
+    closeSettingsBtn.className =
+      'inline-flex min-h-[36px] items-center rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-1.5 text-xs font-semibold text-[#4E5A65] hover:bg-[#ECE8DF] hover:text-[#1D232A] normal-case whitespace-nowrap shrink-0';
+    closeSettingsBtn.textContent = 'Fechar';
+    closeSettingsBtn.addEventListener('click', () => {
+      addMethodMenuOpen = false;
+      settingsSubView = 'none';
       render();
     });
-    if (!paymentSettingsExpanded) {
-      head.addEventListener('click', () => {
-        paymentSettingsExpanded = true;
-        render();
-      });
-    }
-    head.append(headLeft, toggleSettingsBtn);
+    head.append(headLeft, closeSettingsBtn);
 
     const form = document.createElement('form');
     form.className = 'space-y-5';
     form.setAttribute('data-admin-payment-settings-form', 'true');
 
     const previewCard = document.createElement('aside');
-    previewCard.className =
-      'lg:col-span-5 rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 space-y-3 text-xs';
+    previewCard.className = showEditor
+      ? 'lg:col-span-5 rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 space-y-3 text-xs'
+      : 'rounded-2xl border border-[#DED9CF] bg-[#FDFBF7] p-5 space-y-3 text-xs';
 
     const updatePreviewCard = () => {
       const mPriceNum = Number(draftMonthlyPrice) || s.monthlyPlanPriceKz || PLAN_DEFAULTS.monthlyPriceKz;
@@ -2394,18 +2374,14 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         settingsFormError = '';
         addMethodMenuOpen = false;
         expandedMethodIds.clear();
-        paymentSettingsExpanded = false;
+        settingsSubView = 'none';
         render();
       });
       actionsRow.append(resetBtn);
     }
 
     form.append(rowPlans, row1, methodsSection, errMsg, actionsRow);
-    if (paymentSettingsExpanded) {
-      formCard.append(head, form);
-    } else {
-      formCard.append(head);
-    }
+    formCard.append(head, form);
 
     updatePreviewCard();
 
@@ -2455,12 +2431,16 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         draftMethods = resolvePaymentMethodsList(check.data).map((m) => ({ ...m }));
         addMethodMenuOpen = false;
         expandedMethodIds.clear();
-        paymentSettingsExpanded = false;
+        settingsSubView = 'none';
         render();
       }
     });
 
-    layout.append(formCard, previewCard);
+    if (showEditor) {
+      layout.append(formCard, previewCard);
+    } else {
+      layout.append(previewCard);
+    }
     container.append(layout);
 
     if (pendingFocusMethodId) {
@@ -3216,58 +3196,45 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
         renderTabLoading(container, 'Carregando aprovações pendentes...');
       } else {
-        renderUserRows(container, pendingUsers, 'pending');
+        const subBar = document.createElement('div');
+        subBar.className = 'flex flex-wrap items-center gap-2';
 
-        // Collapsible Arquivados / Recusados section inside Aprovações Pendentes
-        const archivedCard = document.createElement('section');
-        archivedCard.className = archivedSectionExpanded
-          ? 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-4'
-          : 'rounded-2xl border border-[#DED9CF] bg-white px-5 py-4 transition-colors hover:border-[#C5BEB0]';
-
-        const archHead = document.createElement('div');
-        archHead.className = archivedSectionExpanded
-          ? 'flex items-start justify-between gap-3 pb-3 border-b border-[#EAE5DA]'
-          : 'flex items-center justify-between gap-3 cursor-pointer';
-
-        const archTitleBox = document.createElement('div');
-        archTitleBox.className = 'min-w-0';
-        const archH2 = document.createElement('h2');
-        archH2.className = 'font-display text-base font-bold text-[#1D232A]';
-        archH2.textContent = `Arquivados / Recusados (${archivedUsers.length})`;
-        const archSub = document.createElement('p');
-        archSub.className = 'mt-0.5 text-xs text-[#606B76]';
-        archSub.textContent = archivedSectionExpanded
-          ? 'Pedidos recusados por falta de pagamento. Se o cliente pagar depois, confirme o pagamento aqui — ou elimine a transação.'
-          : archivedUsers.length === 0
-            ? 'Nenhuma transação recusada ou arquivada.'
-            : `${archivedUsers.length} pedido${archivedUsers.length === 1 ? '' : 's'} recusado${archivedUsers.length === 1 ? '' : 's'} · clique para gerir ou confirmar pagamento`;
-        archTitleBox.append(archH2, archSub);
-
-        const archToggleBtn = document.createElement('button');
-        archToggleBtn.type = 'button';
-        archToggleBtn.setAttribute('aria-expanded', archivedSectionExpanded ? 'true' : 'false');
-        archToggleBtn.className = archivedSectionExpanded
-          ? 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#165B68] bg-[#EEF6F8] px-3.5 py-1.5 text-xs font-semibold text-[#165B68] hover:bg-[#DCECEF] normal-case whitespace-nowrap shrink-0'
-          : 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap shrink-0';
-        archToggleBtn.textContent = archivedSectionExpanded ? 'Recolher ▴' : 'Ver arquivados ▾';
-        archToggleBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          archivedSectionExpanded = !archivedSectionExpanded;
+        const pendingViewBtn = document.createElement('button');
+        pendingViewBtn.type = 'button';
+        pendingViewBtn.setAttribute('aria-pressed', String(pendingSubView === 'pending'));
+        pendingViewBtn.className =
+          pendingSubView === 'pending'
+            ? 'min-h-[40px] rounded-xl bg-[#165B68] px-4 py-2 text-xs font-semibold text-white normal-case whitespace-nowrap'
+            : 'min-h-[40px] rounded-xl border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
+        pendingViewBtn.textContent = `Pendentes (${pendingUsers.length})`;
+        pendingViewBtn.addEventListener('click', () => {
+          if (pendingSubView === 'pending') return;
+          pendingSubView = 'pending';
           render();
         });
-        if (!archivedSectionExpanded) {
-          archHead.addEventListener('click', () => {
-            archivedSectionExpanded = true;
-            render();
-          });
-        }
 
-        archHead.append(archTitleBox, archToggleBtn);
-        archivedCard.append(archHead);
-        if (archivedSectionExpanded) {
-          renderUserRows(archivedCard, archivedUsers, 'archived', { embedded: true });
+        const archivedViewBtn = document.createElement('button');
+        archivedViewBtn.type = 'button';
+        archivedViewBtn.setAttribute('aria-pressed', String(pendingSubView === 'archived'));
+        archivedViewBtn.className =
+          pendingSubView === 'archived'
+            ? 'min-h-[40px] rounded-xl bg-[#165B68] px-4 py-2 text-xs font-semibold text-white normal-case whitespace-nowrap'
+            : 'min-h-[40px] rounded-xl border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
+        archivedViewBtn.textContent = `Arquivados (${archivedUsers.length})`;
+        archivedViewBtn.addEventListener('click', () => {
+          if (pendingSubView === 'archived') return;
+          pendingSubView = 'archived';
+          render();
+        });
+
+        subBar.append(pendingViewBtn, archivedViewBtn);
+        container.append(subBar);
+
+        if (pendingSubView === 'archived') {
+          renderUserRows(container, archivedUsers, 'archived');
+        } else {
+          renderUserRows(container, pendingUsers, 'pending');
         }
-        container.append(archivedCard);
       }
     } else if (activeTab === 'active') {
       if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
@@ -3282,64 +3249,64 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         renderDownloadsTab(container);
       }
     } else {
-      if (currentState.loading.settings && !currentState.loaded.settings) {
-        renderTabLoading(container, 'Carregando configurações de pagamento...');
-      } else {
-        renderSettingsTab(container);
-      }
+      // Top section buttons inside Configurações
+      const settingsNavBar = document.createElement('div');
+      settingsNavBar.className = 'flex flex-wrap items-center gap-2';
 
-      // Collapsible App & Instalações (PWA) section inside Configurações
-      const pwaCard = document.createElement('section');
-      pwaCard.className = pwaSectionExpanded
-        ? 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-5'
-        : 'rounded-2xl border border-[#DED9CF] bg-white px-5 py-4 transition-colors hover:border-[#C5BEB0]';
-
-      const pwaHead = document.createElement('div');
-      pwaHead.className = pwaSectionExpanded
-        ? 'flex items-start justify-between gap-3 pb-3 border-b border-[#EAE5DA]'
-        : 'flex items-center justify-between gap-3 cursor-pointer';
-
-      const pwaTitleBox = document.createElement('div');
-      pwaTitleBox.className = 'min-w-0';
-      const pwaH2 = document.createElement('h2');
-      pwaH2.className = 'font-display text-lg font-bold text-[#1D232A]';
-      pwaH2.textContent = `App & Instalações (${pwaInstalledTotal})`;
-      const pwaSub = document.createElement('p');
-      pwaSub.className = 'mt-1 text-xs text-[#606B76]';
-      if (pwaSectionExpanded) {
-        pwaSub.textContent =
-          'Acompanhe quem já instalou o Habita Studio no telemóvel ou computador, dispositivo e histórico.';
-      } else if (currentState.loaded.pwa) {
-        const m = currentState.pwaMetrics;
-        pwaSub.textContent = `${m.installedCount} instalado${m.installedCount === 1 ? '' : 's'} · ${m.notInstalledCount} não instalado${m.notInstalledCount === 1 ? '' : 's'} · ${m.installRate}% de adesão`;
-      } else {
-        pwaSub.textContent = `${pwaInstalledTotal} utilizador${pwaInstalledTotal === 1 ? '' : 'es'} instalaram o app · clique para ver detalhes`;
-      }
-      pwaTitleBox.append(pwaH2, pwaSub);
-
-      const pwaToggleBtn = document.createElement('button');
-      pwaToggleBtn.type = 'button';
-      pwaToggleBtn.setAttribute('aria-expanded', pwaSectionExpanded ? 'true' : 'false');
-      pwaToggleBtn.className = pwaSectionExpanded
-        ? 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#165B68] bg-[#EEF6F8] px-3.5 py-1.5 text-xs font-semibold text-[#165B68] hover:bg-[#DCECEF] normal-case whitespace-nowrap shrink-0'
-        : 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap shrink-0';
-      pwaToggleBtn.textContent = pwaSectionExpanded ? 'Recolher ▴' : 'Ver detalhes ▾';
-      pwaToggleBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        pwaSectionExpanded = !pwaSectionExpanded;
+      const paySettingsBtn = document.createElement('button');
+      paySettingsBtn.type = 'button';
+      paySettingsBtn.setAttribute('aria-expanded', String(settingsSubView === 'payment'));
+      paySettingsBtn.className =
+        settingsSubView === 'payment'
+          ? 'inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#165B68] px-4 py-2 text-xs font-semibold text-white normal-case whitespace-nowrap'
+          : 'inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
+      paySettingsBtn.textContent = draftMethodsDirty
+        ? 'Configurações de Pagamento (Por salvar)'
+        : 'Configurações de Pagamento';
+      paySettingsBtn.addEventListener('click', () => {
+        settingsSubView = settingsSubView === 'payment' ? 'none' : 'payment';
+        if (settingsSubView !== 'payment') addMethodMenuOpen = false;
         render();
       });
-      if (!pwaSectionExpanded) {
-        pwaHead.addEventListener('click', () => {
-          pwaSectionExpanded = true;
+
+      const pwaSettingsBtn = document.createElement('button');
+      pwaSettingsBtn.type = 'button';
+      pwaSettingsBtn.setAttribute('aria-expanded', String(settingsSubView === 'pwa'));
+      pwaSettingsBtn.className =
+        settingsSubView === 'pwa'
+          ? 'inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#165B68] px-4 py-2 text-xs font-semibold text-white normal-case whitespace-nowrap'
+          : 'inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
+      pwaSettingsBtn.textContent = `App & Instalações (${pwaInstalledTotal})`;
+      pwaSettingsBtn.addEventListener('click', () => {
+        settingsSubView = settingsSubView === 'pwa' ? 'none' : 'pwa';
+        render();
+      });
+
+      settingsNavBar.append(paySettingsBtn, pwaSettingsBtn);
+      container.append(settingsNavBar);
+
+      if (settingsSubView === 'pwa') {
+        const pwaSection = document.createElement('section');
+        pwaSection.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-5';
+        const pwaHead = document.createElement('div');
+        pwaHead.className = 'flex items-start justify-between gap-3 pb-3 border-b border-[#EAE5DA]';
+        const pwaTitleBox = document.createElement('div');
+        pwaTitleBox.innerHTML = `
+          <h2 class="font-display text-lg font-bold text-[#1D232A]">App & Instalações (${pwaInstalledTotal})</h2>
+          <p class="mt-1 text-xs text-[#606B76]">Acompanhe quem já instalou o Habita Studio no telemóvel ou computador, dispositivo e histórico.</p>
+        `;
+        const closePwaBtn = document.createElement('button');
+        closePwaBtn.type = 'button';
+        closePwaBtn.className =
+          'inline-flex min-h-[36px] items-center rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-1.5 text-xs font-semibold text-[#4E5A65] hover:bg-[#ECE8DF] hover:text-[#1D232A] normal-case whitespace-nowrap shrink-0';
+        closePwaBtn.textContent = 'Fechar';
+        closePwaBtn.addEventListener('click', () => {
+          settingsSubView = 'none';
           render();
         });
-      }
+        pwaHead.append(pwaTitleBox, closePwaBtn);
+        pwaSection.append(pwaHead);
 
-      pwaHead.append(pwaTitleBox, pwaToggleBtn);
-      pwaCard.append(pwaHead);
-
-      if (pwaSectionExpanded) {
         const pwaBody = document.createElement('div');
         pwaBody.className = 'space-y-5';
         if (currentState.loading.pwa && !currentState.loaded.pwa) {
@@ -3347,10 +3314,15 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         } else {
           renderPwaTab(pwaBody);
         }
-        pwaCard.append(pwaBody);
+        pwaSection.append(pwaBody);
+        container.append(pwaSection);
+      } else {
+        if (currentState.loading.settings && !currentState.loaded.settings) {
+          renderTabLoading(container, 'Carregando configurações de pagamento...');
+        } else {
+          renderSettingsTab(container, { showEditor: settingsSubView === 'payment' });
+        }
       }
-
-      container.append(pwaCard);
     }
 
     wrapper.append(container);
@@ -3377,6 +3349,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
   const focusUserRow = (userId: number | string) => {
     activeTab = 'pending';
+    pendingSubView = 'pending';
     searchQuery = '';
     highlightedUserId = String(userId);
     render();
