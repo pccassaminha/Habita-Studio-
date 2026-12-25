@@ -316,30 +316,26 @@ export function buildWhatsAppPaymentMessage(params: {
 
   const tier: PlanTier = params.planTier === 'mensal_1000' ? 'mensal_1000' : 'vitalicio_3500';
   const limit = Math.max(1, Math.round(Number(params.monthlyPlanLimit) || 10));
-  const planLine =
-    params.isUpgrade
-      ? 'Plano: Atualização para Plano Vitalício (Diferença do Plano Mensal Ativo)'
-      : tier === 'mensal_1000'
-        ? `Plano: Plano Mensal (1 mês · até ${limit} plantas)`
-        : `Plano: Plano Vitalício (plantas ilimitadas · sem validade)`;
+  const planLine = params.isUpgrade
+    ? 'Upgrade: Plano Vitalício (diferença do Mensal)'
+    : tier === 'mensal_1000'
+      ? `Plano Mensal (1 mês · até ${limit} plantas)`
+      : 'Plano Vitalício (ilimitado · pagamento único)';
   const valueLine =
-    params.isUpgrade
-      ? `Valor: ${formattedPrice} (diferença após abatimento do plano mensal)`
-      : tier === 'mensal_1000'
-        ? `Valor: ${formattedPrice} (assinatura mensal)`
-        : `Valor: ${formattedPrice} (pagamento único · acesso vitalício)`;
+    tier === 'mensal_1000' && !params.isUpgrade
+      ? `Valor: ${formattedPrice} (assinatura mensal)`
+      : `Valor: ${formattedPrice}`;
 
   const lines = [
-    'Olá, suporte Habita Studio!',
     params.isUpgrade
-      ? 'Acabei de efetuar o pagamento da diferença para atualizar para o Plano Vitalício e envio abaixo o comprovativo:'
-      : 'Acabei de efetuar o pagamento do meu acesso e envio abaixo o meu comprovativo/talão:',
+      ? 'Olá, Habita Studio! Segue o comprovativo da diferença de upgrade:'
+      : 'Olá, Habita Studio! Segue o comprovativo do meu pagamento:',
     '',
     `Nome: ${sanitizeLine(params.displayName, 120)}`,
-    `Telefone: ${sanitizeLine(params.phone, 40)}`,
+    `Tel: ${sanitizeLine(params.phone, 40)}`,
     `E-mail: ${sanitizeLine(params.email, 160)}`,
     planLine,
-    `Método escolhido: ${methodDetailLine}`,
+    `Método: ${methodDetailLine}`,
     valueLine,
   ];
   const confirmedEntityName =
@@ -347,14 +343,9 @@ export function buildWhatsAppPaymentMessage(params: {
       ? sanitizeLine(item?.holderName || params.referenceEntityName || '', 120)
       : '';
   if (confirmedEntityName) {
-    lines.push(`Entidade confirmada: ${confirmedEntityName}`);
+    lines.push(`Entidade: ${confirmedEntityName}`);
   }
-  lines.push(
-    '',
-    params.isUpgrade
-      ? 'Por favor, confirme a diferença e ative o meu Plano Vitalício definitivo.'
-      : 'Por favor, confirme e ative a minha conta.',
-  );
+  lines.push('', 'Pode confirmar e ativar a minha conta?');
   return lines.join('\n');
 }
 

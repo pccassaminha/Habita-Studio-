@@ -1033,20 +1033,56 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         rightSide.append(amt);
 
         if (callbacks.onDeleteBillingEntry && e.docId) {
-          const delBtn = document.createElement('button');
-          delBtn.type = 'button';
-          delBtn.title = 'Eliminar este lançamento do faturamento';
-          delBtn.setAttribute('aria-label', `Eliminar lançamento de ${e.userName || e.userEmail}`);
-          delBtn.className =
-            'inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E6C5C2] bg-white text-[#B93B32] hover:bg-[#FDF2F2] transition-colors shrink-0';
-          delBtn.innerHTML =
-            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>';
-          delBtn.addEventListener('click', () => {
-            targetBillingEntry = e;
-            modalMode = 'delete_billing_entry';
+          const menuKey = `billing:${e.docId}`;
+          const isOpen = openRowMenuKey === menuKey;
+          const menuWrap = document.createElement('div');
+          menuWrap.className = 'relative shrink-0';
+
+          const trigger = document.createElement('button');
+          trigger.type = 'button';
+          trigger.setAttribute('aria-label', `Mais ações para ${e.userName || e.userEmail}`);
+          trigger.setAttribute('aria-haspopup', 'menu');
+          trigger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+          trigger.title = 'Mais ações';
+          trigger.className = isOpen
+            ? 'inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#EEF6F8] text-[#165B68] transition-colors'
+            : 'inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#9AA2A9] hover:bg-[#EFECE3] hover:text-[#47535E] transition-colors';
+          trigger.innerHTML =
+            '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>';
+          trigger.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            openRowMenuKey = isOpen ? null : menuKey;
             render();
           });
-          rightSide.append(delBtn);
+          menuWrap.append(trigger);
+
+          if (isOpen) {
+            const menu = document.createElement('div');
+            menu.setAttribute('role', 'menu');
+            menu.className =
+              'absolute right-0 top-[calc(100%+6px)] z-40 min-w-[192px] rounded-xl border border-[#DED9CF] bg-white p-1.5 shadow-[0_12px_32px_rgba(29,35,42,0.16)]';
+            menu.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+            });
+
+            const delItem = document.createElement('button');
+            delItem.type = 'button';
+            delItem.setAttribute('role', 'menuitem');
+            delItem.className =
+              'flex min-h-[38px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#B93B32] hover:bg-[#FDF2F2] normal-case whitespace-nowrap';
+            delItem.innerHTML =
+              '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg><span>Eliminar lançamento</span>';
+            delItem.addEventListener('click', () => {
+              openRowMenuKey = null;
+              targetBillingEntry = e;
+              modalMode = 'delete_billing_entry';
+              render();
+            });
+            menu.append(delItem);
+            menuWrap.append(menu);
+          }
+
+          rightSide.append(menuWrap);
         }
 
         li.append(info, rightSide);

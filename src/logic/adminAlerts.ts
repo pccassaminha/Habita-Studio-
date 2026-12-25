@@ -287,11 +287,11 @@ export function buildPendingPaymentRecoveryEmail(params: {
 
   const pendingPlanLine =
     requestedTier === 'vitalicio_3500'
-      ? `Plano Vitalício (${formatKwanza(vitalicioPrice)} — pagamento único, acesso ilimitado)`
-      : `Plano Mensal (${formatKwanza(monthlyPrice)} — 30 dias, até ${monthlyLimit} plantas)`;
+      ? `Plano Vitalício (${formatKwanza(vitalicioPrice)} · pagamento único)`
+      : `Plano Mensal (${formatKwanza(monthlyPrice)} · 30 dias)`;
 
   const methodLine = methodInfo.hasMethod
-    ? `• Método identificado: ${methodInfo.shortSummary}`
+    ? `Método: ${methodInfo.shortSummary}`
     : '';
 
   const activeMethods = getActivePaymentMethods(settings).slice(0, 4);
@@ -306,53 +306,38 @@ export function buildPendingPaymentRecoveryEmail(params: {
 
   const waDigits = normalizeWhatsAppDigits(settings.whatsappSupportNumber ?? '');
   const supportLine = waDigits
-    ? `Precisa de ajuda ou quer enviar o comprovativo? Fale connosco no WhatsApp: https://wa.me/${waDigits}`
-    : 'Se já realizou o pagamento, basta responder a este e-mail com o comprovativo para ativarmos a sua conta.';
+    ? `Comprovativo ou dúvida no WhatsApp: https://wa.me/${waDigits}`
+    : 'Se já pagou, responda a este e-mail com o comprovativo.';
 
   const lines: string[] = [
     greeting,
     '',
-    'Notámos que a sua inscrição no Habita Studio já está criada, mas o pagamento ainda se encontra pendente para liberação do acesso às suas plantas 2D, maquetes 3D e exportação em PDF A3.',
+    'A sua conta no Habita Studio já está criada, mas o pagamento ainda está pendente.',
     '',
-    'Resumo do seu acesso pendente:',
-    `• Plano selecionado: ${pendingPlanLine}`,
+    pendingPlanLine,
   ];
   if (methodLine) lines.push(methodLine);
-  lines.push(
-    '',
-    'Para concluir o pagamento agora, aceda diretamente à página de pagamento:',
-    paymentUrl,
-    '',
-  );
+  lines.push('', 'Concluir pagamento:', paymentUrl, '');
 
   if (paymentDetailLines.length > 0) {
-    lines.push('Dados rápidos de pagamento:');
+    lines.push('Dados rápidos:');
     lines.push(...paymentDetailLines);
     lines.push('');
   }
 
-  if (requestedTier === 'vitalicio_3500') {
+  if (requestedTier !== 'vitalicio_3500') {
     lines.push(
-      `Dica: com o Plano Vitalício (${formatKwanza(vitalicioPrice)}), paga apenas uma vez e tem acesso completo e ilimitado para sempre, sem mensalidades.`,
-    );
-  } else {
-    lines.push(
-      `Dica: se preferir acesso total e sem limites para sempre (sem renovar todos os meses), também pode ativar diretamente o Plano Vitalício por ${formatKwanza(vitalicioPrice)} (pagamento único) na mesma página.`,
+      `Se preferir sem mensalidades, pode optar pelo Plano Vitalício por ${formatKwanza(vitalicioPrice)} (pagamento único).`,
+      '',
     );
   }
 
-  lines.push(
-    '',
-    supportLine,
-    '',
-    'Estamos à disposição para ativar a sua conta assim que confirmar!',
-    'Equipa Habita Studio',
-  );
+  lines.push(supportLine, '', 'Equipa Habita Studio');
 
   const subject =
     requestedTier === 'vitalicio_3500'
-      ? 'Habita Studio — Falta concluir o seu Plano Vitalício'
-      : 'Habita Studio — O seu pagamento está pendente';
+      ? 'Habita Studio — Concluir Plano Vitalício'
+      : 'Habita Studio — Pagamento pendente';
   const body = lines.join('\n');
 
   const gmailParams = new URLSearchParams({
@@ -415,8 +400,8 @@ export function buildPendingPaymentRecoveryWhatsApp(params: {
 
   const planLine =
     requestedTier === 'vitalicio_3500'
-      ? `*Plano Vitalício* (${formatKwanza(vitalicioPrice)} — pagamento único, ilimitado)`
-      : `*Plano Mensal* (${formatKwanza(monthlyPrice)} — 30 dias, até ${monthlyLimit} plantas)`;
+      ? `*Plano Vitalício* (${formatKwanza(vitalicioPrice)} · pagamento único)`
+      : `*Plano Mensal* (${formatKwanza(monthlyPrice)} · 30 dias)`;
 
   const activeMethods = getActivePaymentMethods(settings).slice(0, 3);
   const paymentLines = activeMethods.map((item) => {
@@ -429,29 +414,28 @@ export function buildPendingPaymentRecoveryWhatsApp(params: {
   });
 
   const lines: string[] = [
-    `${greeting} Tudo bem?`,
+    greeting,
+    'A sua inscrição no *Habita Studio* está pendente de pagamento.',
     '',
-    'Notámos que a sua inscrição no *Habita Studio* está pendente de pagamento para liberar o acesso às plantas 2D, maquetes 3D e PDF A3.',
-    '',
-    `Plano: ${planLine}`,
+    planLine,
   ];
   if (methodInfo.hasMethod) {
-    lines.push(`Método identificado: ${methodInfo.shortSummary}`);
+    lines.push(`Método: ${methodInfo.shortSummary}`);
   }
-  lines.push('', `Aceda à página de pagamento:\n${paymentUrl}`);
+  lines.push('', `Concluir aqui:\n${paymentUrl}`);
 
   if (paymentLines.length > 0) {
-    lines.push('', '*Dados rápidos de pagamento:*', ...paymentLines);
+    lines.push('', '*Dados rápidos:*', ...paymentLines);
   }
 
-  lines.push(
-    '',
-    requestedTier === 'vitalicio_3500'
-      ? `Com o *Plano Vitalício* (${formatKwanza(vitalicioPrice)}) paga uma única vez e tem acesso ilimitado para sempre.`
-      : `Se preferir acesso *ilimitado e sem mensalidades*, também pode ativar direto o *Plano Vitalício* por *${formatKwanza(vitalicioPrice)}* na mesma página.`,
-    '',
-    'Assim que efetuar o pagamento, envie o comprovativo por aqui que ativamos a sua conta!',
-  );
+  if (requestedTier !== 'vitalicio_3500') {
+    lines.push(
+      '',
+      `Prefere sem mensalidades? *Plano Vitalício* por *${formatKwanza(vitalicioPrice)}*.`,
+    );
+  }
+
+  lines.push('', 'Ao pagar, envie o comprovativo por aqui.');
 
   const message = lines.join('\n');
   return {
@@ -506,35 +490,24 @@ export function buildApprovedWelcomeWhatsApp(params: {
 
   const planSummary =
     effectiveTier === 'vitalicio_3500'
-      ? '🌟 *Plano Vitalício* — Acesso completo e ilimitado (sem validade)'
-      : `📅 *Plano Mensal* — Acesso por 30 dias (até ${monthlyLimit} gerações)${
-          user.planExpiresAt ? `\nVálido até: *${formatShortPlanDate(user.planExpiresAt)}*` : ''
+      ? '*Plano Vitalício* — acesso ilimitado'
+      : `*Plano Mensal*${
+          user.planExpiresAt ? ` — válido até ${formatShortPlanDate(user.planExpiresAt)}` : ' — 30 dias'
         }`;
 
-  const emailLine = user.email ? `\n📧 Conta: ${user.email}` : '';
+  const emailLine = user.email ? `\nConta: ${user.email}` : '';
 
   const lines: string[] = [
     '✅ *CONTA LIBERADA — HABITA STUDIO*',
     '',
     greeting,
+    'Pagamento confirmado! O seu acesso já está ativo.',
     '',
-    'O seu pagamento foi confirmado e o seu acesso já está *100% ativo*! Já pode entrar e começar a criar os seus projetos agora mesmo.',
-    '',
-    '📌 *Resumo do seu acesso:*',
     planSummary + emailLine,
     '',
-    '🏠 *O que já está disponível para si:*',
-    '• Editor de Planta Baixa 2D personalizável',
-    '• Maquete 3D interativa e Visita Interior 360°',
-    '• Exportação profissional em PDF A3 oficial',
-    '• Área Meus Projetos e ligação ao Google Drive',
+    `Aceda aqui:\n${appUrl}`,
     '',
-    '🚀 *Aceda agora ao Habita Studio:*',
-    appUrl,
-    '',
-    '_Dica: guarde este link ou instale a app no ecrã inicial para abrir mais rápido._',
-    '',
-    'Qualquer dúvida, estamos por aqui para ajudar. Bom projeto!',
+    'Bom projeto!',
     '*Equipa Habita Studio*',
   ];
 
