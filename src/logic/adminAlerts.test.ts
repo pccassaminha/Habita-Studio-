@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildAdminNotificationReadKey,
   buildApprovedWelcomeWhatsApp,
   buildPaymentPageUrl,
   buildPendingPaymentRecoveryEmail,
@@ -8,11 +9,14 @@ import {
   buildSmsQuickUrl,
   buildSmsReminderMessage,
   computePendingWaitInfo,
+  countUnreadAdminNotifications,
   evaluateDueAdminAlerts,
   formatSmsE164,
   getStageLabel,
   isAwaitingPaymentPending,
   isExpiredPendingWait,
+  loadReadNotificationKeys,
+  markAdminNotificationsRead,
   partitionPendingUsers,
   type AdminAlertCandidate,
 } from './adminAlerts.ts';
@@ -338,3 +342,46 @@ test('recovery WhatsApp and Email messages omit redundant Multicaixa Express Pri
   assert.match(email.body, /• Multicaixa Express: 921 167 980/);
   assert.doesNotMatch(email.body, /Multicaixa Express Principal/);
 });
+
+test('admin bell notifications clear unread badge once opened and persist read state', () => {
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+
+  const pending4 = [
+    { id: 1, paymentConfirmedAt: null },
+    { id: 2, paymentConfirmedAt: '2026-12-25T08:00:00.000Z' },
+    { id: 3, paymentConfirmedAt: null },
+    { id: 4, paymentConfirmedAt: null },
+  ];
+
+  let readKeys = loadReadNotificationKeys(storage);
+  assert.equal(countUnreadAdminNotifications(pending4, readKeys), 4);
+
+  // Admin opens notifications -> all 4 marked read immediately
+  readKeys = markAdminNotificationsRead(pending4, readKeys, storage);
+  assert.equal(countUnreadAdminNotifications(pending4, readKeys), 0);
+
+  // Reloading from storage keeps unread count at 0
+  const reloadedKeys = loadReadNotificationKeys(storage);
+  assert.equal(countUnreadAdminNotifications(pending4, reloadedKeys), 0);
+
+  // A 5th brand-new pending user arrives -> only 1 unread badge
+  const pending5 = [...pending4, { id: 5, paymentConfirmedAt: null }];
+  assert.equal(countUnreadAdminNotifications(pending5, reloadedKeys), 1);
+
+  // User 1 newly confirms payment -> surfaces as 1 additional unread item
+  const pendingConfirmed = pending5.map((u) =>
+    u.id === 1 ? { ...u, paymentConfirmedAt: '2026-12-25T10:15:00.000Z' } : u,
+  );
+  assert.equal(countUnreadAdminNotifications(pendingConfirmed, reloadedKeys), 2);
+  assert.equal(
+    buildAdminNotificationReadKey({ id: 1, paymentConfirmedAt: '2026-12-25T10:15:00.000Z' }),
+    '1|confirmed',
+  );
+});
+

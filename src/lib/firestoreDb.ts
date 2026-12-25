@@ -13,6 +13,8 @@ import {
   memoryLocalCache,
   onSnapshot,
   orderBy,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   query,
   serverTimestamp,
   setDoc,
@@ -29,14 +31,28 @@ export const db = (() => {
     return initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
         ignoreUndefinedProperties: true,
-        localCache: memoryLocalCache(),
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
       },
       firebaseConfig.firestoreDatabaseId,
     );
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+          ignoreUndefinedProperties: true,
+          localCache: memoryLocalCache(),
+        },
+        firebaseConfig.firestoreDatabaseId,
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
   }
 })();
 
@@ -175,6 +191,40 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+function isTransientOfflineError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '').toLowerCase()
+      : '';
+  return (
+    code === 'unavailable' ||
+    msg.includes('the client is offline') ||
+    msg.includes("backend didn't respond") ||
+    msg.includes('could not reach cloud firestore backend')
+  );
+}
+
+async function withOfflineRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (
+        attempt < maxRetries &&
+        isTransientOfflineError(error) &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, 1200 * attempt));
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
 async function testConnection() {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   if (!firebaseConfig?.projectId || !firebaseConfig?.firestoreDatabaseId) {
@@ -185,7 +235,7 @@ async function testConnection() {
     // Wait for Auth state hydration so the initial Watch stream opens once with the final credentials
     await auth.authStateReady();
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await withOfflineRetry(() => getDocFromServer(doc(db, 'test', 'connection')), 1);
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
@@ -308,7 +358,7 @@ export async function fetchPaymentSettings(): Promise<PaymentSettings> {
   if (!auth.currentUser) return { ...DEFAULT_PAYMENT_SETTINGS };
   const path = 'settings/payment';
   try {
-    const snap = await getDoc(doc(db, 'settings', 'payment'));
+    const snap = await withOfflineRetry(() => getDoc(doc(db, 'settings', 'payment')));
     if (!snap.exists()) return { ...DEFAULT_PAYMENT_SETTINGS };
     const d = snap.data();
     const resolvedPrice =
@@ -521,7 +571,7 @@ export async function ensureMyUserProfile(): Promise<FirestoreUserProfile> {
   const ref = doc(db, 'users', uid);
 
   try {
-    const snap = await getDoc(ref);
+    const snap = await withOfflineRetry(() => getDoc(ref));
     if (snap.exists()) {
       const existingData = snap.data();
       if (
@@ -1034,7 +1084,7 @@ export async function listAdminBootstrap(): Promise<{
   const path = 'users';
   try {
     const q = query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(250));
-    const snap = await getDocs(q);
+    const snap = await withOfflineRetry(() => getDocs(q));
     const profiles = snap.docs.map((d) => mapUserDoc(d.id, d.data()));
     const users: AdminUserRow[] = profiles.map((p) => ({
       id: p.id,
@@ -1365,10 +1415,12 @@ export async function computeAdminBillingSummary(
       : pricingOrDefaultPriceKz;
   const defaultPriceKz = getPlanPriceForTier('vitalicio_3500', pricing);
   try {
-    const [usersSnap, entriesSnap] = await Promise.all([
-      getDocs(query(collection(db, 'users'), limit(250))),
-      getDocs(query(collection(db, 'billing_entries'), orderBy('paidAt', 'desc'), limit(250))),
-    ]);
+    const [usersSnap, entriesSnap] = await withOfflineRetry(() =>
+      Promise.all([
+        getDocs(query(collection(db, 'users'), limit(250))),
+        getDocs(query(collection(db, 'billing_entries'), orderBy('paidAt', 'desc'), limit(250))),
+      ]),
+    );
 
     const userLookup = new Map<string, FirestoreUserProfile>();
     const allUsers = usersSnap.docs.map((d) => {

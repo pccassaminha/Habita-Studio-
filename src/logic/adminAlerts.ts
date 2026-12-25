@@ -727,3 +727,85 @@ export function saveFiredAlertKeys(
     // Ignore storage errors
   }
 }
+
+export const ADMIN_READ_NOTIFICATIONS_KEY = 'habita_admin_read_notifs_v1';
+
+/**
+ * Stable read fingerprint for a pending notification item.
+ * Stays read once opened even as elapsed time increases; only surfaces as unread again
+ * if a previously pending user newly submits a payment confirmation.
+ */
+export function buildAdminNotificationReadKey(user: {
+  id: number | string;
+  paymentConfirmedAt?: string | null;
+}): string {
+  const state = user.paymentConfirmedAt ? 'confirmed' : 'pending';
+  return `${String(user.id)}|${state}`;
+}
+
+export function loadReadNotificationKeys(storage?: Pick<Storage, 'getItem'>): Set<string> {
+  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  if (!store) return new Set();
+  try {
+    const raw = store.getItem(ADMIN_READ_NOTIFICATIONS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(
+      parsed.filter((k): k is string => typeof k === 'string' && k.length > 0).slice(-500),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveReadNotificationKeys(
+  keys: Set<string>,
+  storage?: Pick<Storage, 'setItem'>,
+): void {
+  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  if (!store) return;
+  try {
+    store.setItem(ADMIN_READ_NOTIFICATIONS_KEY, JSON.stringify(Array.from(keys).slice(-500)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function countUnreadAdminNotifications(
+  pendingUsers: ReadonlyArray<{
+    id: number | string;
+    paymentConfirmedAt?: string | null;
+  }>,
+  readKeys: ReadonlySet<string>,
+): number {
+  let unread = 0;
+  for (const user of pendingUsers) {
+    if (!readKeys.has(buildAdminNotificationReadKey(user))) {
+      unread += 1;
+    }
+  }
+  return unread;
+}
+
+export function markAdminNotificationsRead(
+  pendingUsers: ReadonlyArray<{
+    id: number | string;
+    paymentConfirmedAt?: string | null;
+  }>,
+  currentReadKeys: ReadonlySet<string>,
+  storage?: Pick<Storage, 'setItem'>,
+): Set<string> {
+  const next = new Set<string>();
+  // Keep keys for currently active pending items (and mark all current items read)
+  for (const user of pendingUsers) {
+    next.add(buildAdminNotificationReadKey(user));
+  }
+  // Retain recent keys in case list temporarily empties during refresh
+  if (pendingUsers.length === 0) {
+    for (const k of currentReadKeys) next.add(k);
+  }
+  saveReadNotificationKeys(next, storage);
+  return next;
+}
+

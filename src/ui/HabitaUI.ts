@@ -105,13 +105,17 @@ import type { createWalkTourOverlay, InteriorViewSubMode } from './walkTourOverl
 import { pwaManager, type PwaSyncPayload } from '../lib/pwa.ts';
 import { installGlobalDoubleClickGuard, runLockedAction } from '../lib/clickGuard.ts';
 import {
+  buildAdminNotificationReadKey,
   buildSmsReminderMessage,
   computePendingWaitInfo,
+  countUnreadAdminNotifications,
   evaluateDueAdminAlerts,
   getStageLabel,
   isExpiredPendingWait,
   loadAdminAlertSettings,
   loadFiredAlertKeys,
+  loadReadNotificationKeys,
+  markAdminNotificationsRead,
   saveAdminAlertSettings,
   saveFiredAlertKeys,
   type AdminAlertSettings,
@@ -310,6 +314,7 @@ export class HabitaUI {
 
   private adminAlertSettings: AdminAlertSettings = loadAdminAlertSettings();
   private adminFiredAlertKeys: Set<string> = loadFiredAlertKeys();
+  private adminReadNotificationKeys: Set<string> = loadReadNotificationKeys();
   private adminPendingUsers: AdminUserRow[] = [];
   private adminPendingUnsub: (() => void) | null = null;
   private adminOverdueTimer: number | null = null;
@@ -2842,6 +2847,16 @@ export class HabitaUI {
         this.renderAdminBellPopover();
       }
     });
+    window.addEventListener('online', () => {
+      if (!this.isSignedIn()) return;
+      void this.syncProfileFromServer().then(() => {
+        void this.loadPaymentSettings(true);
+        if (this.getAccessGate() === 'admin' && this.activePortal === 'admin') {
+          void this.loadAdminBootstrap(true);
+          void this.loadAdminBilling(true);
+        }
+      });
+    });
   }
 
   private playAdminAlertChime() {
@@ -3089,6 +3104,13 @@ export class HabitaUI {
     this.adminBellMenuOpen = false;
     this.adminBellPopoverEl?.remove();
     this.adminBellPopoverEl = null;
+    if (this.adminPendingUsers.length > 0) {
+      this.adminReadNotificationKeys = markAdminNotificationsRead(
+        this.adminPendingUsers,
+        this.adminReadNotificationKeys,
+      );
+      this.renderHeader();
+    }
     this.setPortal('admin');
     void this.ensureAdminView().then(async (view) => {
       if (!view) return;
@@ -3117,7 +3139,10 @@ export class HabitaUI {
     const title = document.createElement('div');
     title.className = 'font-display text-sm font-bold text-[#1D232A]';
     title.textContent = `Aprovações Pendentes (${this.adminPendingUsers.length})`;
-    head.append(title);
+    const readTag = document.createElement('span');
+    readTag.className = 'font-mono-tech text-[10px] font-semibold text-[#14533C]';
+    readTag.textContent = this.adminPendingUsers.length > 0 ? 'Lidas' : 'Em dia';
+    head.append(title, readTag);
     pop.append(head);
 
     const notifBar = document.createElement('div');
@@ -3607,27 +3632,46 @@ export class HabitaUI {
       }
 
       if (gate === 'admin') {
-        const pendingCount = this.adminPendingUsers.length;
-        const hasOverdue = this.adminPendingUsers.some((u) => computePendingWaitInfo(u).isOverdue);
+        const unreadCount = countUnreadAdminNotifications(
+          this.adminPendingUsers,
+          this.adminReadNotificationKeys,
+        );
+        const hasUnreadOverdue = this.adminPendingUsers.some(
+          (u) =>
+            !this.adminReadNotificationKeys.has(buildAdminNotificationReadKey(u)) &&
+            computePendingWaitInfo(u).isOverdue,
+        );
         const bellBtn = document.createElement('button');
         bellBtn.type = 'button';
         bellBtn.setAttribute('data-admin-bell-wrap', 'true');
-        bellBtn.setAttribute('aria-label', `Notificações de aprovação (${pendingCount})`);
+        bellBtn.setAttribute(
+          'aria-label',
+          unreadCount > 0
+            ? `Notificações de aprovação (${unreadCount} não lidas)`
+            : 'Notificações de aprovação (todas lidas)',
+        );
         bellBtn.setAttribute('aria-expanded', String(this.adminBellMenuOpen));
         bellBtn.className = `relative inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border px-2 text-xs font-semibold transition-colors normal-case shrink-0 ${
-          hasOverdue
+          hasUnreadOverdue
             ? 'border-[#D97706] bg-[#FFF8EB] text-[#9A5A16] hover:bg-[#FCEFD8]'
-            : pendingCount > 0
+            : unreadCount > 0
               ? 'border-[#BFD9DF] bg-[#EEF6F8] text-[#165B68] hover:bg-[#DCEEEF]'
               : 'border-[#D4CFC4] bg-white text-[#4E5A65] hover:bg-[#EFECE3]'
         }`;
         bellBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>${
-          pendingCount > 0
-            ? `<span class="ml-1 font-mono-tech text-[11px] font-bold tabular-nums">${pendingCount}</span>`
+          unreadCount > 0
+            ? `<span class="ml-1 font-mono-tech text-[11px] font-bold tabular-nums">${unreadCount}</span>`
             : ''
         }`;
         bellBtn.addEventListener('click', () => {
-          this.adminBellMenuOpen = !this.adminBellMenuOpen;
+          const willOpen = !this.adminBellMenuOpen;
+          this.adminBellMenuOpen = willOpen;
+          if (willOpen && this.adminPendingUsers.length > 0) {
+            this.adminReadNotificationKeys = markAdminNotificationsRead(
+              this.adminPendingUsers,
+              this.adminReadNotificationKeys,
+            );
+          }
           this.renderHeader();
           this.renderAdminBellPopover();
         });
