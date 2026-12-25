@@ -23,40 +23,59 @@ const baseUser: AdminAlertCandidate = {
   createdAt: '2026-12-24T12:00:00.000Z',
 };
 
-test('computePendingWaitInfo classifies new, 30m, 1h, and 2h overdue stages accurately', () => {
-  const t0 = Date.parse('2026-12-24T12:00:00.000Z');
-  assert.equal(computePendingWaitInfo(baseUser, t0 + 5 * 60_000).stage, 'new');
-  assert.equal(computePendingWaitInfo(baseUser, t0 + 30 * 60_000).stage, 'overdue_30m');
-  assert.equal(computePendingWaitInfo(baseUser, t0 + 60 * 60_000).stage, 'overdue_1h');
-  assert.equal(computePendingWaitInfo(baseUser, t0 + 125 * 60_000).stage, 'overdue_2h');
-  assert.equal(computePendingWaitInfo(baseUser, t0 + 125 * 60_000).label, 'há 2h 5min');
+test('computePendingWaitInfo classifies new, 1h, 3h, and next-day 12h overdue stages (no 30m)', () => {
+  const t0 = new Date(2026, 11, 24, 15, 0, 0).getTime(); // Dec 24, 15:00 local
+  const user: AdminAlertCandidate = { ...baseUser, createdAt: new Date(t0).toISOString() };
+  assert.equal(computePendingWaitInfo(user, t0 + 30 * 60_000).stage, 'new');
+  assert.equal(computePendingWaitInfo(user, t0 + 59 * 60_000).stage, 'new');
+  assert.equal(computePendingWaitInfo(user, t0 + 60 * 60_000).stage, 'overdue_1h');
+  assert.equal(computePendingWaitInfo(user, t0 + 180 * 60_000).stage, 'overdue_3h');
+  assert.equal(computePendingWaitInfo(user, t0 + 185 * 60_000).label, 'há 3h 5min');
+
+  const nextDay1159 = new Date(2026, 11, 25, 11, 59, 0).getTime();
+  const nextDay1200 = new Date(2026, 11, 25, 12, 0, 0).getTime();
+  assert.equal(computePendingWaitInfo(user, nextDay1159).stage, 'overdue_3h');
+  assert.equal(computePendingWaitInfo(user, nextDay1200).stage, 'overdue_next_day_12h');
 });
 
 test('evaluateDueAdminAlerts fires new and highest reached overdue milestone once without spam', () => {
-  const t0 = Date.parse('2026-12-24T12:00:00.000Z');
+  const t0 = new Date(2026, 11, 24, 15, 0, 0).getTime();
+  const user: AdminAlertCandidate = { ...baseUser, createdAt: new Date(t0).toISOString() };
   const fired = new Set<string>();
 
   // Fresh signup (2 min ago) triggers new alert once
-  const r1 = evaluateDueAdminAlerts([baseUser], t0 + 2 * 60_000, fired);
+  const r1 = evaluateDueAdminAlerts([user], t0 + 2 * 60_000, fired);
   assert.equal(r1.newAlerts.length, 1);
   assert.equal(r1.overdueAlerts.length, 0);
   r1.newAlerts.forEach((a) => fired.add(a.key));
 
-  // Re-evaluating at 5 min does not duplicate
-  const r2 = evaluateDueAdminAlerts([baseUser], t0 + 5 * 60_000, fired);
-  assert.equal(r2.newAlerts.length, 0);
-  assert.equal(r2.overdueAlerts.length, 0);
+  // At 30 min does NOT trigger any reminder
+  const r30 = evaluateDueAdminAlerts([user], t0 + 30 * 60_000, fired);
+  assert.equal(r30.newAlerts.length, 0);
+  assert.equal(r30.overdueAlerts.length, 0);
 
-  // At 2h10m overdue without having fired 30m/1h, emits only 1 overdue_2h alert and seeds lower keys
-  const r3 = evaluateDueAdminAlerts([baseUser], t0 + 130 * 60_000, fired);
+  // At 3h10m overdue without having fired 1h, emits only 1 overdue_3h alert and seeds lower keys
+  const r3 = evaluateDueAdminAlerts([user], t0 + 190 * 60_000, fired);
   assert.equal(r3.overdueAlerts.length, 1);
-  assert.equal(r3.overdueAlerts[0].stage, 'overdue_2h');
+  assert.equal(r3.overdueAlerts[0].stage, 'overdue_3h');
   r3.seedKeys.forEach((k) => fired.add(k));
   r3.overdueAlerts.forEach((a) => fired.add(a.key));
 
-  // Already fired 2h does not fire again
-  const r4 = evaluateDueAdminAlerts([baseUser], t0 + 150 * 60_000, fired);
+  // Already fired 3h does not repeat hourly (e.g. at 4h, 5h, 6h)
+  const r4 = evaluateDueAdminAlerts([user], t0 + 240 * 60_000, fired);
   assert.equal(r4.overdueAlerts.length, 0);
+
+  // Next day at 12:00 fires exactly once
+  const nextDay1200 = new Date(2026, 11, 25, 12, 0, 0).getTime();
+  const r5 = evaluateDueAdminAlerts([user], nextDay1200, fired);
+  assert.equal(r5.overdueAlerts.length, 1);
+  assert.equal(r5.overdueAlerts[0].stage, 'overdue_next_day_12h');
+  r5.overdueAlerts.forEach((a) => fired.add(a.key));
+
+  // Does not fire again later on the same day or following days
+  const nextDay1800 = new Date(2026, 11, 25, 18, 0, 0).getTime();
+  const r6 = evaluateDueAdminAlerts([user], nextDay1800, fired);
+  assert.equal(r6.overdueAlerts.length, 0);
 });
 
 test('evaluateDueAdminAlerts ignores approved users and admins', () => {
@@ -94,7 +113,7 @@ test('alerts and SMS reminders include captured payment method signature when av
   assert.equal(evalRes.newAlerts.length, 1);
   assert.match(evalRes.newAlerts[0].body, /BAI/i);
 
-  const smsMsg = buildSmsReminderMessage(candidate, 'overdue_30m', 'há 32 min');
+  const smsMsg = buildSmsReminderMessage(candidate, 'overdue_3h', 'há 3h 5min');
   assert.match(smsMsg, /BAI/i);
 });
 

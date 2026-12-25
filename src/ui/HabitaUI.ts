@@ -2994,7 +2994,7 @@ export class HabitaUI {
 
         const badge = document.createElement('span');
         badge.className = `shrink-0 rounded-md border px-2 py-0.5 font-mono-tech text-[10px] font-semibold whitespace-nowrap ${
-          wait.stage === 'overdue_2h'
+          wait.stage === 'overdue_next_day_12h' || wait.stage === 'overdue_3h'
             ? 'bg-[#FDF2F2] border-[#E6B8B5] text-[#B93B32]'
             : wait.isOverdue
               ? 'bg-[#FFF5E8] border-[#E7CFAF] text-[#9A5A16]'
@@ -3018,7 +3018,7 @@ export class HabitaUI {
     openAll.addEventListener('click', () => this.openAdminPendingUser(null));
     const smsHint = document.createElement('span');
     smsHint.className = 'font-mono-tech text-[10px] text-[#606B76]';
-    smsHint.textContent = this.adminSmsConfigured ? 'SMS 30m/1h/2h ativo' : 'SMS não config.';
+    smsHint.textContent = this.adminSmsConfigured ? 'SMS 1h/3h/12h ativo' : 'SMS não config.';
     foot.append(openAll, smsHint);
     pop.append(foot);
 

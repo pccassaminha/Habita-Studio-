@@ -980,8 +980,8 @@ function registerRoutes() {
       stage?: unknown;
       userId?: unknown;
     };
-    const stage = String(body.stage ?? 'overdue_30m').slice(0, 24);
-    const validStages = new Set(['new', 'overdue_30m', 'overdue_1h', 'overdue_2h', 'test']);
+    const stage = String(body.stage ?? 'overdue_1h').slice(0, 24);
+    const validStages = new Set(['new', 'overdue_1h', 'overdue_3h', 'overdue_next_day_12h', 'test']);
     if (!validStages.has(stage)) {
       res.status(400).json({ ok: false, error: 'Etapa de alerta inválida.' });
       return;

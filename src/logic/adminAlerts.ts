@@ -10,7 +10,7 @@ import {
 } from './paymentSettings.ts';
 import { PLAN_DEFAULTS, formatShortPlanDate, type PlanTier } from './plans.ts';
 
-export type AdminAlertStage = 'new' | 'overdue_30m' | 'overdue_1h' | 'overdue_2h';
+export type AdminAlertStage = 'new' | 'overdue_1h' | 'overdue_3h' | 'overdue_next_day_12h';
 
 export interface AdminAlertCandidate {
   id: number;
@@ -58,11 +58,18 @@ export interface DueAdminAlert {
 export const ADMIN_ALERT_SETTINGS_KEY = 'habita_admin_alert_settings_v1';
 export const ADMIN_ALERT_FIRED_KEY = 'habita_admin_alert_fired_v1';
 
-export const OVERDUE_MILESTONES: Array<{ stage: Exclude<AdminAlertStage, 'new'>; minutes: number; shortLabel: string }> = [
-  { stage: 'overdue_30m', minutes: 30, shortLabel: '30 min' },
-  { stage: 'overdue_1h', minutes: 60, shortLabel: '1h' },
-  { stage: 'overdue_2h', minutes: 120, shortLabel: '2h' },
+export const OVERDUE_MILESTONES: Array<{ stage: Exclude<AdminAlertStage, 'new'>; shortLabel: string }> = [
+  { stage: 'overdue_1h', shortLabel: '1h' },
+  { stage: 'overdue_3h', shortLabel: '3h' },
+  { stage: 'overdue_next_day_12h', shortLabel: 'Dia seguinte 12h' },
 ];
+
+export function getNextDayNoonMs(refMs: number): number {
+  const d = new Date(refMs);
+  d.setDate(d.getDate() + 1);
+  d.setHours(12, 0, 0, 0);
+  return d.getTime();
+}
 
 export const DEFAULT_ADMIN_ALERT_SETTINGS: AdminAlertSettings = {
   enabled: true,
@@ -96,6 +103,11 @@ export function formatElapsedDuration(elapsedMinutes: number): string {
   const mins = Math.max(0, Math.floor(elapsedMinutes));
   if (mins < 1) return 'agora';
   if (mins < 60) return `há ${mins} min`;
+  if (mins >= 1440) {
+    const days = Math.floor(mins / 1440);
+    const remHours = Math.floor((mins % 1440) / 60);
+    return remHours === 0 ? `há ${days}d` : `há ${days}d ${remHours}h`;
+  }
   const hours = Math.floor(mins / 60);
   const rem = mins % 60;
   return rem === 0 ? `há ${hours}h` : `há ${hours}h ${rem}min`;
@@ -103,15 +115,26 @@ export function formatElapsedDuration(elapsedMinutes: number): string {
 
 export function getStageLabel(stage: AdminAlertStage): string {
   switch (stage) {
-    case 'overdue_2h':
-      return '2h+ em atraso';
+    case 'overdue_next_day_12h':
+      return 'Dia seguinte 12h';
+    case 'overdue_3h':
+      return '3h+ em atraso';
     case 'overdue_1h':
       return '1h+ em atraso';
-    case 'overdue_30m':
-      return '30 min+ em atraso';
     default:
       return 'Nova inscrição';
   }
+}
+
+export function isMilestoneReached(
+  stage: Exclude<AdminAlertStage, 'new'>,
+  refMs: number,
+  nowMs: number,
+): boolean {
+  const elapsedMinutes = Math.floor(Math.max(0, nowMs - refMs) / 60_000);
+  if (stage === 'overdue_1h') return elapsedMinutes >= 60;
+  if (stage === 'overdue_3h') return elapsedMinutes >= 180;
+  return nowMs >= getNextDayNoonMs(refMs);
 }
 
 export function computePendingWaitInfo(
@@ -133,12 +156,12 @@ export function computePendingWaitInfo(
   const elapsedMs = Math.max(0, nowMs - refMs);
   const elapsedMinutes = Math.floor(elapsedMs / 60_000);
   let stage: AdminAlertStage = 'new';
-  if (elapsedMinutes >= 120) {
-    stage = 'overdue_2h';
-  } else if (elapsedMinutes >= 60) {
+  if (isMilestoneReached('overdue_next_day_12h', refMs, nowMs)) {
+    stage = 'overdue_next_day_12h';
+  } else if (isMilestoneReached('overdue_3h', refMs, nowMs)) {
+    stage = 'overdue_3h';
+  } else if (isMilestoneReached('overdue_1h', refMs, nowMs)) {
     stage = 'overdue_1h';
-  } else if (elapsedMinutes >= 30) {
-    stage = 'overdue_30m';
   }
 
   return {
@@ -168,22 +191,22 @@ export function buildAlertCopy(
   const name = user.displayName || user.email || 'Novo cliente';
   const contact = user.phone ? `${name} (${user.phone})` : name;
   const methodNote = formatAlertMethodNote(user);
-  if (stage === 'overdue_2h') {
+  if (stage === 'overdue_next_day_12h') {
     return {
-      title: 'Atraso crítico (2h+): ativação pendente',
-      body: `${contact} aguarda aprovação ${elapsedLabel}.${methodNote} Toque para abrir e ativar agora.`,
+      title: 'Lembrete do dia seguinte (12h): ativação pendente',
+      body: `${contact} aguarda aprovação ${elapsedLabel}.${methodNote} Toque para abrir e ativar ou recuperar.`,
+    };
+  }
+  if (stage === 'overdue_3h') {
+    return {
+      title: 'Lembrete 3h: ativação pendente',
+      body: `${contact} continua pendente ${elapsedLabel}.${methodNote} Toque para abrir e ativar agora.`,
     };
   }
   if (stage === 'overdue_1h') {
     return {
       title: 'Lembrete 1h: inscrição por aprovar',
       body: `${contact} continua pendente ${elapsedLabel}.${methodNote} Toque para abrir a área de ativação.`,
-    };
-  }
-  if (stage === 'overdue_30m') {
-    return {
-      title: 'Lembrete 30 min: cliente aguardando',
-      body: `${contact} ainda não foi ativado (${elapsedLabel}).${methodNote} Toque para conferir e aprovar.`,
     };
   }
   return {
@@ -201,12 +224,12 @@ export function buildSmsReminderMessage(
   const phonePart = user.phone ? ` Tel: ${user.phone}.` : '';
   const methodNote = formatAlertMethodNote(user);
   const urgency =
-    stage === 'overdue_2h'
-      ? 'URGENTE (2h+ em atraso)'
-      : stage === 'overdue_1h'
-        ? 'Lembrete (1h em atraso)'
-        : stage === 'overdue_30m'
-          ? 'Lembrete (30 min em atraso)'
+    stage === 'overdue_next_day_12h'
+      ? 'Lembrete (dia seguinte 12h)'
+      : stage === 'overdue_3h'
+        ? 'URGENTE (3h+ em atraso)'
+        : stage === 'overdue_1h'
+          ? 'Lembrete (1h em atraso)'
           : 'Nova inscrição';
   return `Habita Studio — ${urgency}: ${name} aguarda aprovação ${elapsedLabel}.${phonePart}${methodNote} Aceda ao Painel Admin para ativar.`;
 }
@@ -521,7 +544,7 @@ export function buildApprovedWelcomeWhatsApp(params: {
 }
 
 /**
- * Evaluates which new-signup and overdue (30m / 1h / 2h) alerts are due right now,
+ * Evaluates which new-signup and overdue (1h / 3h / next day 12h) alerts are due right now,
  * strictly deduplicating via `firedKeys` so each milestone fires at most once per user.
  */
 export function evaluateDueAdminAlerts(
@@ -563,9 +586,10 @@ export function evaluateDueAdminAlerts(
       }
     }
 
-    // Check escalating overdue reminders at 30m, 1h, and 2h — always emit only the highest unfired reached milestone
-    // (while marking lower milestones as satisfied) so opening the app after 2h sends 1 crisp 2h alert instead of 3 stacked alerts.
-    const reached = OVERDUE_MILESTONES.filter((m) => wait.elapsedMinutes >= m.minutes);
+    // Escalating reminders at 1h, 3h, and next day at 12:00 — only emit the highest unfired milestone
+    // (marking lower milestones as satisfied) so the admin never gets stacked or hourly repeated alerts.
+    if (wait.refMs === null) continue;
+    const reached = OVERDUE_MILESTONES.filter((m) => isMilestoneReached(m.stage, wait.refMs!, nowMs));
     if (reached.length > 0) {
       const highest = reached[reached.length - 1];
       const highestKey = `${userKey}:${highest.stage}`;

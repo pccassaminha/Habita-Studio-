@@ -1181,8 +1181,8 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     desc.className = 'text-xs text-[#4E5A65]';
     desc.textContent =
       overdueCount > 0
-        ? `${overdueCount} inscrição(ões) em atraso (30 min, 1h ou 2h). Clique em qualquer alerta para destacar o cliente abaixo.`
-        : 'Receba alertas imediatos sempre que alguém se inscrever e lembretes escalonados aos 30 min, 1h e 2h.';
+        ? `${overdueCount} inscrição(ões) em atraso (1h, 3h ou dia seguinte às 12h). Clique em qualquer alerta para destacar o cliente abaixo.`
+        : 'Receba alertas na nova inscrição e lembretes apenas em 1h, 3h e no dia seguinte às 12h.';
     left.append(title, desc);
 
     const btns = document.createElement('div');
@@ -1266,7 +1266,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       smsCb.type = 'checkbox';
       smsCb.checked = alertSettings.smsEnabled;
       smsCb.className = 'h-4 w-4 accent-[#165B68]';
-      smsLbl.append(smsCb, document.createTextNode('Lembrete SMS (30m / 1h / 2h)'));
+      smsLbl.append(smsCb, document.createTextNode('Lembrete SMS (1h / 3h / dia seg. 12h)'));
 
       togglesBox.append(soundLbl, smsLbl);
 
@@ -1296,7 +1296,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       smsNote.className = 'text-[11px] leading-relaxed text-[#55606B]';
       if (currentState.smsConfigured === true) {
         smsNote.textContent =
-          'Envio automático de SMS ativo via Twilio. Sempre que uma inscrição ficar pendente por 30 min, 1h ou 2h, o servidor envia SMS de lembrete para o número acima.';
+          'Envio automático de SMS ativo via Twilio. Os lembretes saem apenas em 1h, 3h e no dia seguinte às 12h para o número acima.';
       } else {
         smsNote.textContent =
           'Nota transparente: o envio automático por operadora (SMS real em segundo plano) requer credenciais Twilio no servidor (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN e TWILIO_FROM_NUMBER). Enquanto não estiver configurado, as notificações no navegador, som de alerta, contador no topo e o botão "Lembrar SMS" direto em cada cliente funcionam normalmente.';
@@ -1417,9 +1417,9 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         if (mode === 'pending' && waitInfo) {
           const waitTag = document.createElement('span');
           const waitCls =
-            waitInfo.stage === 'overdue_2h'
+            waitInfo.stage === 'overdue_next_day_12h' || waitInfo.stage === 'overdue_3h'
               ? 'bg-[#FDF2F2] border-[#E6B8B5] text-[#B93B32]'
-              : waitInfo.stage === 'overdue_1h' || waitInfo.stage === 'overdue_30m'
+              : waitInfo.stage === 'overdue_1h'
                 ? 'bg-[#FFF5E8] border-[#E7CFAF] text-[#9A5A16]'
                 : 'bg-[#EEF6F8] border-[#BFD9DF] text-[#165B68]';
           waitTag.className = `rounded-md border px-2 py-0.5 font-mono-tech text-[10px] font-semibold whitespace-nowrap ${waitCls}`;
