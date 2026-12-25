@@ -168,6 +168,8 @@ const VIVENDA_T3 = buildCategory('vivenda_t3', 'vivenda_t3', 'Vivenda T3', [
   { suffix: 'Piscina Central 17×26m', plotWidth: 17, plotDepth: 26, stories: 1, style: 'dubai', modules: ['garagem', 'piscina', 'patio_interno'], desc: 'Villa contemporânea com piscina espelho centralizada e pátio privativo.', typologyTag: 'T3', poolPosition: 'rear_center' },
   { suffix: 'Piscina Lateral Direita 18×24m', plotWidth: 18, plotDepth: 24, stories: 1, style: 'brasil', modules: ['garagem', 'piscina', 'area_gourmet'], desc: 'Lazer na lateral direita com piscina alongada e varanda gourmet integrada.', typologyTag: 'T3', poolPosition: 'side_right' },
   { suffix: '2 Pisos Piscina Esquerda', plotWidth: 14, plotDepth: 23, stories: 2, style: 'africa_sul', modules: ['garagem', 'piscina', 'area_gourmet'], desc: 'Sobrado sul-africano com piscina à esquerda, stoep coberto e 3 quartos cima.', typologyTag: 'T3', poolPosition: 'rear_left' },
+  { suffix: 'Suíte Jacuzzi Dubai 17×26m', plotWidth: 17, plotDepth: 26, stories: 1, style: 'dubai', modules: ['garagem', 'piscina', 'varanda', 'jacuzzi'], desc: 'Suíte master espaçosa com jacuzzi privativo, Majlis e piscina central.', typologyTag: 'T3', poolPosition: 'rear_center' },
+  { suffix: 'Spa Jacuzzi Mediterrânea', plotWidth: 16, plotDepth: 25, stories: 1, style: 'mediterraneo', modules: ['garagem', 'piscina', 'area_gourmet', 'jacuzzi'], desc: 'Conforto de resort com jacuzzi na suíte master e varanda gourmet.', typologyTag: 'T3', poolPosition: 'side_right' },
 ]);
 
 const VIVENDA_T4 = buildCategory('vivenda_t4', 'vivenda_t4', 'Vivenda T4', [
@@ -191,6 +193,8 @@ const VIVENDA_T4 = buildCategory('vivenda_t4', 'vivenda_t4', 'Vivenda T4', [
   { suffix: 'Piscina Central 20×30m', plotWidth: 20, plotDepth: 30, stories: 2, style: 'mediterraneo', modules: ['garagem', 'piscina', 'area_gourmet', 'varanda'], desc: 'Mansão com piscina simétrica centralizada no quintal e varanda de lazer.', typologyTag: 'T4', poolPosition: 'rear_center' },
   { suffix: 'Piscina Lateral 22×28m', plotWidth: 22, plotDepth: 28, stories: 1, style: 'tropical', modules: ['garagem', 'piscina', 'area_gourmet', 'lavandaria'], desc: 'Residência ampla térrea com piscina lateral esquerda e jardins livres.', typologyTag: 'T4', poolPosition: 'side_left' },
   { suffix: 'Compacta Vertical 11×18m', plotWidth: 11, plotDepth: 18, stories: 3, style: 'livre', modules: ['garagem', 'terraco_lazer', 'escritorio_casa'], desc: 'Solução inteligente de 3 pisos para 4 quartos em terreno urbano compacto.', typologyTag: 'T4', poolPosition: 'rear_center' },
+  { suffix: 'Brasil Suíte Jacuzzi 20×26m', plotWidth: 20, plotDepth: 26, stories: 2, style: 'brasil', modules: ['garagem', 'piscina', 'area_gourmet', 'jacuzzi'], desc: 'Alto padrão brasileiro com jacuzzi na suíte master, piscina à esquerda e área gourmet.', typologyTag: 'T4', poolPosition: 'rear_left' },
+  { suffix: 'África do Sul Spa 22×28m', plotWidth: 22, plotDepth: 28, stories: 1, style: 'africa_sul', modules: ['garagem', 'piscina', 'area_gourmet', 'jacuzzi'], desc: 'Estate térreo amplo com jacuzzi na suíte master, stoep/braai e piscina lateral.', typologyTag: 'T4', poolPosition: 'side_left' },
 ]);
 
 const ANEXO_RENDA = buildCategory('anexo_renda', 'casa_anexo', 'Casa + Anexo', [
@@ -303,6 +307,7 @@ export const DEFAULT_PROJECT_TEMPLATES: CatalogProjectTemplate[] = [...RAW_PROJE
 export type TemplateFeatureFilter =
   | 'all'
   | 'piscina'
+  | 'jacuzzi'
   | 'garagem'
   | 'area_gourmet'
   | 'escritorio_casa'
@@ -319,6 +324,7 @@ export type TemplateFeatureFilter =
 export const TEMPLATE_FEATURE_FILTERS: Array<{ id: TemplateFeatureFilter; label: string }> = [
   { id: 'all', label: 'Todos os extras' },
   { id: 'piscina', label: 'Com Piscina' },
+  { id: 'jacuzzi', label: 'Com Jacuzzi' },
   { id: 'garagem', label: 'Com Garagem' },
   { id: 'area_gourmet', label: 'Área Gourmet' },
   { id: 'varanda', label: 'Varanda' },
@@ -458,6 +464,9 @@ export function filterProjectTemplates(
       }
       if (tok === 'pool' || tok === 'lazer') {
         return haystack.includes('piscina') || haystack.includes('gourmet') || haystack.includes('lazer');
+      }
+      if (tok === 'jacuse' || tok === 'hidromassagem' || tok === 'banheira' || tok === 'spa') {
+        return haystack.includes('jacuzzi');
       }
       return haystack.includes(tok);
     });

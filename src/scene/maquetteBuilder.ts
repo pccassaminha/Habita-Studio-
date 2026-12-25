@@ -1014,6 +1014,48 @@ function buildFurnitureMesh(
       handle.position.set(hx, floorY + h * 0.52, fd * 0.515);
       grp.add(handle);
     }
+  } else if (item.kind === 'jacuzzi') {
+    const h = 0.038;
+    // Outer stone/ceramic spa surround
+    const surround = new THREE.Mesh(new THREE.BoxGeometry(fw, h, fd), ceramicMat);
+    surround.position.y = floorY + h / 2;
+    surround.castShadow = castShadow;
+    surround.receiveShadow = castShadow;
+    grp.add(surround);
+    // Warm dark trim step plinth
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(fw * 1.04, 0.006, fd * 1.04), darkTrimMat);
+    plinth.position.y = floorY + 0.003;
+    grp.add(plinth);
+    // Glossy turquoise water surface recessed inside the rim
+    const waterMat = new THREE.MeshPhysicalMaterial({
+      color: 0x3ec6d8,
+      roughness: 0.08,
+      metalness: 0.05,
+      clearcoat: 0.95,
+      clearcoatRoughness: 0.08,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const water = new THREE.Mesh(new THREE.BoxGeometry(fw * 0.82, 0.005, fd * 0.78), waterMat);
+    water.position.y = floorY + h + 0.0005;
+    grp.add(water);
+    // Subtle corner hydro-jet bubbles + brass filler spout
+    const bubbleMat = new THREE.MeshStandardMaterial({ color: 0xeefbff, roughness: 0.25, metalness: 0.0 });
+    for (const [bx, bz] of [
+      [-fw * 0.24, -fd * 0.2],
+      [fw * 0.24, fd * 0.18],
+      [-fw * 0.1, fd * 0.22],
+    ]) {
+      const bubble = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 0.002, 8), bubbleMat);
+      bubble.position.set(bx, floorY + h + 0.0032, bz);
+      grp.add(bubble);
+    }
+    const spout = new THREE.Mesh(new THREE.CylinderGeometry(0.0035, 0.0035, 0.018, 10), accentMat);
+    spout.position.set(0, floorY + h + 0.009, -fd * 0.43);
+    grp.add(spout);
+    const spoutHead = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.004, 0.012), accentMat);
+    spoutHead.position.set(0, floorY + h + 0.016, -fd * 0.38);
+    grp.add(spoutHead);
   } else {
     const h = item.kind === 'balcao_loja' ? 0.046 : 0.036;
     const base = new THREE.Mesh(new THREE.BoxGeometry(fw, h, fd), woodWalnutMat);
@@ -2368,38 +2410,77 @@ export function buildArchitecturalMaquette(
   }
 
   // 5. Landscape trees, perimeter hedges & stepping-stone walkway
-  const treeSpots: [number, number, number, number][] = [
+  // Guard EVERY landscape element against the pool/deck footprint and ground-floor rooms!
+  const groundRooms = getFloorRooms(spec, 0);
+  const deckPadW = poolRect ? Math.max(0.08, poolRect.width * scale) * 0.5 + 0.075 : 0;
+  const deckPadD = poolRect ? Math.max(0.08, poolRect.depth * scale) * 0.5 + 0.065 : 0;
+  const poolCenterX = poolRect ? toLocalX(poolRect.x + poolRect.width / 2) : 0;
+  const poolCenterZ = poolRect ? toLocalZ(poolRect.z + poolRect.depth / 2) : 0;
+
+  const hitsPoolOrDeck = (x: number, z: number, pad: number): boolean => {
+    if (!poolRect) return false;
+    return (
+      Math.abs(x - poolCenterX) < deckPadW + pad &&
+      Math.abs(z - poolCenterZ) < deckPadD + pad
+    );
+  };
+
+  const hitsGroundHouse = (x: number, z: number, pad: number): boolean => {
+    for (const r of groundRooms) {
+      const rx0 = toLocalX(r.x) - pad;
+      const rx1 = toLocalX(r.x + r.width) + pad;
+      const rz0 = toLocalZ(r.z) - pad;
+      const rz1 = toLocalZ(r.z + r.depth) + pad;
+      if (x >= rx0 && x <= rx1 && z >= rz0 && z <= rz1) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const treeCandidates: [number, number, number, number][] = [
     [-plotW / 2 + 0.07, -plotD / 2 + 0.07, 0.85, 0x56774f],
-    [-plotW / 2 + 0.08, plotD / 2 - 0.08, 0.72, 0x67885a],
     [plotW / 2 - 0.08, -plotD / 2 + 0.07, 0.78, 0x4f7149],
+    [-plotW / 2 + 0.08, plotD / 2 - 0.08, 0.72, 0x67885a],
+    [plotW / 2 - 0.08, plotD / 2 - 0.08, 0.74, 0x5a7e53],
   ];
-  for (const [tx, tz, sc, tint] of treeSpots) {
+  let placedTrees = 0;
+  for (const [tx, tz, sc, tint] of treeCandidates) {
+    if (placedTrees >= 3) break;
+    if (hitsPoolOrDeck(tx, tz, 0.055) || hitsGroundHouse(tx, tz, 0.032)) continue;
     const tree = createArchitecturalTree(textures, sc, tint);
     tree.position.set(tx, 0.015, tz);
     root.add(tree);
+    placedTrees += 1;
   }
 
-  // Sculpted perimeter hedges & garden walkway stones
+  // Sculpted perimeter hedges & garden walkway stones (skipping pool, deck, and rooms)
   const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x4b7042, roughness: 0.88 });
   const flowerMat = new THREE.MeshStandardMaterial({ color: 0xd96b52, roughness: 0.75 });
   const hedgeCount = 6;
   for (let i = 0; i < hedgeCount; i++) {
     const t = -0.38 + (0.76 * i) / (hedgeCount - 1);
+    const bx = -plotW / 2 + 0.026;
+    const bz = t * plotD;
+    if (hitsPoolOrDeck(bx, bz, 0.024) || hitsGroundHouse(bx, bz, 0.018)) continue;
     const bush = new THREE.Mesh(new THREE.IcosahedronGeometry(0.02, 1), hedgeMat);
     bush.scale.set(1.1, 0.75, 1.1);
-    bush.position.set(-plotW / 2 + 0.026, 0.026, t * plotD);
+    bush.position.set(bx, 0.026, bz);
     root.add(bush);
     if (archStyle === 'dubai' && i % 2 === 0) {
       const bloom = new THREE.Mesh(new THREE.SphereGeometry(0.007, 6, 6), flowerMat);
-      bloom.position.set(-plotW / 2 + 0.028, 0.038, t * plotD);
+      bloom.position.set(bx + 0.002, 0.038, bz);
       root.add(bloom);
     }
   }
   if (archStyle !== 'dubai') {
     const stoneMat = new THREE.MeshStandardMaterial({ color: 0xdad4c8, roughness: 0.8 });
     for (let s = 0; s < 4; s++) {
+      const px = -plotW / 2 + 0.08;
+      const pz = -plotD * 0.14 + s * 0.056;
+      if (hitsPoolOrDeck(px, pz, 0.025) || hitsGroundHouse(px, pz, 0.02)) continue;
       const paver = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.004, 0.028), stoneMat);
-      paver.position.set(-plotW / 2 + 0.08, 0.017, -plotD * 0.14 + s * 0.056);
+      paver.position.set(px, 0.017, pz);
       root.add(paver);
     }
   }

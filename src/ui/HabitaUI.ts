@@ -12,6 +12,7 @@ import {
   buildEditableLayeredSvg,
   buildTechnicalA3Svg,
   computeAreaBreakdown,
+  computePoolRect,
   estimateConstructionCost,
   formatKwanza,
   generateModularFloorPlan,
@@ -22,6 +23,7 @@ import {
   type ArchitecturalStyle,
   type BuildingArchetype,
   type FloorPlanSpec,
+  type PoolPosition,
   type ProjectModule,
   type WcDistributionMode,
 } from '../logic/floorplan.ts';
@@ -145,6 +147,7 @@ export class HabitaUI {
   private currentFloorPlan: FloorPlanSpec = FLOORPLAN_PRESETS.casa_terrea;
   private activeFloorIndex = 0;
   private showFurniture2D = false;
+  private addToolbarOpen = false;
   private planViewMode: ElectricalViewMode = 'arch';
   private selectedElement: SelectedElementRef | null = null;
   private selectedArchetype: BuildingArchetype = 'vivenda_t2';
@@ -153,6 +156,7 @@ export class HabitaUI {
   private selectedCorridorMode: 'auto' | 'com' | 'sem' = 'auto';
   private selectedWcDistribution: WcDistributionMode = 'auto';
   private customExtrasText = '';
+  private selectedPoolPosition: PoolPosition = 'rear_right';
   private selectedModules = new Set<ProjectModule>(['varanda', 'garagem']);
   private configPanelOpen = false;
   private isNewProjectMode = false;
@@ -316,6 +320,7 @@ export class HabitaUI {
         selectedCorridorMode: this.selectedCorridorMode,
         selectedWcDistribution: this.selectedWcDistribution,
         selectedModules: Array.from(this.selectedModules),
+        selectedPoolPosition: this.selectedPoolPosition,
         customExtrasText: this.customExtrasText,
         layoutVariationStep: this.layoutVariationStep,
         ideaHistory: this.ideaHistory.slice(-6),
@@ -343,6 +348,7 @@ export class HabitaUI {
         selectedCorridorMode?: 'auto' | 'com' | 'sem';
         selectedWcDistribution?: WcDistributionMode;
         selectedModules?: ProjectModule[];
+        selectedPoolPosition?: PoolPosition;
         customExtrasText?: string;
         layoutVariationStep?: number;
         ideaHistory?: FloorPlanSpec[];
@@ -362,6 +368,8 @@ export class HabitaUI {
       if (parsed.selectedCorridorMode) this.selectedCorridorMode = parsed.selectedCorridorMode;
       if (parsed.selectedWcDistribution) this.selectedWcDistribution = parsed.selectedWcDistribution;
       if (Array.isArray(parsed.selectedModules)) this.selectedModules = new Set(parsed.selectedModules);
+      if (parsed.selectedPoolPosition) this.selectedPoolPosition = parsed.selectedPoolPosition;
+      else if (parsed.floorPlan.poolPosition) this.selectedPoolPosition = parsed.floorPlan.poolPosition;
       if (typeof parsed.customExtrasText === 'string') this.customExtrasText = parsed.customExtrasText;
       if (typeof parsed.layoutVariationStep === 'number') this.layoutVariationStep = parsed.layoutVariationStep;
       if (Array.isArray(parsed.ideaHistory) && parsed.ideaHistory.length > 0) {
@@ -2894,6 +2902,9 @@ export class HabitaUI {
       this.ideaHistoryIndex = this.ideaHistory.length - 1;
     }
     this.selectedModules = new Set<ProjectModule>(spec.modules ?? []);
+    if (spec.poolPosition) {
+      this.selectedPoolPosition = spec.poolPosition;
+    }
     this.activeFloorIndex = 0;
     this.maquetteFloorIndex = 0;
     this.selectedElement = null;
@@ -3793,12 +3804,12 @@ export class HabitaUI {
     }
     const targetRoomSelectHtml =
       floorRooms.length > 0
-        ? `<label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#2E3740] shrink-0">
-            <span class="whitespace-nowrap">Colocar em:</span>
+        ? `<label class="flex w-full sm:w-auto items-center gap-2 text-xs font-semibold text-[#2E3740] min-w-0">
+            <span class="whitespace-nowrap shrink-0">Colocar em:</span>
             <select
               data-target-room-select
               aria-label="Escolher cómodo onde colocar o novo elemento"
-              class="min-h-[38px] max-w-[175px] rounded-lg border border-[#165B68]/45 bg-white px-2.5 py-1 text-xs font-semibold text-[#165B68] focus:border-[#165B68] focus:outline-none"
+              class="min-h-[42px] min-w-0 flex-1 sm:w-[200px] sm:flex-none rounded-lg border border-[#165B68]/45 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#165B68] focus:border-[#165B68] focus:outline-none"
             >
               ${floorRooms
                 .map(
@@ -3809,6 +3820,35 @@ export class HabitaUI {
             </select>
           </label>`
         : '';
+
+    const poolPositionOptions: Array<{ id: PoolPosition; label: string }> = [
+      { id: 'rear_left', label: 'Fundo · Esquerda' },
+      { id: 'rear_center', label: 'Fundo · Centro' },
+      { id: 'rear_right', label: 'Fundo · Direita' },
+      { id: 'side_left', label: 'Lateral · Esquerda' },
+      { id: 'side_right', label: 'Lateral · Direita' },
+    ];
+    const renderPoolPositionSelectHtml = (dataAttr: string, currentPos: PoolPosition) => `
+      <label class="flex w-full sm:w-auto items-center gap-2 text-xs font-semibold text-[#2E3740] min-w-0">
+        <span class="whitespace-nowrap shrink-0">Posição da piscina:</span>
+        <select
+          ${dataAttr}
+          aria-label="Escolher posição da piscina no terreno"
+          class="min-h-[40px] min-w-0 flex-1 sm:w-[175px] sm:flex-none rounded-lg border border-[#165B68]/45 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#165B68] focus:border-[#165B68] focus:outline-none"
+        >
+          ${poolPositionOptions
+            .map(
+              (opt) =>
+                `<option value="${opt.id}" ${opt.id === currentPos ? 'selected' : ''}>${opt.label}</option>`,
+            )
+            .join('')}
+        </select>
+      </label>
+    `;
+    const activePoolPlacement =
+      spec.hasPool
+        ? computePoolRect(spec, getFloorRooms(spec, 0))?.placement ?? spec.poolPosition ?? this.selectedPoolPosition
+        : this.selectedPoolPosition;
 
     const floorTabsHtml = Array.from({ length: spec.stories }, (_, idx) => {
       const active = idx === this.activeFloorIndex;
@@ -4990,6 +5030,11 @@ export class HabitaUI {
                       <div class="flex flex-wrap items-center gap-2">
                         ${moduleTogglesHtml}
                       </div>
+                      ${
+                        this.selectedModules.has('piscina')
+                          ? `<div class="pt-0.5">${renderPoolPositionSelectHtml('data-pool-position', this.selectedPoolPosition)}</div>`
+                          : ''
+                      }
                       <div>
                         <label for="cfg-custom-extras" class="sr-only">Outros cômodos ou ideias extras</label>
                         <input
@@ -5064,36 +5109,89 @@ export class HabitaUI {
                 </div>
               </div>
 
-              <!-- Quick add toolbar with explicit Room/Cómodo selector -->
+              <!-- Clean collapsible quick-add toolbar (prevents clipping on mobile) -->
               ${
                 this.planViewMode === 'arch'
-                  ? `<div class="flex flex-col gap-2 border-t border-[#EFEAE0] pt-2.5">
-                      <span class="text-[11px] sm:text-xs text-[#4E5A65]">Toque na planta para ampliar com zoom · escolha o cómodo e adicione ou toque em qualquer elemento para editar.</span>
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        ${targetRoomSelectHtml}
-                        <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 flex-1 sm:flex-none">
-                          <button type="button" data-rearrange-layout aria-label="Trocar planta mantendo exatamente as mesmas medidas do terreno" title="Trocar planta com as mesmas medidas (${spec.plotWidth}×${spec.plotDepth}m)" class="col-span-2 sm:col-span-1 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[#165B68] bg-[#165B68] px-3.5 py-1 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap text-center">
-                            <svg viewBox="0 0 24 24" class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="m15 15 6 6"/><path d="M4 4l5 5"/></svg>
-                            Trocar Planta (${spec.plotWidth}×${spec.plotDepth}m)
-                          </button>
-                          <button type="button" data-add-door class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Porta</button>
-                          <button type="button" data-add-window class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Janela</button>
-                          <button type="button" data-add-furniture class="col-span-2 sm:col-span-1 min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 sm:px-3 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap text-center">+ Móvel</button>
-                        </div>
+                  ? `<div class="border-t border-[#EFEAE0] pt-2.5 space-y-2.5">
+                      <div class="grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-2">
+                        <button
+                          type="button"
+                          data-rearrange-layout
+                          aria-label="Trocar planta mantendo exatamente as mesmas medidas do terreno"
+                          title="Trocar planta com as mesmas medidas (${spec.plotWidth}×${spec.plotDepth}m)"
+                          class="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg bg-[#165B68] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap"
+                        >
+                          <svg viewBox="0 0 24 24" class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="m15 15 6 6"/><path d="M4 4l5 5"/></svg>
+                          <span class="truncate">Trocar Planta</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-toggle-add-toolbar
+                          aria-expanded="${this.addToolbarOpen ? 'true' : 'false'}"
+                          class="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold normal-case whitespace-nowrap transition-colors ${
+                            this.addToolbarOpen
+                              ? 'border-[#165B68] bg-[#EEF6F8] text-[#165B68]'
+                              : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#1D232A] hover:bg-[#ECE8DF]'
+                          }"
+                        >
+                          <span class="truncate">${this.addToolbarOpen ? 'Fechar opções' : '+ Adicionar'}</span>
+                          <svg viewBox="0 0 24 24" class="h-3.5 w-3.5 shrink-0 transition-transform ${this.addToolbarOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        </button>
                       </div>
+                      ${
+                        this.addToolbarOpen
+                          ? `<div class="rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-3 space-y-2.5">
+                              <p class="text-[11px] leading-snug text-[#55606B]">Escolha o cómodo e adicione — ou toque num elemento da planta para editar.</p>
+                              <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                                ${targetRoomSelectHtml}
+                                <div class="grid grid-cols-3 sm:flex sm:items-center gap-1.5">
+                                  <button type="button" data-add-door class="min-h-[42px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#EEF6F8] hover:border-[#165B68] normal-case whitespace-nowrap text-center">+ Porta</button>
+                                  <button type="button" data-add-window class="min-h-[42px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#EEF6F8] hover:border-[#165B68] normal-case whitespace-nowrap text-center">+ Janela</button>
+                                  <button type="button" data-add-furniture class="min-h-[42px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#EEF6F8] hover:border-[#165B68] normal-case whitespace-nowrap text-center">+ Móvel</button>
+                                </div>
+                              </div>
+                              ${
+                                spec.hasPool
+                                  ? `<div class="border-t border-[#E5DFD2] pt-2.5">
+                                      ${renderPoolPositionSelectHtml('data-pool-position', activePoolPlacement)}
+                                    </div>`
+                                  : ''
+                              }
+                            </div>`
+                          : ''
+                      }
                     </div>`
-                  : `<div class="flex flex-col gap-2 border-t border-[#EFEAE0] pt-2.5">
-                      <span class="text-[11px] sm:text-xs text-[#4E5A65]">Escolha o cómodo para adicionar novos pontos ou toque em qualquer ponto elétrico (luz, tomada, interruptor ou QDC) para editar.</span>
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        ${targetRoomSelectHtml}
-                        <div class="flex flex-wrap items-center gap-1.5">
-                          <button type="button" data-add-elec="luz_teto" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Luz</button>
-                          <button type="button" data-add-elec="tomada_baixa" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Tomada</button>
-                          <button type="button" data-add-elec="interruptor_simples" class="min-h-[38px] rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap">+ Interruptor</button>
-                          <button type="button" data-add-elec="tomada_20a" class="min-h-[38px] rounded-lg border border-[#D97706]/40 bg-[#FFF8EE] px-2.5 py-1 text-xs font-semibold text-[#9A5A16] hover:bg-[#F9EBD7] normal-case whitespace-nowrap">+ Ponto 20A</button>
-                          <button type="button" data-reset-elec-auto class="min-h-[38px] rounded-lg border border-[#165B68]/40 bg-[#EEF6F8] px-2.5 py-1 text-xs font-semibold text-[#165B68] hover:bg-[#DCEEEF] normal-case whitespace-nowrap">Recalcular Auto</button>
-                        </div>
+                  : `<div class="border-t border-[#EFEAE0] pt-2.5 space-y-2.5">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] text-[#55606B] truncate">Toque num ponto na planta para editar.</span>
+                        <button
+                          type="button"
+                          data-toggle-add-toolbar
+                          aria-expanded="${this.addToolbarOpen ? 'true' : 'false'}"
+                          class="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold normal-case whitespace-nowrap transition-colors ${
+                            this.addToolbarOpen
+                              ? 'border-[#165B68] bg-[#EEF6F8] text-[#165B68]'
+                              : 'border-[#D4CFC4] bg-[#FAF8F3] text-[#1D232A] hover:bg-[#ECE8DF]'
+                          }"
+                        >
+                          <span>${this.addToolbarOpen ? 'Fechar opções' : '+ Ponto elétrico'}</span>
+                          <svg viewBox="0 0 24 24" class="h-3.5 w-3.5 shrink-0 transition-transform ${this.addToolbarOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        </button>
                       </div>
+                      ${
+                        this.addToolbarOpen
+                          ? `<div class="rounded-xl border border-[#E5DFD2] bg-[#FAF8F3] p-3 space-y-2.5">
+                              ${targetRoomSelectHtml}
+                              <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
+                                <button type="button" data-add-elec="luz_teto" class="min-h-[42px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#EEF6F8] normal-case whitespace-nowrap">+ Luz</button>
+                                <button type="button" data-add-elec="tomada_baixa" class="min-h-[42px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#EEF6F8] normal-case whitespace-nowrap">+ Tomada</button>
+                                <button type="button" data-add-elec="interruptor_simples" class="min-h-[42px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#EEF6F8] normal-case whitespace-nowrap">+ Interruptor</button>
+                                <button type="button" data-add-elec="tomada_20a" class="min-h-[42px] rounded-lg border border-[#D97706]/40 bg-[#FFF8EE] px-2.5 py-1.5 text-xs font-semibold text-[#9A5A16] hover:bg-[#F9EBD7] normal-case whitespace-nowrap">+ Ponto 20A</button>
+                                <button type="button" data-reset-elec-auto class="col-span-2 sm:col-span-1 min-h-[42px] rounded-lg border border-[#165B68]/40 bg-[#EEF6F8] px-2.5 py-1.5 text-xs font-semibold text-[#165B68] hover:bg-[#DCEEEF] normal-case whitespace-nowrap">Recalcular Auto</button>
+                              </div>
+                            </div>`
+                          : ''
+                      }
                     </div>`
               }
 
@@ -5597,6 +5695,7 @@ export class HabitaUI {
           plotWidth: Number.parseFloat(widthInput?.value ?? '') || spec.plotWidth,
           plotDepth: Number.parseFloat(depthInput?.value ?? '') || spec.plotDepth,
           stories: Number.parseInt(storiesSelect?.value ?? '', 10) || spec.stories,
+          poolPosition: this.selectedPoolPosition,
           title: this.currentFloorPlan.title.trim() || undefined,
         });
         regenerated.savedProjectId = this.currentFloorPlan.savedProjectId;
@@ -5624,6 +5723,7 @@ export class HabitaUI {
           plotWidth: Number.parseFloat(widthInput?.value ?? '') || spec.plotWidth,
           plotDepth: Number.parseFloat(depthInput?.value ?? '') || spec.plotDepth,
           stories: Number.parseInt(storiesSelect?.value ?? '', 10) || spec.stories,
+          poolPosition: this.selectedPoolPosition,
           title: this.currentFloorPlan.title.trim() || undefined,
         });
         regenerated.savedProjectId = this.currentFloorPlan.savedProjectId;
@@ -5650,6 +5750,7 @@ export class HabitaUI {
           plotWidth: Number.parseFloat(widthInput?.value ?? '') || spec.plotWidth,
           plotDepth: Number.parseFloat(depthInput?.value ?? '') || spec.plotDepth,
           stories: Number.parseInt(storiesSelect?.value ?? '', 10) || spec.stories,
+          poolPosition: this.selectedPoolPosition,
           title: this.currentFloorPlan.title.trim() || undefined,
         });
         regenerated.savedProjectId = this.currentFloorPlan.savedProjectId;
@@ -5677,6 +5778,7 @@ export class HabitaUI {
           plotWidth: Number.parseFloat(widthInput?.value ?? '') || spec.plotWidth,
           plotDepth: Number.parseFloat(depthInput?.value ?? '') || spec.plotDepth,
           stories: Number.parseInt(storiesSelect?.value ?? '', 10) || spec.stories,
+          poolPosition: this.selectedPoolPosition,
           title: this.currentFloorPlan.title.trim() || undefined,
         });
         regenerated.savedProjectId = this.currentFloorPlan.savedProjectId;
@@ -5723,6 +5825,7 @@ export class HabitaUI {
         plotWidth,
         plotDepth,
         stories,
+        poolPosition: this.selectedPoolPosition,
         title: desiredTitle,
       });
 
@@ -5760,6 +5863,48 @@ export class HabitaUI {
         this.currentSvgMarkup = this.buildActive2DSvg(null, true);
         this.renderFloorplanEditor();
         this.renderElementSheet();
+      });
+    });
+
+    this.floorplanModalEl.querySelector('[data-toggle-add-toolbar]')?.addEventListener('click', () => {
+      this.addToolbarOpen = !this.addToolbarOpen;
+      this.renderFloorplanEditor();
+    });
+
+    this.floorplanModalEl.querySelectorAll<HTMLSelectElement>('[data-pool-position]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const nextPos = sel.value as PoolPosition;
+        this.selectedPoolPosition = nextPos;
+        if (this.isNewProjectMode || !this.currentFloorPlan.hasPool) {
+          this.persistActiveProjectDraft();
+          this.renderFloorplanEditor();
+          return;
+        }
+        const updatedSpec: FloorPlanSpec = {
+          ...this.currentFloorPlan,
+          poolPosition: nextPos,
+        };
+        const resolved = computePoolRect(updatedSpec, getFloorRooms(updatedSpec, 0));
+        this.currentFloorPlan = updatedSpec;
+        this.currentSvgMarkup = this.buildActive2DSvg(this.selectedElement?.id ?? null, true);
+        this.scene?.updateFloorPlan(updatedSpec);
+        this.persistActiveProjectDraft();
+        this.renderFloorplanEditor();
+
+        const labels: Record<PoolPosition, string> = {
+          rear_left: 'Fundo · Esquerda',
+          rear_center: 'Fundo · Centro',
+          rear_right: 'Fundo · Direita',
+          side_left: 'Lateral · Esquerda',
+          side_right: 'Lateral · Direita',
+        };
+        if (resolved && resolved.placement !== nextPos) {
+          this.showToast(
+            `Sem espaço livre em "${labels[nextPos]}" (${updatedSpec.plotWidth}×${updatedSpec.plotDepth}m) — piscina ajustada para "${labels[resolved.placement]}".`,
+          );
+        } else {
+          this.showToast(`Piscina movida para ${labels[nextPos]} (atualizada em 2D, PDF e 3D)!`);
+        }
       });
     });
 

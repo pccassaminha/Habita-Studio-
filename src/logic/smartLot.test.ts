@@ -8,7 +8,11 @@ import {
   generateModularFloorPlan,
 } from './floorplan.ts';
 import { rearrangeFloorPlanRooms } from './layoutVariation.ts';
-import { DEFAULT_PROJECT_TEMPLATES, instantiateProjectTemplate } from './projectCatalog.ts';
+import {
+  DEFAULT_PROJECT_TEMPLATES,
+  filterProjectTemplates,
+  instantiateProjectTemplate,
+} from './projectCatalog.ts';
 
 test('computePoolRect supports rear_left, rear_center, rear_right, side_left, and side_right without overlapping rooms', () => {
   const base = generateModularFloorPlan({
@@ -108,4 +112,60 @@ test('catalog templates vary pool positions across all 5 placements and layout v
   assert.equal(v1.plotWidth, base.plotWidth);
   assert.equal(v1.plotDepth, base.plotDepth);
   assert.notEqual(v1.poolPosition, base.poolPosition);
+});
+
+test('places jacuzzi inside spacious bedroom without overlap and enforces realism on compact lots/counts', () => {
+  const luxury = generateModularFloorPlan({
+    archetype: 'vivenda_t4',
+    modules: ['garagem', 'piscina', 'jacuzzi'],
+    plotWidth: 20,
+    plotDepth: 26,
+    stories: 2,
+  });
+  const jacuzzis = (luxury.furniture ?? []).filter((f) => f.kind === 'jacuzzi');
+  assert.ok(jacuzzis.length >= 1, 'Expected spacious T4 with jacuzzi module to place at least 1 jacuzzi');
+
+  for (const j of jacuzzis) {
+    const room = luxury.rooms.find((r) => r.id === j.roomId);
+    assert.ok(room && room.kind === 'bedroom');
+    assert.ok(j.x - j.width / 2 >= room.x - 0.01);
+    assert.ok(j.x + j.width / 2 <= room.x + room.width + 0.01);
+    assert.ok(j.z - j.depth / 2 >= room.z - 0.01);
+    assert.ok(j.z + j.depth / 2 <= room.z + room.depth + 0.01);
+    const siblings = (luxury.furniture ?? []).filter((f) => f.roomId === room.id && f.id !== j.id);
+    for (const s of siblings) {
+      const overlaps =
+        Math.abs(j.x - s.x) < (j.width + s.width) / 2 &&
+        Math.abs(j.z - s.z) < (j.depth + s.depth) / 2;
+      assert.equal(overlaps, false, `Expected jacuzzi not to overlap ${s.kind} in ${room.name}`);
+    }
+  }
+
+  const capped = generateModularFloorPlan({
+    archetype: 'vivenda_t3',
+    customExtras: 'quero 5 jacuses nos quartos',
+    plotWidth: 16,
+    plotDepth: 24,
+    stories: 1,
+  });
+  assert.match((capped.fitNotes ?? []).join(' '), /5 jacuzzis/i);
+
+  const compact = generateModularFloorPlan({
+    archetype: 'casa_compacta',
+    modules: ['jacuzzi'],
+    plotWidth: 7,
+    plotDepth: 10,
+    stories: 1,
+  });
+  const compactJacuzzis = (compact.furniture ?? []).filter((f) => f.kind === 'jacuzzi');
+  if (compactJacuzzis.length === 0) {
+    assert.match((compact.fitNotes ?? []).join(' '), /jacuzzi/i);
+  }
+
+  const filtered = filterProjectTemplates(DEFAULT_PROJECT_TEMPLATES, {
+    category: 'all',
+    feature: 'jacuzzi',
+    query: 'jacuse',
+  });
+  assert.ok(filtered.length >= 4, `Expected at least 4 catalog jacuzzi templates, got ${filtered.length}`);
 });

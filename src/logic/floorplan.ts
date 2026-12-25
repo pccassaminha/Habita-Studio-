@@ -24,7 +24,8 @@ export type ProjectModule =
   | 'area_gourmet'
   | 'patio_interno'
   | 'escritorio_casa'
-  | 'lavandaria';
+  | 'lavandaria'
+  | 'jacuzzi';
 
 export type ArchitecturalStyle =
   | 'livre'
@@ -72,7 +73,8 @@ export type FurnitureKind =
   | 'mesa_escritorio'
   | 'banco_igreja'
   | 'altar'
-  | 'guarda_roupa';
+  | 'guarda_roupa'
+  | 'jacuzzi';
 
 export const BUILDING_TYPE_LABELS: Record<BuildingType, string> = {
   casa: 'Casa Residencial',
@@ -129,6 +131,7 @@ export const MODULE_LABELS: Record<ProjectModule, string> = {
   patio_interno: 'Pátio / Jardim Interno',
   escritorio_casa: 'Escritório / Estudo',
   lavandaria: 'Lavandaria',
+  jacuzzi: 'Jacuzzi na Suíte',
 };
 
 export const ARCHITECTURAL_STYLE_LABELS: Record<ArchitecturalStyle, string> = {
@@ -378,6 +381,7 @@ export const FURNITURE_CATALOG: Record<
   banco_igreja: { label: 'Banco Nave', width: 2.4, depth: 0.5, fill: '#CBB697', stroke: '#6E5A3E' },
   altar: { label: 'Mesa Altar', width: 2.2, depth: 1.0, fill: '#D5BE9A', stroke: '#6E5A3E' },
   guarda_roupa: { label: 'Guarda-roupa', width: 1.8, depth: 0.6, fill: '#D8D1C4', stroke: '#5C646B' },
+  jacuzzi: { label: 'Jacuzzi', width: 1.55, depth: 1.2, fill: '#CBEBF2', stroke: '#165B68' },
 };
 
 export interface RoomSpec {
@@ -585,11 +589,12 @@ function auditRealisticRequestsAndStories(params: {
   requestedStories: number;
   customExtras?: string;
   modules: Set<ProjectModule>;
-}): { stories: number; notes: string[] } {
+}): { stories: number; notes: string[]; maxJacuzzis: number } {
   const notes: string[] = [];
   const area = params.w * params.d;
   let stories = params.requestedStories;
   const extrasText = params.customExtras?.trim() ?? '';
+  let maxJacuzzis = params.modules.has('jacuzzi') ? 1 : 0;
 
   // 1. Audit unrealistic counts in free-text customExtras (NEVER invent impossible quantities!)
   if (extrasText) {
@@ -615,6 +620,32 @@ function auditRealisticRequestsAndStories(params: {
       if (reqPools > maxPools) {
         notes.push(
           `Pedido de ${reqPools} piscinas não cabe realisticamente em ${params.w}×${params.d}m (${area.toFixed(0)} m²): mantida no máximo ${maxPools} piscina real (quando há quintal livre).`,
+        );
+      }
+    }
+
+    const mentionsJacuzzi = /\b(?:jacuzzi|jacuzzis|jacuse|jacuses|hidromassagem|banheira\s*de\s*hidro)\b/i.test(
+      extrasText,
+    );
+    const reqJacuzzis = extractRequestedCount(
+      extrasText,
+      /\b(\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s*(?:jacuzzis|jacuzzi|jacuses|jacuse|hidromassagens|hidromassagem)\b/,
+    );
+    if (mentionsJacuzzi || reqJacuzzis !== null) {
+      params.modules.add('jacuzzi');
+      const allowedMax =
+        params.archetype === 'vivenda_t4' || params.archetype === 'vivenda_t3'
+          ? 2
+          : params.buildingType === 'casa'
+            ? 1
+            : 0;
+      const wanted = Math.max(1, reqJacuzzis ?? 1);
+      maxJacuzzis = Math.min(wanted, allowedMax);
+      if (reqJacuzzis !== null && reqJacuzzis > allowedMax) {
+        notes.push(
+          allowedMax === 0
+            ? `Jacuzzi não aplicável neste tipo de edificação comercial/institucional.`
+            : `Pedido de ${reqJacuzzis} jacuzzis foi limitado a no máximo ${allowedMax} unidade(s) nas suítes com espaço real suficiente.`,
         );
       }
     }
@@ -668,7 +699,7 @@ function auditRealisticRequestsAndStories(params: {
     );
   }
 
-  return { stories, notes };
+  return { stories, notes, maxJacuzzis };
 }
 
 function pickDefaultPoolPosition(seed: string): PoolPosition {
@@ -1693,6 +1724,129 @@ export function generateDefaultFurniture(rooms: RoomSpec[], floorIndex = 0): Fur
   return items;
 }
 
+function rectsOverlap(
+  ax: number,
+  az: number,
+  aw: number,
+  ad: number,
+  bx: number,
+  bz: number,
+  bw: number,
+  bd: number,
+  gap = 0.08,
+): boolean {
+  return (
+    Math.abs(ax - bx) < (aw + bw) / 2 + gap &&
+    Math.abs(az - bz) < (ad + bd) / 2 + gap
+  );
+}
+
+/**
+ * Places a realistic jacuzzi inside spacious bedroom(s) / Suíte Master without
+ * overlapping beds or wardrobes. If no bedroom is wide/deep enough (>= 3.0×3.0m),
+ * omits it honestly and records a clear explanation in fitNotes.
+ */
+function applyBedroomJacuzzis(
+  spec: FloorPlanSpec,
+  wantJacuzzi: boolean,
+  maxCount: number,
+  fitNotes: string[],
+): void {
+  if (!wantJacuzzi || maxCount <= 0) return;
+  const furniture = spec.furniture ?? [];
+  const bedrooms = spec.rooms
+    .filter((r) => r.kind === 'bedroom')
+    .sort((a, b) => {
+      const aSuite = /su[ií]te|master/i.test(a.name) ? 1 : 0;
+      const bSuite = /su[ií]te|master/i.test(b.name) ? 1 : 0;
+      if (aSuite !== bSuite) return bSuite - aSuite;
+      return b.width * b.depth - a.width * a.depth;
+    });
+
+  const spacious = bedrooms.filter((r) => r.width >= 3.0 && r.depth >= 3.0);
+  if (spacious.length === 0) {
+    fitNotes.push(
+      `Jacuzzi na suíte não incluído: os quartos deste lote (${spec.plotWidth}×${spec.plotDepth}m) são compactos demais (mín. 3,0×3,0m) para acomodar cama e hidromassagem com conforto.`,
+    );
+    return;
+  }
+
+  let placed = 0;
+  for (const room of spacious) {
+    if (placed >= maxCount) break;
+    const roomItems = furniture.filter((f) => f.roomId === room.id && f.floorIndex === 0);
+
+    // On generously wide suites, gently shift bed & wardrobe slightly left to open a clean right spa zone
+    if (room.width >= 3.35) {
+      for (const item of roomItems) {
+        if (item.kind === 'cama_casal' || item.kind === 'guarda_roupa') {
+          item.x = round2(
+            clamp(room.x + item.width / 2 + 0.18, room.x + item.width / 2 + 0.15, room.x + room.width - item.width / 2 - 0.18),
+          );
+        }
+      }
+    }
+
+    const candidateSizes: Array<[number, number]> = [
+      [1.45, 1.15],
+      [1.3, 1.05],
+      [1.15, 0.95],
+      [1.05, 0.88],
+    ];
+    let found: { x: number; z: number; w: number; d: number } | null = null;
+    for (const [cw, cd] of candidateSizes) {
+      if (cw > room.width - 0.36 || cd > room.depth - 0.36) continue;
+      const rightX = round2(room.x + room.width - cw / 2 - 0.18);
+      const leftX = round2(room.x + cw / 2 + 0.18);
+      const botZ = round2(room.z + room.depth - cd / 2 - 0.18);
+      const topZ = round2(room.z + cd / 2 + 0.18);
+      const midZ = round2(room.z + room.depth * 0.55);
+      const spots: Array<[number, number]> = [
+        [rightX, botZ],
+        [rightX, midZ],
+        [rightX, topZ],
+        [leftX, botZ],
+        [leftX, topZ],
+      ];
+      for (const [sx, sz] of spots) {
+        const collides = roomItems.some((f) => rectsOverlap(sx, sz, cw, cd, f.x, f.z, f.width, f.depth, 0.1));
+        if (!collides) {
+          found = { x: sx, z: sz, w: cw, d: cd };
+          break;
+        }
+      }
+      if (found) break;
+    }
+
+    if (found) {
+      furniture.push({
+        id: `furn-0-${room.id}-jacuzzi`,
+        roomId: room.id,
+        kind: 'jacuzzi',
+        label: FURNITURE_CATALOG.jacuzzi.label,
+        x: found.x,
+        z: found.z,
+        width: found.w,
+        depth: found.d,
+        rotation: 0,
+        floorIndex: 0,
+      });
+      placed++;
+    }
+  }
+
+  spec.furniture = furniture;
+  if (placed === 0) {
+    fitNotes.push(
+      `Jacuzzi na suíte omitido para evitar sobreposição com cama e guarda-roupa neste tamanho de quarto.`,
+    );
+  } else if (maxCount > placed) {
+    fitNotes.push(
+      `Apenas ${placed} jacuzzi incluído: os demais quartos não possuem área livre suficiente para hidromassagem sem comprometer a circulação.`,
+    );
+  }
+}
+
 export function generateModularFloorPlan(params: {
   archetype?: BuildingArchetype;
   buildingType?: BuildingType;
@@ -2673,6 +2827,13 @@ export function generateModularFloorPlan(params: {
 
   spec.openings = generateDefaultOpenings(rooms, 0);
   spec.furniture = generateDefaultFurniture(rooms, 0);
+  applyBedroomJacuzzis(
+    spec,
+    modules.has('jacuzzi'),
+    Math.max(modules.has('jacuzzi') ? 1 : 0, smartAudit.maxJacuzzis),
+    fitNotes,
+  );
+  spec.fitNotes = fitNotes.length > 0 ? fitNotes : undefined;
   return spec;
 }
 
@@ -3186,7 +3347,12 @@ function renderFurnitureItemSvg(
          <line x1="${(-w / 2).toFixed(1)}" y1="${(-d / 2 + d * 0.34).toFixed(1)}" x2="${(w / 2).toFixed(1)}" y2="${(-d / 2 + d * 0.34).toFixed(1)}" stroke="${escapeXml(stroke)}" stroke-width="0.7" />`
       : item.kind === 'sofa'
         ? `<rect x="${(-w / 2).toFixed(1)}" y="${(-d / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${(d * 0.28).toFixed(1)}" rx="2" fill="#B5AE9F" stroke="${escapeXml(stroke)}" stroke-width="0.7" />`
-        : '';
+        : item.kind === 'jacuzzi'
+          ? `<rect x="${(-w / 2 + 3.2).toFixed(1)}" y="${(-d / 2 + 3.2).toFixed(1)}" width="${Math.max(4, w - 6.4).toFixed(1)}" height="${Math.max(4, d - 6.4).toFixed(1)}" rx="${Math.max(3, Math.min(w, d) * 0.28).toFixed(1)}" fill="#5EC4D4" fill-opacity="0.82" stroke="#165B68" stroke-width="0.8" />
+             <circle cx="${(-w * 0.24).toFixed(1)}" cy="${(-d * 0.18).toFixed(1)}" r="1.4" fill="#FFFFFF" fill-opacity="0.85" />
+             <circle cx="${(w * 0.22).toFixed(1)}" cy="${(d * 0.16).toFixed(1)}" r="1.2" fill="#FFFFFF" fill-opacity="0.85" />
+             <circle cx="${(0).toFixed(1)}" cy="${(-d * 0.24).toFixed(1)}" r="1.1" fill="#C9A24E" />`
+          : '';
 
   return `<g ${selAttrs} transform="translate(${cx.toFixed(1)},${cz.toFixed(1)}) rotate(${item.rotation})">
     <rect x="${(-w / 2).toFixed(1)}" y="${(-d / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${d.toFixed(1)}" rx="3" fill="${escapeXml(meta.fill)}" fill-opacity="0.88" stroke="${escapeXml(stroke)}" stroke-width="${strokeW}" />

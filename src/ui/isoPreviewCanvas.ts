@@ -1186,6 +1186,11 @@ export class IsoPreviewCanvas {
         this.addArchBox(items, fx, yBase, fz, fw, 1.45, fd, { topColor: '#93643B', wallColor: '#734C2B' }, originX, originY, scale);
         break;
       }
+      case 'jacuzzi': {
+        this.addArchBox(items, fx, yBase, fz, fw, 0.52, fd, { topColor: '#EDF6F8', wallColor: '#CFDCE0' }, originX, originY, scale);
+        this.addArchBox(items, fx, yBase + 0.52, fz, fw * 0.78, 0.06, fd * 0.74, { topColor: '#43BDD0', wallColor: '#1E7E8F' }, originX, originY, scale);
+        break;
+      }
       case 'banco_igreja':
       case 'altar': {
         this.addArchBox(items, fx, yBase, fz, fw, 0.56, fd, { topColor: '#8A5D36', wallColor: '#684324' }, originX, originY, scale);
