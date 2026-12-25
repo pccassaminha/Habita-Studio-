@@ -174,6 +174,45 @@ export function computePendingWaitInfo(
   };
 }
 
+export const AWAITING_PAYMENT_THRESHOLD_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * Returns true when a non-admin pending request has crossed the 3-hour mark
+ * without approval and should appear in the "Aguardando Pagamento" section.
+ */
+export function isAwaitingPaymentPending(
+  user: AdminAlertCandidate,
+  nowMs: number = Date.now(),
+): boolean {
+  if (user.role === 'admin' || user.approvalStatus !== 'pendente') return false;
+  const wait = computePendingWaitInfo(user, nowMs);
+  return wait.refMs !== null && wait.elapsedMs >= AWAITING_PAYMENT_THRESHOLD_MS;
+}
+
+/**
+ * Splits pending non-admin requests into fresh pending (< 3h) and
+ * awaiting payment (>= 3h) so the main Pending queue stays uncluttered.
+ */
+export function partitionPendingUsers<T extends AdminAlertCandidate>(
+  users: T[],
+  nowMs: number = Date.now(),
+): {
+  freshPending: T[];
+  awaitingPayment: T[];
+} {
+  const freshPending: T[] = [];
+  const awaitingPayment: T[] = [];
+  for (const u of users) {
+    if (u.role === 'admin' || u.approvalStatus !== 'pendente') continue;
+    if (isAwaitingPaymentPending(u, nowMs)) {
+      awaitingPayment.push(u);
+    } else {
+      freshPending.push(u);
+    }
+  }
+  return { freshPending, awaitingPayment };
+}
+
 function formatAlertMethodNote(user: AdminAlertCandidate): string {
   const info = describeCapturedPaymentMethod({
     selectedPaymentMethod: user.selectedPaymentMethod,

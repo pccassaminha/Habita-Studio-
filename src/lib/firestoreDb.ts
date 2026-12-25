@@ -10,10 +10,9 @@ import {
   increment,
   initializeFirestore,
   limit,
+  memoryLocalCache,
   onSnapshot,
   orderBy,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   query,
   serverTimestamp,
   setDoc,
@@ -30,11 +29,9 @@ export const db = (() => {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
         ignoreUndefinedProperties: true,
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: memoryLocalCache(),
       },
       firebaseConfig.firestoreDatabaseId,
     );
@@ -183,38 +180,20 @@ async function testConnection() {
     console.error('Please check your Firebase configuration.');
     return;
   }
-  const isTransientOffline = (error: unknown) => {
-    if (!(error instanceof Error)) return false;
-    const msg = error.message.toLowerCase();
-    return (
-      msg.includes('the client is offline') ||
-      msg.includes('could not reach cloud firestore backend') ||
-      msg.includes('unavailable')
-    );
-  };
-  const attempt = () => getDocFromServer(doc(db, 'test', 'connection'));
   try {
-    await attempt();
+    // Wait for Auth state hydration so the initial Watch stream opens once with the final credentials
+    await auth.authStateReady();
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (isTransientOffline(error)) {
-      await new Promise((r) => window.setTimeout(r, 2000));
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      try {
-        await attempt();
-      } catch (retryError) {
-        if (isTransientOffline(retryError)) {
-          console.warn('Firestore backend slow/offline; operando com cache local até restabelecer ligação.');
-        }
-      }
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
     }
   }
 }
 
 if (typeof window !== 'undefined') {
   void testConnection();
-  window.addEventListener('online', () => {
-    void testConnection();
-  });
 }
 
 // ─── Stable numeric ID bridge for existing UI types ───────────────────────────

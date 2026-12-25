@@ -38,6 +38,8 @@ import {
   buildSmsReminderMessage,
   computePendingWaitInfo,
   getStageLabel,
+  isAwaitingPaymentPending,
+  partitionPendingUsers,
   type AdminAlertSettings,
 } from '../logic/adminAlerts.ts';
 import { describeCapturedPaymentMethod } from '../logic/paymentIntent.ts';
@@ -276,12 +278,13 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   let activeTab: AdminTab = 'pending';
   let billingPeriod: 'month' | 'all' = 'month';
   let searchQuery = '';
+  let awaitingPaymentSearchQuery = '';
   let archivedSearchQuery = '';
   let pwaFilter: 'all' | 'installed' | 'not_installed' = 'all';
   let downloadSearchQuery = '';
   let downloadSelectedUserKey = 'all';
   let downloadFormatFilter: 'all' | DownloadFormat = 'all';
-  let pendingSubView: 'pending' | 'archived' = 'pending';
+  let pendingSubView: 'pending' | 'awaiting_payment' | 'archived' = 'pending';
   let settingsSubView: 'none' | 'payment' | 'pwa' = 'none';
   let highlightedUserId: string | null = null;
   let highlightClearTimer: number | null = null;
@@ -1152,16 +1155,22 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   const renderUserRows = (
     container: HTMLElement,
     users: AdminUserRow[],
-    mode: 'pending' | 'archived' | 'active',
+    mode: 'pending' | 'awaiting_payment' | 'archived' | 'active',
     options?: { embedded?: boolean },
   ) => {
     const isEmbedded = options?.embedded === true;
+    const isPendingLike = mode === 'pending' || mode === 'awaiting_payment';
     const card = document.createElement('div');
     card.className = isEmbedded
       ? 'space-y-4'
       : 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-4';
 
-    const currentQuery = mode === 'archived' ? archivedSearchQuery : searchQuery;
+    const currentQuery =
+      mode === 'archived'
+        ? archivedSearchQuery
+        : mode === 'awaiting_payment'
+          ? awaitingPaymentSearchQuery
+          : searchQuery;
     const header = document.createElement('div');
     header.className = 'flex flex-wrap items-center justify-between gap-3';
     if (!isEmbedded) {
@@ -1171,35 +1180,48 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       h2.textContent =
         mode === 'pending'
           ? `Fila de Aprovações Pendentes (${users.length})`
-          : mode === 'archived'
-            ? `Arquivados / Recusados (${users.length})`
-            : `Clientes Ativos e Faturados (${users.length})`;
+          : mode === 'awaiting_payment'
+            ? `Aguardando Pagamento (${users.length})`
+            : mode === 'archived'
+              ? `Arquivados / Recusados (${users.length})`
+              : `Clientes Ativos e Faturados (${users.length})`;
       const p = document.createElement('p');
       p.className = 'text-xs text-[#606B76]';
       p.textContent =
         mode === 'pending'
-          ? 'Confira o talão no WhatsApp. Aprove quem pagou ou recuse quem ainda não efetuou o pagamento.'
-          : mode === 'archived'
-            ? 'Pedidos recusados por falta de pagamento. Se o cliente pagar depois, confirme o pagamento aqui — ou elimine a transação.'
-            : 'Contas com acesso completo ao Habita Studio. Avise o cliente no WhatsApp ou use o menu de ações (⋮).';
+          ? 'Pedidos recentes (menos de 3h). Após 3 horas sem aprovação, passam automaticamente para Aguardando Pagamento.'
+          : mode === 'awaiting_payment'
+            ? 'Pedidos que passaram de 3 horas sem aprovação. Envie recuperação pelo WhatsApp ou Gmail, aprove ao confirmar o talão ou recuse para arquivar.'
+            : mode === 'archived'
+              ? 'Pedidos recusados por falta de pagamento. Se o cliente pagar depois, confirme o pagamento aqui — ou elimine a transação.'
+              : 'Contas com acesso completo ao Habita Studio. Avise o cliente no WhatsApp ou use o menu de ações (⋮).';
       titleBox.append(h2, p);
       header.append(titleBox);
     }
 
     const searchInput = document.createElement('input');
-    searchInput.id = mode === 'archived' ? 'adm-archived-search' : 'adm-users-search';
+    searchInput.id =
+      mode === 'archived'
+        ? 'adm-archived-search'
+        : mode === 'awaiting_payment'
+          ? 'adm-awaiting-search'
+          : 'adm-users-search';
     searchInput.type = 'search';
     searchInput.value = currentQuery;
     searchInput.placeholder =
       mode === 'archived'
         ? 'Buscar nos arquivados...'
-        : 'Buscar nome, telefone ou e-mail...';
+        : mode === 'awaiting_payment'
+          ? 'Buscar em aguardando pagamento...'
+          : 'Buscar nome, telefone ou e-mail...';
     searchInput.setAttribute('aria-label', 'Buscar usuário');
     searchInput.className =
       'min-h-[40px] w-full sm:w-64 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-1.5 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none';
     searchInput.addEventListener('input', () => {
       if (mode === 'archived') {
         archivedSearchQuery = searchInput.value;
+      } else if (mode === 'awaiting_payment') {
+        awaitingPaymentSearchQuery = searchInput.value;
       } else {
         searchQuery = searchInput.value;
       }
@@ -1227,15 +1249,17 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       empty.className = 'py-10 text-center text-xs text-[#606B76]';
       empty.textContent =
         mode === 'pending'
-          ? 'Nenhum usuário aguardando aprovação neste momento.'
-          : mode === 'archived'
-            ? 'Nenhuma transação recusada ou arquivada.'
-            : 'Nenhum cliente ativo encontrado com este filtro.';
+          ? 'Nenhum pedido pendente recente (menos de 3h).'
+          : mode === 'awaiting_payment'
+            ? 'Nenhum pedido aguardando pagamento (+3h) neste momento.'
+            : mode === 'archived'
+              ? 'Nenhuma transação recusada ou arquivada.'
+              : 'Nenhum cliente ativo encontrado com este filtro.';
       ul.append(empty);
     } else {
       for (const u of filtered) {
         const isHighlighted = highlightedUserId !== null && highlightedUserId === String(u.id);
-        const waitInfo = mode === 'pending' ? computePendingWaitInfo(u) : null;
+        const waitInfo = isPendingLike ? computePendingWaitInfo(u) : null;
         const li = document.createElement('li');
         li.setAttribute('data-admin-user-id', String(u.id));
         li.className = isHighlighted
@@ -1268,7 +1292,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           topRow.append(hlTag);
         }
 
-        if (mode === 'pending' && waitInfo) {
+        if (isPendingLike && waitInfo) {
           const waitTag = document.createElement('span');
           const waitCls =
             waitInfo.stage === 'overdue_next_day_12h' || waitInfo.stage === 'overdue_3h'
@@ -1284,7 +1308,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         }
 
         const recoveryCount = Math.max(0, Math.round(Number(u.recoveryAttemptsCount) || 0));
-        if ((mode === 'pending' || mode === 'archived') && recoveryCount > 0) {
+        if ((isPendingLike || mode === 'archived') && recoveryCount > 0) {
           const channelLabel =
             u.lastRecoveryChannel === 'whatsapp'
               ? 'WhatsApp'
@@ -1372,7 +1396,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         const reqTier: PlanTier = u.requestedPlanTier ?? activeTier;
         const limit = currentState.paymentSettings.monthlyPlanLimit ?? PLAN_DEFAULTS.monthlyLimit;
         let planDesc = '';
-        if (mode === 'pending' || mode === 'archived') {
+        if (isPendingLike || mode === 'archived') {
           const reqLabel =
             reqTier === 'vitalicio_3500'
               ? `Plano Vitalício (${formatKwanza(currentState.paymentSettings.planPriceKz)})`
@@ -1473,7 +1497,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           }, 0);
         };
 
-        if (mode === 'pending') {
+        if (isPendingLike) {
           const approveBtn = document.createElement('button');
           approveBtn.type = 'button';
           approveBtn.className =
@@ -1587,7 +1611,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           });
           menuItems.push(refuseBtn);
 
-          const menuWrap = createRowActionsMenu(`pending:${u.id}`, menuItems);
+          const menuWrap = createRowActionsMenu(`${mode}:${u.id}`, menuItems);
           if (menuWrap) btns.append(menuWrap);
         } else if (mode === 'archived') {
           const confirmBtn = document.createElement('button');
@@ -2513,7 +2537,8 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     const selEnd = activeEl instanceof HTMLInputElement ? activeEl.selectionEnd : null;
 
     const clientUsers = currentState.users.filter((u) => u.role !== 'admin');
-    const pendingUsers = clientUsers.filter((u) => u.approvalStatus === 'pendente');
+    const { freshPending: pendingUsers, awaitingPayment: awaitingPaymentUsers } =
+      partitionPendingUsers(clientUsers);
     const archivedUsers = clientUsers.filter((u) => u.approvalStatus === 'arquivado');
     const activeUsers = clientUsers.filter((u) => u.approvalStatus === 'aprovado');
 
@@ -3260,6 +3285,20 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           render();
         });
 
+        const awaitingViewBtn = document.createElement('button');
+        awaitingViewBtn.type = 'button';
+        awaitingViewBtn.setAttribute('aria-pressed', String(pendingSubView === 'awaiting_payment'));
+        awaitingViewBtn.className =
+          pendingSubView === 'awaiting_payment'
+            ? 'min-h-[40px] rounded-xl bg-[#165B68] px-4 py-2 text-xs font-semibold text-white normal-case whitespace-nowrap'
+            : 'min-h-[40px] rounded-xl border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
+        awaitingViewBtn.textContent = `Aguardando Pagamento (${awaitingPaymentUsers.length})`;
+        awaitingViewBtn.addEventListener('click', () => {
+          if (pendingSubView === 'awaiting_payment') return;
+          pendingSubView = 'awaiting_payment';
+          render();
+        });
+
         const archivedViewBtn = document.createElement('button');
         archivedViewBtn.type = 'button';
         archivedViewBtn.setAttribute('aria-pressed', String(pendingSubView === 'archived'));
@@ -3274,11 +3313,13 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           render();
         });
 
-        subBar.append(pendingViewBtn, archivedViewBtn);
+        subBar.append(pendingViewBtn, awaitingViewBtn, archivedViewBtn);
         container.append(subBar);
 
         if (pendingSubView === 'archived') {
           renderUserRows(container, archivedUsers, 'archived');
+        } else if (pendingSubView === 'awaiting_payment') {
+          renderUserRows(container, awaitingPaymentUsers, 'awaiting_payment');
         } else {
           renderUserRows(container, pendingUsers, 'pending');
         }
@@ -3396,8 +3437,17 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
   const focusUserRow = (userId: number | string) => {
     activeTab = 'pending';
-    pendingSubView = 'pending';
-    searchQuery = '';
+    const target = currentState.users.find((u) => String(u.id) === String(userId)) ?? null;
+    if (target?.approvalStatus === 'arquivado') {
+      pendingSubView = 'archived';
+      archivedSearchQuery = '';
+    } else if (target && isAwaitingPaymentPending(target)) {
+      pendingSubView = 'awaiting_payment';
+      awaitingPaymentSearchQuery = '';
+    } else {
+      pendingSubView = 'pending';
+      searchQuery = '';
+    }
     highlightedUserId = String(userId);
     render();
     if (highlightClearTimer !== null) {

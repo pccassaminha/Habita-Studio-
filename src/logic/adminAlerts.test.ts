@@ -10,6 +10,8 @@ import {
   computePendingWaitInfo,
   evaluateDueAdminAlerts,
   formatSmsE164,
+  isAwaitingPaymentPending,
+  partitionPendingUsers,
   type AdminAlertCandidate,
 } from './adminAlerts.ts';
 
@@ -213,6 +215,74 @@ test('buildApprovedWelcomeWhatsApp generates organized liberation message with d
   assert.match(monthly.message, /Plano Mensal/);
   assert.match(monthly.message, /24\/01\/2027/);
   assert.equal(/\p{Extended_Pictographic}/u.test(monthly.message), false);
+});
+
+test('partitionPendingUsers moves pending requests >= 3 hours into awaitingPayment and keeps < 3h fresh', () => {
+  const nowMs = Date.parse('2026-12-25T15:00:00.000Z');
+  const fresh10m: AdminAlertCandidate = {
+    ...baseUser,
+    id: 1,
+    createdAt: new Date(nowMs - 10 * 60_000).toISOString(),
+  };
+  const fresh2h59m: AdminAlertCandidate = {
+    ...baseUser,
+    id: 2,
+    createdAt: new Date(nowMs - 179 * 60_000).toISOString(),
+  };
+  const awaitingExact3h: AdminAlertCandidate = {
+    ...baseUser,
+    id: 3,
+    createdAt: new Date(nowMs - 180 * 60_000).toISOString(),
+  };
+  const awaiting6h: AdminAlertCandidate = {
+    ...baseUser,
+    id: 4,
+    createdAt: new Date(nowMs - 360 * 60_000).toISOString(),
+  };
+  const noTimestamp: AdminAlertCandidate = {
+    ...baseUser,
+    id: 5,
+    createdAt: null,
+    paymentConfirmedAt: null,
+  };
+  const approvedOld: AdminAlertCandidate = {
+    ...baseUser,
+    id: 6,
+    approvalStatus: 'aprovado',
+    createdAt: new Date(nowMs - 600 * 60_000).toISOString(),
+  };
+  const archivedOld: AdminAlertCandidate = {
+    ...baseUser,
+    id: 7,
+    approvalStatus: 'arquivado',
+    createdAt: new Date(nowMs - 600 * 60_000).toISOString(),
+  };
+  const adminUser: AdminAlertCandidate = {
+    ...baseUser,
+    id: 8,
+    role: 'admin',
+    createdAt: new Date(nowMs - 600 * 60_000).toISOString(),
+  };
+
+  assert.equal(isAwaitingPaymentPending(fresh10m, nowMs), false);
+  assert.equal(isAwaitingPaymentPending(fresh2h59m, nowMs), false);
+  assert.equal(isAwaitingPaymentPending(awaitingExact3h, nowMs), true);
+  assert.equal(isAwaitingPaymentPending(awaiting6h, nowMs), true);
+  assert.equal(isAwaitingPaymentPending(noTimestamp, nowMs), false);
+  assert.equal(isAwaitingPaymentPending(approvedOld, nowMs), false);
+
+  const { freshPending, awaitingPayment } = partitionPendingUsers(
+    [fresh10m, fresh2h59m, awaitingExact3h, awaiting6h, noTimestamp, approvedOld, archivedOld, adminUser],
+    nowMs,
+  );
+  assert.deepEqual(
+    freshPending.map((u) => u.id),
+    [1, 2, 5],
+  );
+  assert.deepEqual(
+    awaitingPayment.map((u) => u.id),
+    [3, 4],
+  );
 });
 
 
