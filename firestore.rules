@@ -44,6 +44,11 @@ service cloud.firestore {
         || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
+    function isApprovedUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.approvalStatus == 'aprovado';
+    }
+
     function isOptionalString(data, key, maxLen) {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
@@ -339,8 +344,8 @@ service cloud.firestore {
 
       // ─── /users/{userId}/projects/{projectId} (Master Gate Subcollection) ──
       match /projects/{projectId} {
-        allow get: if isSignedIn() && isValidId(userId) && isValidId(projectId) && (isOwner(userId) || isAdmin());
-        allow list: if isSignedIn() && (isOwner(userId) || isAdmin());
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(projectId) && (isAdmin() || (isOwner(userId) && isApprovedUser(userId)));
+        allow list: if isSignedIn() && (isAdmin() || (isOwner(userId) && isApprovedUser(userId)));
 
         allow create: if isSignedIn()
           && isValidId(userId)
@@ -348,8 +353,7 @@ service cloud.firestore {
           && isValidProject(incoming(), userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && (isOwner(userId) || isAdmin())
-          && exists(/databases/$(database)/documents/users/$(userId));
+          && (isAdmin() || (isOwner(userId) && isApprovedUser(userId)));
 
         allow update: if isSignedIn()
           && isValidId(userId)
@@ -358,13 +362,13 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && (isOwner(userId) || isAdmin())
+          && (isAdmin() || (isOwner(userId) && isApprovedUser(userId)))
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'projectType', 'driveFileId', 'driveWebViewLink',
             'summary', 'payloadJson', 'updatedAt'
           ]);
 
-        allow delete: if isSignedIn() && isValidId(userId) && isValidId(projectId) && (isOwner(userId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(projectId) && (isAdmin() || (isOwner(userId) && isApprovedUser(userId)));
       }
     }
 
@@ -422,12 +426,12 @@ service cloud.firestore {
     // ─── /download_events/{eventId} (Append-only extraction audit log) ────────
     match /download_events/{eventId} {
       allow get: if isAdmin() && isValidId(eventId);
-      allow list: if isAdmin();
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn()
         && isValidId(eventId)
         && isValidDownloadEvent(incoming(), request.auth.uid)
         && incoming().createdAt == request.time
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+        && (isAdmin() || isApprovedUser(request.auth.uid));
       allow update: if false;
       allow delete: if isAdmin() && isValidId(eventId);
     }

@@ -17,6 +17,7 @@ import {
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { validateRegisterInput } from '../logic/validation.ts';
 import type { PlanTier } from '../logic/plans.ts';
 
 export const WORKSPACE_SCOPES = [
@@ -302,11 +303,23 @@ export async function registerWithEmailPassword(params: {
   email: string;
   password: string;
 }): Promise<EmailAccountProfile> {
+  const cleanEmail = String(params.email ?? '').trim();
+  const cleanName = String(params.displayName ?? '').trim().slice(0, 120);
+  const cleanPhone = String(params.phone ?? '').trim().slice(0, 32);
+  const regCheck = validateRegisterInput({
+    displayName: cleanName,
+    phone: cleanPhone,
+    email: cleanEmail,
+    password: params.password,
+  });
+  if (!regCheck.valid) {
+    throw new Error(
+      Object.values(regCheck.errors)[0] ??
+        'Preencha todos os campos obrigatórios: nome, telefone, e-mail e senha.',
+    );
+  }
   isSigningIn = true;
   try {
-    const cleanEmail = params.email.trim();
-    const cleanName = params.displayName.trim().slice(0, 120);
-    const cleanPhone = params.phone.trim().slice(0, 32);
     const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
     if (cleanName) {
       await updateProfile(cred.user, { displayName: cleanName });

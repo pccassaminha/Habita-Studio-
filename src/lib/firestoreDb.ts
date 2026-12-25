@@ -85,6 +85,7 @@ import {
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
 import {
+  buildDownloadPlantKey,
   computePlanExpiresAtIso,
   getPlanPriceForTier,
   isValidPlanTier,
@@ -92,6 +93,11 @@ import {
   type PlanPricingConfig,
   type PlanTier,
 } from '../logic/plans.ts';
+import {
+  hasFirstAndLastName,
+  isValidPhoneNumber,
+  validateCompleteProfileInput,
+} from '../logic/validation.ts';
 import type {
   AdminBillingEntryRow,
   AdminBillingSummary,
@@ -105,6 +111,11 @@ import {
   type DownloadEventRecord,
   type DownloadFormat,
 } from '../logic/downloadHistory.ts';
+import {
+  buildPaymentSignatureReference,
+  shouldPersistPaymentIntent,
+  type PaymentIntentAction,
+} from '../logic/paymentIntent.ts';
 import type { PwaSyncPayload } from './pwa.ts';
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'grupocassaminha@gmail.com';
@@ -520,7 +531,7 @@ export async function ensureMyUserProfile(): Promise<FirestoreUserProfile> {
       displayName: clampString(user.displayName, 120),
       phone: '',
       authProvider: provider,
-      profileCompleted: bootstrappedAdmin || provider === 'email',
+      profileCompleted: bootstrappedAdmin,
       role: bootstrappedAdmin ? ('admin' as const) : ('user' as const),
       approvalStatus: bootstrappedAdmin ? ('aprovado' as const) : ('pendente' as const),
       planTier: initialTier,
@@ -555,6 +566,9 @@ export async function saveRegisteredEmailUserProfile(params: {
   const ref = doc(db, 'users', uid);
   const cleanName = clampString(params.displayName, 120);
   const cleanPhone = clampString(params.phone, 32);
+  if (!hasFirstAndLastName(cleanName) || !isValidPhoneNumber(cleanPhone)) {
+    throw new Error('Nome completo (primeiro e último) e número de telefone válido são obrigatórios.');
+  }
 
   try {
     const snap = await getDoc(ref);
@@ -603,12 +617,21 @@ export async function completeMyProfile(
 ): Promise<FirestoreUserProfile> {
   const user = auth.currentUser;
   if (!user) throw new Error('Sessão expirada. Entre novamente.');
+  const cleanName = clampString(displayName, 120);
+  const cleanPhone = clampString(phone, 32);
+  const check = validateCompleteProfileInput({ displayName: cleanName, phone: cleanPhone });
+  if (!check.valid) {
+    throw new Error(
+      Object.values(check.errors)[0] ??
+        'Informe seu nome completo e número de telefone válido.',
+    );
+  }
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   try {
     await updateDoc(ref, {
-      displayName: clampString(displayName, 120),
-      phone: clampString(phone, 32),
+      displayName: cleanName,
+      phone: cleanPhone,
       profileCompleted: true,
       updatedAt: serverTimestamp(),
     });
@@ -637,7 +660,11 @@ export async function confirmMyPayment(
   const ref = doc(db, 'users', user.uid);
   const confirmedAt = new Date().toISOString();
   const safeTier: PlanTier = selectedPlanTier === 'vitalicio_3500' ? 'vitalicio_3500' : 'mensal_1000';
-  const paymentReference = `HS-${method.slice(0, 3).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
+  const paymentReference = buildPaymentSignatureReference(
+    'confirm',
+    method,
+    selectedMethodItem ?? null,
+  );
 
   try {
     const existingSnap = await getDoc(ref);
@@ -680,6 +707,67 @@ export async function confirmMyPayment(
     return { profile, whatsappUrl, whatsappMessage };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Quietly records a client's payment method interaction signature (tapping a method card
+ * or copying Express/IBAN/Reference details) into `selectedPaymentMethod` + `paymentReference`
+ * WITHOUT modifying `paymentConfirmedAt` or downgrading stronger signals.
+ */
+export async function recordMyPaymentIntent(params: {
+  action: Exclude<PaymentIntentAction, 'confirm'>;
+  method: PaymentMethod;
+  planTier: PlanTier;
+  selectedMethodItem?: PaymentMethodItem | null;
+}): Promise<FirestoreUserProfile | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  const path = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  const safeTier: PlanTier = params.planTier === 'vitalicio_3500' ? 'vitalicio_3500' : 'mensal_1000';
+  const nextRef = buildPaymentSignatureReference(
+    params.action,
+    params.method,
+    params.selectedMethodItem ?? null,
+  );
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (!existingSnap.exists()) return null;
+    const d = existingSnap.data();
+    const alreadyApproved = d.approvalStatus === 'aprovado';
+
+    // Never touch admin profiles or already-active Lifetime accounts.
+    if (d.role === 'admin' || (alreadyApproved && d.planTier === 'vitalicio_3500')) {
+      return null;
+    }
+
+    const shouldWrite = shouldPersistPaymentIntent({
+      action: params.action,
+      nextMethod: params.method,
+      nextReference: nextRef,
+      currentMethod: typeof d.selectedPaymentMethod === 'string' ? d.selectedPaymentMethod : null,
+      currentReference: typeof d.paymentReference === 'string' ? d.paymentReference : null,
+      paymentConfirmedAt: typeof d.paymentConfirmedAt === 'string' ? d.paymentConfirmedAt : null,
+    });
+    if (!shouldWrite) return null;
+
+    const updatePayload: Record<string, unknown> = {
+      requestedPlanTier: safeTier,
+      selectedPaymentMethod: params.method,
+      paymentReference: nextRef,
+      updatedAt: serverTimestamp(),
+    };
+    if (!alreadyApproved) {
+      updatePayload.planTier = safeTier;
+    }
+
+    await updateDoc(ref, updatePayload);
+    return mapUserDoc(user.uid, { ...d, ...updatePayload });
+  } catch (error) {
+    console.warn('Falha não crítica ao registar assinatura de pagamento:', error);
+    return null;
   }
 }
 
@@ -929,6 +1017,7 @@ export async function listAdminBootstrap(): Promise<{
       planExpiresAt: p.planExpiresAt,
       generationsUsed: p.generationsUsed,
       selectedPaymentMethod: p.selectedPaymentMethod,
+      paymentReference: p.paymentReference,
       paymentConfirmedAt: p.paymentConfirmedAt,
       createdAt: p.createdAt,
       role: p.role,
@@ -978,6 +1067,7 @@ export function subscribePendingUsers(
           planExpiresAt: p.planExpiresAt,
           generationsUsed: p.generationsUsed,
           selectedPaymentMethod: p.selectedPaymentMethod,
+          paymentReference: p.paymentReference,
           paymentConfirmedAt: p.paymentConfirmedAt,
           createdAt: p.createdAt,
           role: p.role,
@@ -1340,5 +1430,34 @@ export async function listAdminDownloadEvents(): Promise<DownloadEventRecord[]> 
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Fetches the authenticated user's own downloaded plant keys from Firestore so the
+ * Monthly Plan 3-plant download cap is enforced consistently across devices.
+ */
+export async function listMyDownloadedPlantKeys(): Promise<string[]> {
+  const user = auth.currentUser;
+  if (!user) return [];
+  const path = 'download_events';
+  try {
+    const q = query(
+      collection(db, 'download_events'),
+      where('userId', '==', user.uid),
+      limit(100),
+    );
+    const snap = await getDocs(q);
+    const keys = new Set<string>();
+    for (const d of snap.docs) {
+      const data = d.data();
+      const title = clampString(data.projectTitle, 160);
+      const plot = clampString(data.plotSummary, 64);
+      keys.add(buildDownloadPlantKey(title, plot));
+    }
+    return Array.from(keys);
+  } catch (error) {
+    console.warn('Falha ao consultar downloads do usuário:', error instanceof Error ? error.message : String(error));
+    return [];
   }
 }

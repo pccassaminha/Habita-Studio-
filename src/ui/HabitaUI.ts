@@ -59,12 +59,19 @@ import {
 import type { EmailAccountProfile } from '../lib/firebase.ts';
 import type { DownloadEventRecord, DownloadFormat } from '../logic/downloadHistory.ts';
 import {
+  buildDownloadPlantKey,
   formatShortPlanDate,
+  getDownloadQuotaStatus,
   getPlanPriceForTier,
   getPlanQuotaStatus,
   PLAN_DEFAULTS,
   type PlanTier,
 } from '../logic/plans.ts';
+import {
+  buildPaymentSignatureReference,
+  describeCapturedPaymentMethod,
+  shouldPersistPaymentIntent,
+} from '../logic/paymentIntent.ts';
 import { trackMetaCompleteRegistration, trackMetaPurchase } from '../lib/metaPixel.ts';
 import type { AuthSignInResult } from './authModal.ts';
 import { withProcessing } from '../lib/loadingOverlay.ts';
@@ -228,7 +235,12 @@ export class HabitaUI {
   private serverGenerationsUsed = 0;
   private preferredPaymentPlanTier: PlanTier | null = null;
   private serverSelectedPaymentMethod: PaymentMethod | null = null;
+  private serverPaymentReference = '';
   private serverPaymentConfirmedAt: string | null = null;
+  private paymentIntentTimer: number | null = null;
+  private lastSavedPaymentIntentKey: string | null = null;
+  private downloadedPlantKeys = new Set<string>();
+  private downloadedPlantKeysLoaded = false;
 
   private managedUsers: AdminUserRow[] = [];
   private billingSummary: AdminBillingSummary | null = null;
@@ -291,6 +303,7 @@ export class HabitaUI {
   private adminSmsHasDefaultPhone = false;
   private adminSmsStatusChecked = false;
   private pendingFocusAdminUserId: string | null = null;
+  private pendingOpenPayments = false;
   private adminBellPopoverEl: HTMLElement | null = null;
 
   private headerEl!: HTMLElement;
@@ -595,7 +608,9 @@ export class HabitaUI {
       hrefSignals.includes('__firebase_request_key') ||
       hrefSignals.includes('apiKey=') ||
       hrefSignals.includes('mode=signIn') ||
-      hrefSignals.includes('oobCode=')
+      hrefSignals.includes('oobCode=') ||
+      hrefSignals.includes('area=pagamentos') ||
+      hrefSignals.includes('#pagamentos')
     ) {
       await this.initAuthSubscription();
       return;
@@ -752,7 +767,15 @@ export class HabitaUI {
     this.serverGenerationsUsed = 0;
     this.preferredPaymentPlanTier = null;
     this.serverSelectedPaymentMethod = null;
+    this.serverPaymentReference = '';
     this.serverPaymentConfirmedAt = null;
+    if (this.paymentIntentTimer !== null) {
+      window.clearTimeout(this.paymentIntentTimer);
+      this.paymentIntentTimer = null;
+    }
+    this.lastSavedPaymentIntentKey = null;
+    this.downloadedPlantKeys.clear();
+    this.downloadedPlantKeysLoaded = false;
     this.managedUsers = [];
     this.billingSummary = null;
     this.pwaMetrics = null;
@@ -805,6 +828,7 @@ export class HabitaUI {
     // 3. Public Home View with Demo Preview
     this.homeView = createHomeView({
       onOpenUserArea: (subTab = 'floorplan', presetKey, template) => {
+        if (!this.assertPaidStudioAccess()) return;
         if (template) {
           this.applyNewFloorPlan(instantiateProjectTemplate(template));
         } else if (presetKey && FLOORPLAN_PRESETS[presetKey]) {
@@ -1034,10 +1058,15 @@ export class HabitaUI {
 
     if (gate === 'guest') {
       this.activePortal = 'home';
+      if (this.pendingOpenPayments) {
+        this.pendingOpenPayments = false;
+        this.showToast('Entre na sua conta para concluir o pagamento.');
+      }
     } else if (gate === 'needs_profile') {
       this.activePortal = 'complete_profile';
       void this.ensureCompleteProfileView().then(() => this.refreshCompleteProfileView());
     } else if (gate === 'pending_payment') {
+      this.pendingOpenPayments = false;
       this.activePortal = 'payments';
       void this.ensurePaymentsView().then(() => this.refreshPaymentsView());
       void this.loadPaymentSettings();
@@ -1050,6 +1079,7 @@ export class HabitaUI {
         this.openAdminPendingUser(uid === '1' ? null : uid);
         return;
       }
+      this.pendingOpenPayments = false;
       this.activePortal = 'user';
       this.userSubTab = preferredStudioTab;
       void this.loadSavedProjects();
@@ -1066,21 +1096,28 @@ export class HabitaUI {
         }
       } else if (this.userSubTab === 'drive') void this.ensureDriveView();
     } else {
-      this.activePortal = 'user';
-      this.userSubTab = preferredStudioTab;
-      void this.loadSavedProjects();
-      this.renderMaquetteDock();
-      if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
-      else if (this.userSubTab === 'account') this.renderAccountView();
-      else if (this.userSubTab === 'maquette' || this.userSubTab === 'walk') {
-        void this.ensureXRScene();
-        if (this.userSubTab === 'walk') {
-          void this.ensureWalkTourOverlay().then(() => {
-            this.updateViewVisibility();
-            this.renderWalkHud();
-          });
-        }
-      } else if (this.userSubTab === 'drive') void this.ensureDriveView();
+      if (this.pendingOpenPayments) {
+        this.pendingOpenPayments = false;
+        this.activePortal = 'payments';
+        void this.ensurePaymentsView().then(() => this.refreshPaymentsView());
+        void this.loadPaymentSettings();
+      } else {
+        this.activePortal = 'user';
+        this.userSubTab = preferredStudioTab;
+        void this.loadSavedProjects();
+        this.renderMaquetteDock();
+        if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
+        else if (this.userSubTab === 'account') this.renderAccountView();
+        else if (this.userSubTab === 'maquette' || this.userSubTab === 'walk') {
+          void this.ensureXRScene();
+          if (this.userSubTab === 'walk') {
+            void this.ensureWalkTourOverlay().then(() => {
+              this.updateViewVisibility();
+              this.renderWalkHud();
+            });
+          }
+        } else if (this.userSubTab === 'drive') void this.ensureDriveView();
+      }
     }
 
     this.updateViewVisibility();
@@ -1119,6 +1156,7 @@ export class HabitaUI {
         const view = createPaymentsView({
           onConfirmPayment: (method, planTier, isUpgrade, selectedMethodItem) =>
             this.submitPaymentConfirmation(method, planTier, isUpgrade, selectedMethodItem),
+          onPaymentInteraction: (event) => this.schedulePaymentIntentPersist(event),
           onOpenStudio: () => {
             this.studioViewMode = 'vitrine';
             this.projectsPanelOpen = false;
@@ -1567,7 +1605,10 @@ export class HabitaUI {
     this.serverPlanExpiresAt = profile.planExpiresAt ?? null;
     this.serverGenerationsUsed = profile.generationsUsed ?? 0;
     this.serverSelectedPaymentMethod = (profile.selectedPaymentMethod as PaymentMethod | null) ?? null;
+    this.serverPaymentReference = profile.paymentReference ?? '';
     this.serverPaymentConfirmedAt = profile.paymentConfirmedAt ?? null;
+    this.loadLocalDownloadedPlantKeys();
+    void this.loadMyDownloadedPlantKeys();
     this.driveView?.setAuthState(null, null);
   }
 
@@ -1643,12 +1684,15 @@ export class HabitaUI {
       this.serverPlanExpiresAt = profile.planExpiresAt;
       this.serverGenerationsUsed = profile.generationsUsed;
       this.serverSelectedPaymentMethod = profile.selectedPaymentMethod;
+      this.serverPaymentReference = profile.paymentReference ?? '';
       this.serverPaymentConfirmedAt = profile.paymentConfirmedAt;
       pwaManager.hydrateFromServer({
         pwaInstalled: profile.pwaInstalled,
         pwaNotificationsEnabled: profile.pwaNotificationsEnabled,
       });
 
+      this.loadLocalDownloadedPlantKeys();
+      void this.loadMyDownloadedPlantKeys();
       void this.loadPaymentSettings();
 
       const snap = pwaManager.getSnapshot();
@@ -1752,14 +1796,159 @@ export class HabitaUI {
     });
   }
 
+  private getDownloadCacheStorageKey(): string | null {
+    const uid = this.googleUser?.uid || this.emailUser?.uid || this.getSignedInEmail() || '';
+    if (!uid) return null;
+    return `habita_dl_keys_v1_${uid}`;
+  }
+
+  private loadLocalDownloadedPlantKeys() {
+    const storageKey = this.getDownloadCacheStorageKey();
+    if (!storageKey) return;
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const k of parsed) {
+          if (typeof k === 'string' && k.trim()) this.downloadedPlantKeys.add(k.trim());
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private persistLocalDownloadedPlantKeys() {
+    const storageKey = this.getDownloadCacheStorageKey();
+    if (!storageKey) return;
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify([...this.downloadedPlantKeys].slice(-100)));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private async loadMyDownloadedPlantKeys(force = false) {
+    if (!this.isSignedIn() || this.serverRole === 'admin') return;
+    if (this.downloadedPlantKeysLoaded && !force) return;
+    try {
+      const { listMyDownloadedPlantKeys } = await this.getFirestoreLib();
+      const keys = await listMyDownloadedPlantKeys();
+      for (const k of keys) {
+        if (k && k.trim()) this.downloadedPlantKeys.add(k.trim());
+      }
+      this.downloadedPlantKeysLoaded = true;
+      this.persistLocalDownloadedPlantKeys();
+    } catch {
+      // Non-fatal; local cache remains active
+    }
+  }
+
+  private buildPlantPlotSummary(plotWidth: number, plotDepth: number, stories?: number): string {
+    return `${plotWidth}×${plotDepth}m · ${Math.max(1, stories || 1)}p`;
+  }
+
+  private ensureCanDownloadPlant(title: string, plotWidth: number, plotDepth: number, stories?: number): boolean {
+    const targetPlantKey = buildDownloadPlantKey(title, this.buildPlantPlotSummary(plotWidth, plotDepth, stories));
+    const status = getDownloadQuotaStatus({
+      role: this.serverRole,
+      approvalStatus: this.serverApprovalStatus,
+      planTier: this.serverPlanTier,
+      planExpiresAt: this.serverPlanExpiresAt,
+      downloadedPlantKeys: this.downloadedPlantKeys,
+      targetPlantKey,
+      monthlyDownloadLimit: PLAN_DEFAULTS.mensalDownloadLimit,
+    });
+    if (status.canDownload) return true;
+
+    if (status.reasonIfBlocked === 'download_limit_reached') {
+      const monthlyPriceKz = getPlanPriceForTier('mensal_1000', this.paymentSettings);
+      const vitalicioPriceKz = getPlanPriceForTier('vitalicio_3500', this.paymentSettings);
+      void import('./upgradeModal.ts').then(({ showLifetimeUpgradeModal }) => {
+        showLifetimeUpgradeModal({
+          monthlyPriceKz,
+          vitalicioPriceKz,
+          settings: this.paymentSettings,
+          reason: 'download_limit',
+          downloadsUsed: status.used,
+          downloadLimit: PLAN_DEFAULTS.mensalDownloadLimit,
+          onConfirmUpgrade: () => this.openUpgradeToVitalicio(),
+          onDismiss: () => {},
+        });
+      });
+      return false;
+    }
+
+    if (status.reasonIfBlocked === 'expired') {
+      this.showToast('O seu Plano Mensal expirou. Renove ou atualize para o Plano Vitalício.');
+      return false;
+    }
+    this.showToast('Ative o seu plano para baixar plantas.');
+    return false;
+  }
+
+  private schedulePaymentIntentPersist(event: {
+    action: 'select' | 'copy';
+    method: PaymentMethod;
+    planTier: PlanTier;
+    selectedMethodItem?: PaymentMethodItem;
+  }) {
+    if (!this.isSignedIn() || this.serverRole === 'admin') return;
+    if (this.serverApprovalStatus === 'aprovado' && this.serverPlanTier === 'vitalicio_3500') return;
+    if (this.paymentIntentTimer !== null) {
+      window.clearTimeout(this.paymentIntentTimer);
+      this.paymentIntentTimer = null;
+    }
+    const nextReference = buildPaymentSignatureReference(
+      event.action,
+      event.method,
+      event.selectedMethodItem,
+    );
+    if (
+      !shouldPersistPaymentIntent({
+        action: event.action,
+        nextMethod: event.method,
+        nextReference,
+        currentMethod: this.serverSelectedPaymentMethod,
+        currentReference: this.serverPaymentReference,
+        paymentConfirmedAt: this.serverPaymentConfirmedAt,
+        lastSavedKey: this.lastSavedPaymentIntentKey,
+      })
+    ) {
+      return;
+    }
+    const delayMs = event.action === 'copy' ? 250 : 1100;
+    this.paymentIntentTimer = window.setTimeout(() => {
+      this.paymentIntentTimer = null;
+      void this.getFirestoreLib()
+        .then(({ recordMyPaymentIntent }) => recordMyPaymentIntent(event))
+        .then((profile) => {
+          if (!profile) return;
+          if (profile.selectedPaymentMethod) {
+            this.serverSelectedPaymentMethod = profile.selectedPaymentMethod;
+          }
+          this.serverPaymentReference = profile.paymentReference ?? nextReference;
+          this.lastSavedPaymentIntentKey = `${this.serverSelectedPaymentMethod ?? event.method}::${this.serverPaymentReference}`;
+        })
+        .catch(() => {
+          // Non-fatal signature capture
+        });
+    }, delayMs);
+  }
+
   private trackProjectDownload(spec: FloorPlanSpec, format: DownloadFormat) {
     this.adminDownloadsLoaded = false;
+    const plotSummary = this.buildPlantPlotSummary(spec.plotWidth, spec.plotDepth, spec.stories);
+    const plantKey = buildDownloadPlantKey(spec.title, plotSummary);
+    this.downloadedPlantKeys.add(plantKey);
+    this.persistLocalDownloadedPlantKeys();
     void this.getFirestoreLib().then(({ recordDownloadEvent }) =>
       recordDownloadEvent({
         projectTitle: spec.title,
         projectType: spec.buildingType,
         format,
-        plotSummary: `${spec.plotWidth}×${spec.plotDepth}m · ${Math.max(1, spec.stories || 1)}p`,
+        plotSummary,
         userName: this.getSignedInDisplayName() || undefined,
         userEmail: this.getSignedInEmail() || undefined,
       }),
@@ -1937,7 +2126,9 @@ export class HabitaUI {
           selectedMethodItem,
         );
         this.serverSelectedPaymentMethod = result.profile.selectedPaymentMethod ?? method;
+        this.serverPaymentReference = result.profile.paymentReference ?? '';
         this.serverPaymentConfirmedAt = result.profile.paymentConfirmedAt ?? new Date().toISOString();
+        this.lastSavedPaymentIntentKey = `${this.serverSelectedPaymentMethod}::${this.serverPaymentReference}`;
         this.serverPlanTier = result.profile.planTier;
         this.serverRequestedPlanTier = result.profile.requestedPlanTier ?? planTier;
         this.preferredPaymentPlanTier = null;
@@ -1951,6 +2142,22 @@ export class HabitaUI {
         return { ok: false, error: 'Erro ao confirmar o pagamento no Firestore.' };
       }
     });
+  }
+
+  private assertPaidStudioAccess(): boolean {
+    const gate = this.getAccessGate();
+    if (gate === 'approved' || gate === 'admin') return true;
+    if (gate === 'guest') {
+      this.setPortal('home');
+      this.launchAuthModal('register');
+    } else if (gate === 'needs_profile') {
+      this.setPortal('complete_profile');
+      this.showToast('Complete os seus dados obrigatórios antes de continuar.');
+    } else {
+      this.setPortal('payments');
+      this.showToast('A sua conta aguarda aprovação do pagamento pelo administrador.');
+    }
+    return false;
   }
 
   public setPortal(portal: PortalArea, subTab?: UserSubTab) {
@@ -2058,7 +2265,7 @@ export class HabitaUI {
       this.stopPaymentApprovalPolling();
     }
     const isAdmin = this.activePortal === 'admin' && gate === 'admin';
-    const isUser = this.activePortal === 'user';
+    const isUser = this.activePortal === 'user' && (gate === 'approved' || gate === 'admin');
 
     this.homeView.element.classList.toggle('hidden', !isHome);
     this.completeProfileView?.element.classList.toggle('hidden', !isCompleteProfile);
@@ -2234,6 +2441,13 @@ export class HabitaUI {
       if (deepUser) {
         this.pendingFocusAdminUserId = deepUser;
         url.searchParams.delete('openAdminPending');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+      const areaParam = (url.searchParams.get('area') || '').toLowerCase();
+      if (areaParam === 'pagamentos' || url.hash.toLowerCase() === '#pagamentos') {
+        this.pendingOpenPayments = true;
+        url.searchParams.delete('area');
+        if (url.hash.toLowerCase() === '#pagamentos') url.hash = '';
         window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
       }
     } catch {
@@ -2574,7 +2788,26 @@ export class HabitaUI {
         const contact = document.createElement('div');
         contact.className = 'truncate text-[11px] text-[#55606B]';
         contact.textContent = u.phone ? `${u.email} · ${u.phone}` : u.email;
-        info.append(nm, contact);
+        const cap = describeCapturedPaymentMethod({
+          selectedPaymentMethod: u.selectedPaymentMethod,
+          paymentReference: u.paymentReference,
+          paymentConfirmedAt: u.paymentConfirmedAt,
+        });
+        const planShort =
+          (u.requestedPlanTier ?? u.planTier) === 'vitalicio_3500' ? 'Vitalício' : 'Mensal';
+        const sigLine = document.createElement('div');
+        sigLine.className = `truncate text-[10px] font-semibold ${
+          cap.source === 'confirmed'
+            ? 'text-[#14533C]'
+            : cap.source === 'copied'
+              ? 'text-[#165B68]'
+              : cap.source === 'selected'
+                ? 'text-[#9A5A16]'
+                : 'text-[#8C6D3F]'
+        }`;
+        sigLine.title = cap.tooltip;
+        sigLine.textContent = `${planShort} · ${cap.hasMethod ? cap.shortSummary : 'Aguardando toque no pagamento'}`;
+        info.append(nm, contact, sigLine);
 
         const badge = document.createElement('span');
         badge.className = `shrink-0 rounded-md border px-2 py-0.5 font-mono-tech text-[10px] font-semibold whitespace-nowrap ${
@@ -3319,6 +3552,16 @@ export class HabitaUI {
     });
 
     this.bottomDockEl.querySelector('[data-capture-render]')?.addEventListener('click', () => {
+      if (
+        !this.ensureCanDownloadPlant(
+          this.currentFloorPlan.title,
+          this.currentFloorPlan.plotWidth,
+          this.currentFloorPlan.plotDepth,
+          this.currentFloorPlan.stories,
+        )
+      ) {
+        return;
+      }
       const url = this.scene?.captureSnapshotDataUrl() ?? null;
       if (!url) {
         this.showToast('Não foi possível capturar o quadro 3D.');
@@ -3543,6 +3786,7 @@ export class HabitaUI {
   }
 
   private async saveCurrentProject(): Promise<void> {
+    if (!this.assertPaidStudioAccess()) return;
     await runLockedAction('projects:save-current', async () => {
       const cleanTitle = this.currentFloorPlan.title.trim();
       if (!cleanTitle) {
@@ -3574,6 +3818,7 @@ export class HabitaUI {
   }
 
   private openSavedProject(row: SavedProjectRow) {
+    if (!this.assertPaidStudioAccess()) return;
     try {
       const parsed = JSON.parse(row.payloadJson || '{}') as { floorplan?: Partial<FloorPlanSpec> };
       const spec = parsed.floorplan
@@ -3865,6 +4110,7 @@ export class HabitaUI {
   }
 
   private async openOfficialA3PdfModal() {
+    if (!this.assertPaidStudioAccess()) return;
     this.pdfModalHostEl.innerHTML = '';
     await withProcessing('A preparar pranchas A3...', async () => {
       await Promise.all([this.ensureFloorplanEditorLibs(), this.ensureElectricalLib()]);
@@ -4186,6 +4432,9 @@ export class HabitaUI {
         this.showToast('Selecione pelo menos uma prancha A3 para baixar.');
         return;
       }
+      if (!this.ensureCanDownloadPlant(spec.title, spec.plotWidth, spec.plotDepth, spec.stories)) {
+        return;
+      }
       dlBtn.disabled = true;
       dlBtn.textContent = 'Gerando PDF A3...';
       try {
@@ -4224,7 +4473,11 @@ export class HabitaUI {
   }
 
   private async quickDownloadTemplatePdf(tpl: CatalogProjectTemplate) {
+    if (!this.assertPaidStudioAccess()) return;
     if (this.downloadingTemplateIds.has(tpl.id)) return;
+    if (!this.ensureCanDownloadPlant(tpl.title, tpl.plotWidth, tpl.plotDepth, tpl.stories)) {
+      return;
+    }
     this.downloadingTemplateIds.add(tpl.id);
     if (this.studioViewMode === 'vitrine') this.renderFloorplanEditor();
     try {
@@ -4257,6 +4510,7 @@ export class HabitaUI {
   }
 
   private openTemplateIn3D(tpl: CatalogProjectTemplate) {
+    if (!this.assertPaidStudioAccess()) return;
     const nextSpec = instantiateProjectTemplate(tpl);
     this.ideaHistory = [];
     this.ideaHistoryIndex = -1;
@@ -6699,6 +6953,16 @@ export class HabitaUI {
     });
 
     this.floorplanModalEl.querySelector('[data-export-svg]')?.addEventListener('click', () => {
+      if (
+        !this.ensureCanDownloadPlant(
+          this.currentFloorPlan.title,
+          this.currentFloorPlan.plotWidth,
+          this.currentFloorPlan.plotDepth,
+          this.currentFloorPlan.stories,
+        )
+      ) {
+        return;
+      }
       const svgText = this.svgController?.serializeSvg() || this.currentSvgMarkup;
       const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
       const url = URL.createObjectURL(blob);

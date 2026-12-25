@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildPaymentPageUrl,
+  buildPendingPaymentRecoveryEmail,
+  buildPendingPaymentRecoveryWhatsApp,
   buildSmsQuickUrl,
   buildSmsReminderMessage,
   computePendingWaitInfo,
@@ -78,3 +81,87 @@ test('SMS phone normalization and reminder message builders produce valid Angola
   const smsUrl = buildSmsQuickUrl('923456789', msg);
   assert.ok(smsUrl && smsUrl.startsWith('sms:+244923456789?body='));
 });
+
+test('alerts and SMS reminders include captured payment method signature when available', () => {
+  const t0 = Date.parse('2026-12-24T12:00:00.000Z');
+  const candidate: AdminAlertCandidate = {
+    ...baseUser,
+    selectedPaymentMethod: 'transferencia_iban',
+    paymentReference: 'SIG|copy|IBAN BAI (…9012)',
+  };
+  const evalRes = evaluateDueAdminAlerts([candidate], t0 + 2 * 60_000, new Set());
+  assert.equal(evalRes.newAlerts.length, 1);
+  assert.match(evalRes.newAlerts[0].body, /BAI/i);
+
+  const smsMsg = buildSmsReminderMessage(candidate, 'overdue_30m', 'há 32 min');
+  assert.match(smsMsg, /BAI/i);
+});
+
+test('buildPendingPaymentRecoveryEmail generates Gmail compose link with payment URL and Lifetime option', () => {
+  assert.equal(
+    buildPaymentPageUrl('https://habita.ao/'),
+    'https://habita.ao/?area=pagamentos',
+  );
+
+  const monthlyLead = buildPendingPaymentRecoveryEmail({
+    user: {
+      ...baseUser,
+      requestedPlanTier: 'mensal_1000',
+      selectedPaymentMethod: 'multicaixa_express',
+      paymentReference: 'SIG|copy|Express Principal (923 456 789)',
+    },
+    origin: 'https://habita.ao',
+  });
+
+  assert.equal(monthlyLead.to, 'cliente@exemplo.com');
+  assert.match(monthlyLead.subject, /pendente/i);
+  assert.match(monthlyLead.body, /Olá, Maria!/);
+  assert.match(monthlyLead.body, /Plano Mensal/);
+  assert.match(monthlyLead.body, /Plano Vitalício/);
+  assert.match(monthlyLead.body, /https:\/\/habita\.ao\/\?area=pagamentos/);
+  assert.match(monthlyLead.body, /923 456 789/);
+  assert.ok(monthlyLead.gmailUrl.startsWith('https://mail.google.com/mail/?'));
+  const parsed = new URL(monthlyLead.gmailUrl);
+  assert.equal(parsed.searchParams.get('view'), 'cm');
+  assert.equal(parsed.searchParams.get('to'), 'cliente@exemplo.com');
+  assert.equal(parsed.searchParams.get('su'), monthlyLead.subject);
+  assert.ok(monthlyLead.mailtoUrl.startsWith('mailto:cliente%40exemplo.com'));
+
+  const lifetimeLead = buildPendingPaymentRecoveryEmail({
+    user: {
+      ...baseUser,
+      requestedPlanTier: 'vitalicio_3500',
+    },
+    origin: 'https://habita.ao',
+  });
+  assert.match(lifetimeLead.subject, /Vitalício/);
+  assert.match(lifetimeLead.body, /pagamento único/i);
+});
+
+test('buildPendingPaymentRecoveryWhatsApp generates wa.me link with payment URL, method, and Lifetime option', () => {
+  const wa = buildPendingPaymentRecoveryWhatsApp({
+    user: {
+      ...baseUser,
+      phone: '923 456 789',
+      requestedPlanTier: 'mensal_1000',
+      selectedPaymentMethod: 'transferencia_iban',
+      paymentReference: 'SIG|copy|IBAN BAI (…9012)',
+    },
+    origin: 'https://habita.ao',
+  });
+  assert.ok(wa.whatsappUrl.startsWith('https://wa.me/244923456789?text='));
+  assert.match(wa.message, /\*Maria\*/);
+  assert.match(wa.message, /Plano Mensal/);
+  assert.match(wa.message, /Plano Vitalício/);
+  assert.match(wa.message, /https:\/\/habita\.ao\/\?area=pagamentos/);
+  assert.match(wa.message, /BAI/);
+
+  const noPhone = buildPendingPaymentRecoveryWhatsApp({
+    user: { ...baseUser, phone: '' },
+    origin: 'https://habita.ao',
+  });
+  assert.equal(noPhone.whatsappUrl, '');
+});
+
+
+

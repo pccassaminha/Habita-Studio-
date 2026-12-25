@@ -5,18 +5,27 @@ export function showLifetimeUpgradeModal(params: {
   monthlyPriceKz: number;
   vitalicioPriceKz: number;
   settings: PaymentSettings;
+  reason?: 'checkout' | 'download_limit';
+  downloadsUsed?: number;
+  downloadLimit?: number;
   onConfirmUpgrade: () => void;
   onDismiss: () => void;
 }): void {
   const diffKz = Math.max(0, params.vitalicioPriceKz - params.monthlyPriceKz);
   const monthlyLimit = params.settings.monthlyPlanLimit || 10;
+  const downloadLimit = params.downloadLimit ?? 3;
+  const downloadsUsed = params.downloadsUsed ?? downloadLimit;
+  const isDownloadLimit = params.reason === 'download_limit';
 
   const backdrop = document.createElement('div');
   backdrop.className =
     'fixed inset-0 z-[2147483647] flex items-center justify-center bg-[#1D232A]/60 p-4 pointer-auto overflow-y-auto';
   backdrop.setAttribute('role', 'dialog');
   backdrop.setAttribute('aria-modal', 'true');
-  backdrop.setAttribute('aria-label', 'Atualizar para o Plano Vitalício');
+  backdrop.setAttribute(
+    'aria-label',
+    isDownloadLimit ? 'Limite de downloads atingido — Upgrade Vitalício' : 'Atualizar para o Plano Vitalício',
+  );
 
   const card = document.createElement('div');
   card.className =
@@ -26,16 +35,24 @@ export function showLifetimeUpgradeModal(params: {
   header.className = 'space-y-1 text-center';
 
   const badge = document.createElement('span');
-  badge.className = 'inline-block rounded-full bg-[#EEF6F8] px-3 py-1 font-mono-tech text-[11px] font-semibold text-[#165B68] uppercase tracking-wider';
-  badge.textContent = 'Diferença de Valor / Upgrade';
+  badge.className = isDownloadLimit
+    ? 'inline-block rounded-full bg-[#FFF5E8] border border-[#E7CFAF] px-3 py-1 font-mono-tech text-[11px] font-semibold text-[#9A5A16] uppercase tracking-wider'
+    : 'inline-block rounded-full bg-[#EEF6F8] px-3 py-1 font-mono-tech text-[11px] font-semibold text-[#165B68] uppercase tracking-wider';
+  badge.textContent = isDownloadLimit
+    ? `Limite de Downloads (${downloadsUsed}/${downloadLimit} plantas)`
+    : 'Diferença de Valor / Upgrade';
 
   const title = document.createElement('h2');
   title.className = 'font-display text-xl sm:text-2xl font-bold text-[#1D232A]';
-  title.textContent = 'Atualize para o Plano Vitalício Ilimitado!';
+  title.textContent = isDownloadLimit
+    ? `Você já baixou as ${downloadLimit} plantas do Plano Mensal`
+    : 'Atualize para o Plano Vitalício Ilimitado!';
 
   const subtitle = document.createElement('p');
   subtitle.className = 'text-xs sm:text-sm text-[#55606B]';
-  subtitle.textContent = `Em vez de ficar limitado a ${monthlyLimit} plantas no plano mensal, pague apenas a diferença para liberar o acesso vitalício sem mensalidades.`;
+  subtitle.textContent = isDownloadLimit
+    ? `O Plano Mensal permite baixar até ${downloadLimit} plantas diferentes. Para continuar baixando mais plantas sem limites, atualize para o Plano Vitalício pagando apenas a diferença.`
+    : `Em vez de ficar limitado no plano mensal, pague apenas a diferença para liberar o acesso vitalício sem mensalidades.`;
 
   header.append(badge, title, subtitle);
 
@@ -64,7 +81,11 @@ export function showLifetimeUpgradeModal(params: {
     <div class="font-semibold text-xs text-[#165B68] mb-1">O que ganha com o Plano Vitalício:</div>
     <div class="flex items-start gap-2">
       <span class="text-[#165B68] font-bold">✓</span>
-      <span><strong>Gerações e downloads 100% ilimitados</strong> (sem limite de ${monthlyLimit} plantas)</span>
+      <span><strong>Downloads e gerações 100% ilimitados</strong>${
+        isDownloadLimit
+          ? ` (sem limite de ${downloadLimit} downloads ou ${monthlyLimit} gerações)`
+          : ` (sem limite mensal de ${monthlyLimit} gerações)`
+      }</span>
     </div>
     <div class="flex items-start gap-2">
       <span class="text-[#165B68] font-bold">✓</span>
@@ -83,7 +104,9 @@ export function showLifetimeUpgradeModal(params: {
   upgradeBtn.type = 'button';
   upgradeBtn.className =
     'min-h-[48px] rounded-xl bg-[#165B68] px-5 py-3 text-sm font-semibold text-white hover:bg-[#0F434D] normal-case shadow-md';
-  upgradeBtn.textContent = `Quero o Upgrade por ${formatKwanza(diffKz)}`;
+  upgradeBtn.textContent = isDownloadLimit
+    ? `Atualizar para o Vitalício por ${formatKwanza(diffKz)}`
+    : `Quero o Upgrade por ${formatKwanza(diffKz)}`;
   upgradeBtn.addEventListener('click', () => {
     backdrop.remove();
     params.onConfirmUpgrade();
@@ -93,7 +116,9 @@ export function showLifetimeUpgradeModal(params: {
   dismissBtn.type = 'button';
   dismissBtn.className =
     'min-h-[42px] rounded-xl border border-[#D4CFC4] bg-white px-5 py-2 text-xs font-semibold text-[#55606B] hover:bg-[#F2EFE8] normal-case';
-  dismissBtn.textContent = `Manter apenas no plano mensal (${monthlyLimit} plantas)`;
+  dismissBtn.textContent = isDownloadLimit
+    ? 'Agora não (voltar)'
+    : 'Manter apenas no plano mensal';
   dismissBtn.addEventListener('click', () => {
     backdrop.remove();
     params.onDismiss();

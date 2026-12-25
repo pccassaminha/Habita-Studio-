@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PLAN_DEFAULTS,
+  buildDownloadPlantKey,
   computePlanExpiresAtIso,
+  getDownloadQuotaStatus,
   getPlanDisplayMeta,
   getPlanPriceForTier,
   getPlanQuotaStatus,
@@ -116,8 +118,101 @@ test('plan pricing helpers expose 1.000 Kz monthly and 3.500 Kz lifetime metadat
   const m = getPlanDisplayMeta('mensal_1000', { monthlyPlanPriceKz: 1000, monthlyPlanLimit: 10 });
   assert.equal(m.priceKz, 1000);
   assert.match(m.badge, /10 plantas/);
+  // Must stay presented cleanly as Plano Mensal (no "teste" or loud 3-download badge on home card)
+  assert.doesNotMatch(m.summary, /teste/i);
+  assert.doesNotMatch(m.badge, /3 downloads/i);
 
   const v = getPlanDisplayMeta('vitalicio_3500', { planPriceKz: 3500 });
   assert.equal(v.priceKz, 3500);
   assert.equal(v.highlighted, true);
 });
+
+test('monthly plan caps downloads at 3 distinct plants while allowing re-downloads and unlimited lifetime/admin', () => {
+  const now = new Date('2026-02-01T12:00:00.000Z');
+  const activeExp = '2026-02-28T12:00:00.000Z';
+  const expiredExp = '2026-01-15T12:00:00.000Z';
+
+  const p1 = buildDownloadPlantKey('Casa T3 Moderna', '15×20m · 1p');
+  const p1AccentVariant = buildDownloadPlantKey('  casa   t3  modérna ', '15×20m · 1p');
+  assert.equal(p1, p1AccentVariant);
+  const p2 = buildDownloadPlantKey('Duplex T4', '12×18m · 2p');
+  const p3 = buildDownloadPlantKey('Anexo T1', '10×12m · 1p');
+  const p4 = buildDownloadPlantKey('Mansão Imperial', '25×30m · 2p');
+
+  // 2 downloaded -> 3rd distinct plant allowed
+  const qAllowThird = getDownloadQuotaStatus({
+    role: 'user',
+    approvalStatus: 'aprovado',
+    planTier: 'mensal_1000',
+    planExpiresAt: activeExp,
+    downloadedPlantKeys: [p1, p2],
+    targetPlantKey: p3,
+    now,
+  });
+  assert.equal(qAllowThird.canDownload, true);
+  assert.equal(qAllowThird.used, 2);
+  assert.equal(qAllowThird.remaining, 1);
+
+  // 3 downloaded -> re-downloading p1 in another format stays unlocked
+  const qRedownload = getDownloadQuotaStatus({
+    role: 'user',
+    approvalStatus: 'aprovado',
+    planTier: 'mensal_1000',
+    planExpiresAt: activeExp,
+    downloadedPlantKeys: [p1, p2, p3],
+    targetPlantKey: p1,
+    now,
+  });
+  assert.equal(qRedownload.canDownload, true);
+  assert.equal(qRedownload.alreadyUnlocked, true);
+
+  // 3 downloaded -> 4th distinct plant blocked with download_limit_reached
+  const qBlockFourth = getDownloadQuotaStatus({
+    role: 'user',
+    approvalStatus: 'aprovado',
+    planTier: 'mensal_1000',
+    planExpiresAt: activeExp,
+    downloadedPlantKeys: [p1, p2, p3],
+    targetPlantKey: p4,
+    now,
+  });
+  assert.equal(qBlockFourth.canDownload, false);
+  assert.equal(qBlockFourth.reasonIfBlocked, 'download_limit_reached');
+
+  // Expired monthly -> blocked with expired even if under 3 downloads
+  const qExpired = getDownloadQuotaStatus({
+    role: 'user',
+    approvalStatus: 'aprovado',
+    planTier: 'mensal_1000',
+    planExpiresAt: expiredExp,
+    downloadedPlantKeys: [p1],
+    targetPlantKey: p1,
+    now,
+  });
+  assert.equal(qExpired.canDownload, false);
+  assert.equal(qExpired.reasonIfBlocked, 'expired');
+
+  // Lifetime & admin remain unlimited
+  const qLife = getDownloadQuotaStatus({
+    role: 'user',
+    approvalStatus: 'aprovado',
+    planTier: 'vitalicio_3500',
+    downloadedPlantKeys: [p1, p2, p3],
+    targetPlantKey: p4,
+    now,
+  });
+  assert.equal(qLife.canDownload, true);
+  assert.equal(qLife.isUnlimited, true);
+
+  const qAdmin = getDownloadQuotaStatus({
+    role: 'admin',
+    approvalStatus: 'aprovado',
+    planTier: 'mensal_1000',
+    downloadedPlantKeys: [p1, p2, p3],
+    targetPlantKey: p4,
+    now,
+  });
+  assert.equal(qAdmin.canDownload, true);
+  assert.equal(qAdmin.isUnlimited, true);
+});
+

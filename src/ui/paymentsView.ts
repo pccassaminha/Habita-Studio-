@@ -27,6 +27,12 @@ export interface PaymentsViewCallbacks {
     isUpgrade?: boolean,
     selectedMethodItem?: PaymentMethodItem,
   ) => Promise<ConfirmPaymentResult>;
+  onPaymentInteraction?: (event: {
+    action: 'select' | 'copy';
+    method: PaymentMethod;
+    planTier: PlanTier;
+    selectedMethodItem: PaymentMethodItem;
+  }) => void;
   onOpenStudio: () => void;
   onSignOut: () => void;
   onCheckApprovalStatus?: () => Promise<boolean>;
@@ -136,6 +142,15 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 sm:p-6 space-y-4';
     card.setAttribute('data-payment-method-details', selectedItem.type);
     card.setAttribute('data-payment-method-item-id', selectedItem.id);
+    // Capture native mobile long-press / keyboard copy of Express, IBAN, or Reference text
+    card.addEventListener('copy', () => {
+      callbacks.onPaymentInteraction?.({
+        action: 'copy',
+        method: selectedItem.type,
+        planTier,
+        selectedMethodItem: selectedItem,
+      });
+    });
 
     const header = document.createElement('div');
     header.className = 'flex flex-wrap items-center justify-between gap-2 border-b border-[#EAE5DA] pb-3';
@@ -206,6 +221,12 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
         'min-h-[40px] rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-4 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap';
       copyBtn.textContent = 'Copiar número Express';
       copyBtn.addEventListener('click', () => {
+        callbacks.onPaymentInteraction?.({
+          action: 'copy',
+          method: selectedItem.type,
+          planTier,
+          selectedMethodItem: selectedItem,
+        });
         void copyValue(selectedItem.accountValue, copyBtn);
       });
 
@@ -255,6 +276,12 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
         'min-h-[40px] rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-4 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap';
       copyBtn.textContent = 'Copiar IBAN';
       copyBtn.addEventListener('click', () => {
+        callbacks.onPaymentInteraction?.({
+          action: 'copy',
+          method: selectedItem.type,
+          planTier,
+          selectedMethodItem: selectedItem,
+        });
         void copyValue(selectedItem.accountValue, copyBtn);
       });
 
@@ -311,6 +338,12 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
       'min-h-[40px] rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-4 py-2 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap';
     copyBtn.textContent = 'Copiar Entidade e Referência';
     copyBtn.addEventListener('click', () => {
+      callbacks.onPaymentInteraction?.({
+        action: 'copy',
+        method: selectedItem.type,
+        planTier,
+        selectedMethodItem: selectedItem,
+      });
       void copyValue(
         `Entidade: ${selectedItem.bankOrEntity} | Referência: ${selectedItem.accountValue}`,
         copyBtn,
@@ -899,6 +932,12 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
         chosenMethod = item.type;
         chosenMethodItemId = item.id;
         confirmError = '';
+        callbacks.onPaymentInteraction?.({
+          action: 'select',
+          method: item.type,
+          planTier: chosenPlan,
+          selectedMethodItem: item,
+        });
         render();
       });
       radioGroup.append(btn);

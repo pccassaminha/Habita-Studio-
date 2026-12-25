@@ -3,10 +3,12 @@ export type PlanTier = 'mensal_1000' | 'vitalicio_3500';
 export const PLAN_DEFAULTS = {
   mensalPriceKz: 1000,
   mensalLimit: 10,
+  mensalDownloadLimit: 3,
   mensalDurationDays: 30,
   vitalicioPriceKz: 3500,
   monthlyPriceKz: 1000,
   monthlyLimit: 10,
+  monthlyDownloadLimit: 3,
   lifetimePriceKz: 3500,
 } as const;
 
@@ -228,6 +230,142 @@ export function getPlanPriceForTier(
   return Number.isFinite(p) && p >= 0 ? Math.round(p) : PLAN_DEFAULTS.vitalicioPriceKz;
 }
 
+export interface DownloadQuotaStatus {
+  planTier: PlanTier;
+  isAdmin: boolean;
+  isLifetime: boolean;
+  isUnlimited: boolean;
+  isExpired: boolean;
+  used: number;
+  limit: number | null;
+  remaining: number | null;
+  alreadyUnlocked: boolean;
+  canDownload: boolean;
+  reasonIfBlocked: 'expired' | 'download_limit_reached' | 'not_approved' | null;
+}
+
+/**
+ * Stable normalized plant identity so re-downloading the exact same finished plan
+ * in PDF A3, PNG 3D, or SVG 2D counts as 1 plant against the monthly 3-plant cap.
+ */
+export function buildDownloadPlantKey(projectTitle: string, plotSummary?: string | null): string {
+  const title = String(projectTitle ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const plot = String(plotSummary ?? '')
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .trim();
+  return `${title || 'planta'}::${plot}`;
+}
+
+export function getDownloadQuotaStatus(params: {
+  role?: string | null;
+  approvalStatus?: string | null;
+  planTier?: unknown;
+  planExpiresAt?: string | null;
+  downloadedPlantKeys: Iterable<string>;
+  targetPlantKey?: string | null;
+  monthlyDownloadLimit?: number;
+  now?: Date;
+}): DownloadQuotaStatus {
+  const isAdmin = params.role === 'admin';
+  const tier = resolveEffectivePlanTier(params.planTier, params.approvalStatus);
+  const uniqueKeys = new Set<string>();
+  for (const k of params.downloadedPlantKeys) {
+    const clean = String(k ?? '').trim();
+    if (clean) uniqueKeys.add(clean);
+  }
+  const used = uniqueKeys.size;
+  const targetClean = params.targetPlantKey ? String(params.targetPlantKey).trim() : '';
+  const alreadyUnlocked = targetClean ? uniqueKeys.has(targetClean) : false;
+  const configuredLimit = Math.max(
+    1,
+    Math.min(100, Math.round(Number(params.monthlyDownloadLimit) || PLAN_DEFAULTS.mensalDownloadLimit)),
+  );
+
+  if (isAdmin) {
+    return {
+      planTier: 'vitalicio_3500',
+      isAdmin: true,
+      isLifetime: true,
+      isUnlimited: true,
+      isExpired: false,
+      used,
+      limit: null,
+      remaining: null,
+      alreadyUnlocked,
+      canDownload: true,
+      reasonIfBlocked: null,
+    };
+  }
+
+  if (params.approvalStatus !== 'aprovado') {
+    return {
+      planTier: tier,
+      isAdmin: false,
+      isLifetime: tier === 'vitalicio_3500',
+      isUnlimited: tier === 'vitalicio_3500',
+      isExpired: false,
+      used,
+      limit: tier === 'vitalicio_3500' ? null : configuredLimit,
+      remaining: tier === 'vitalicio_3500' ? null : Math.max(0, configuredLimit - used),
+      alreadyUnlocked,
+      canDownload: false,
+      reasonIfBlocked: 'not_approved',
+    };
+  }
+
+  if (tier === 'vitalicio_3500') {
+    return {
+      planTier: 'vitalicio_3500',
+      isAdmin: false,
+      isLifetime: true,
+      isUnlimited: true,
+      isExpired: false,
+      used,
+      limit: null,
+      remaining: null,
+      alreadyUnlocked,
+      canDownload: true,
+      reasonIfBlocked: null,
+    };
+  }
+
+  const expired = isPlanExpired({
+    role: params.role,
+    approvalStatus: params.approvalStatus,
+    planTier: tier,
+    planExpiresAt: params.planExpiresAt,
+    now: params.now,
+  });
+
+  const remaining = Math.max(0, configuredLimit - used);
+  const canDownload = !expired && (alreadyUnlocked || used < configuredLimit);
+  const reasonIfBlocked = expired
+    ? 'expired'
+    : canDownload
+      ? null
+      : 'download_limit_reached';
+
+  return {
+    planTier: 'mensal_1000',
+    isAdmin: false,
+    isLifetime: false,
+    isUnlimited: false,
+    isExpired: expired,
+    used,
+    limit: configuredLimit,
+    remaining,
+    alreadyUnlocked,
+    canDownload,
+    reasonIfBlocked,
+  };
+}
+
 export function getPlanDisplayMeta(
   tier: PlanTier,
   pricing: Partial<PlanPricingConfig> = {},
@@ -247,12 +385,12 @@ export function getPlanDisplayMeta(
       priceKz: mensalPrice,
       periodLabel: 'por mês (30 dias)',
       badge: `Máximo ${limit} plantas`,
-      summary: `Plano limitado: acesso por 30 dias restrito a no máximo ${limit} plantas (gerações, edições e downloads).`,
+      summary: `Acesso mensal por 30 dias com até ${limit} gerações de plantas personalizadas e exportação profissional.`,
       features: [
-        `Estritamente limitado a ${limit} plantas (maquetes)`,
-        'Máximo de 10 gerações/downloads no mês',
-        'Validade de 30 dias (requer nova renovação)',
-        'Ideal para testes ou projetos pontuais',
+        `Até ${limit} plantas personalizadas no mês`,
+        'Editor 2D, Maquete 3D e Visita Interior',
+        'Exportação em PDF A3 com o seu nome',
+        'Validade de 30 dias (renovável ou upgrade para Vitalício)',
       ],
       highlighted: false,
     };

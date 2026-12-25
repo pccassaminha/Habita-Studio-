@@ -32,6 +32,12 @@ export function openAuthModal(
   let mode: 'login' | 'register' = initialMode;
   let busy = false;
   let errorMessage = '';
+  let fieldErrors: Record<string, string> = {};
+  let draft = {
+    displayName: '',
+    phone: '',
+    email: '',
+  };
 
   const backdrop = document.createElement('div');
   backdrop.className =
@@ -95,6 +101,7 @@ export function openAuthModal(
       if (busy) return;
       mode = 'login';
       errorMessage = '';
+      fieldErrors = {};
       render();
     });
 
@@ -109,6 +116,7 @@ export function openAuthModal(
       if (busy) return;
       mode = 'register';
       errorMessage = '';
+      fieldErrors = {};
       render();
     });
 
@@ -187,6 +195,7 @@ export function openAuthModal(
 
     const form = document.createElement('form');
     form.className = 'space-y-3';
+    form.noValidate = true;
     form.setAttribute('data-auth-form', mode);
 
     const makeInput = (opts: {
@@ -195,27 +204,40 @@ export function openAuthModal(
       label: string;
       type: string;
       placeholder: string;
+      value?: string;
       minLength?: number;
       autocomplete?: string;
+      onInput?: (v: string) => void;
     }) => {
       const wrap = document.createElement('div');
+      const hasErr = Boolean(fieldErrors[opts.name]);
       const lbl = document.createElement('label');
       lbl.htmlFor = opts.id;
       lbl.className = 'block text-xs font-semibold text-[#2E3740]';
-      lbl.textContent = opts.label;
+      lbl.textContent = `${opts.label} *`;
 
       const input = document.createElement('input');
       input.id = opts.id;
       input.name = opts.name;
       input.type = opts.type;
       input.required = true;
+      input.setAttribute('aria-required', 'true');
+      input.setAttribute('aria-invalid', String(hasErr));
+      if (opts.value !== undefined) input.value = opts.value;
       input.placeholder = opts.placeholder;
       if (opts.minLength) input.minLength = opts.minLength;
       if (opts.autocomplete) input.setAttribute('autocomplete', opts.autocomplete);
+      if (opts.onInput) {
+        input.addEventListener('input', () => opts.onInput?.(input.value));
+      }
+
+      const borderCls = hasErr
+        ? 'border-[#C23B32] bg-[#FFF8F7]'
+        : 'border-[#D4CFC4] bg-[#FAF8F3]';
 
       if (opts.type === 'password') {
         input.className =
-          'w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] py-2.5 pl-3 pr-11 text-sm text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none';
+          `w-full rounded-lg border ${borderCls} py-2.5 pl-3 pr-11 text-sm text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none`;
 
         const fieldWrap = document.createElement('div');
         fieldWrap.className = 'relative mt-1';
@@ -242,24 +264,44 @@ export function openAuthModal(
 
         fieldWrap.append(input, eyeBtn);
         wrap.append(lbl, fieldWrap);
+        if (hasErr) {
+          const fe = document.createElement('p');
+          fe.className = 'mt-1 text-[11px] font-medium text-[#A13028]';
+          fe.textContent = fieldErrors[opts.name];
+          wrap.append(fe);
+        }
         return wrap;
       }
 
       input.className =
-        'mt-1 w-full rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-2.5 text-sm text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none';
+        `mt-1 w-full rounded-lg border ${borderCls} px-3 py-2.5 text-sm text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none`;
       wrap.append(lbl, input);
+      if (hasErr) {
+        const fe = document.createElement('p');
+        fe.className = 'mt-1 text-[11px] font-medium text-[#A13028]';
+        fe.textContent = fieldErrors[opts.name];
+        wrap.append(fe);
+      }
       return wrap;
     };
 
     if (mode === 'register') {
+      const reqNote = document.createElement('p');
+      reqNote.className = 'text-[11px] font-medium text-[#55606B]';
+      reqNote.textContent = 'Todos os campos marcados com * são obrigatórios para criar a conta.';
       form.append(
+        reqNote,
         makeInput({
           id: 'auth-name',
           name: 'displayName',
           label: 'Nome (Primeiro e Último na mesma linha)',
           type: 'text',
           placeholder: 'Ex.: João Silva',
+          value: draft.displayName,
           autocomplete: 'name',
+          onInput: (v) => {
+            draft.displayName = v;
+          },
         }),
         makeInput({
           id: 'auth-phone',
@@ -267,7 +309,11 @@ export function openAuthModal(
           label: 'Número de telefone / WhatsApp',
           type: 'tel',
           placeholder: 'Ex.: +244 923 000 000',
+          value: draft.phone,
           autocomplete: 'tel',
+          onInput: (v) => {
+            draft.phone = v;
+          },
         }),
         makeInput({
           id: 'auth-email',
@@ -275,7 +321,11 @@ export function openAuthModal(
           label: 'E-mail',
           type: 'email',
           placeholder: 'nome@exemplo.ao',
+          value: draft.email,
           autocomplete: 'email',
+          onInput: (v) => {
+            draft.email = v;
+          },
         }),
       );
 
@@ -316,7 +366,11 @@ export function openAuthModal(
           label: 'E-mail',
           type: 'email',
           placeholder: 'nome@exemplo.ao',
+          value: draft.email,
           autocomplete: 'email',
+          onInput: (v) => {
+            draft.email = v;
+          },
         }),
         makeInput({
           id: 'auth-pass',
@@ -355,18 +409,21 @@ export function openAuthModal(
         const displayName = normalizeOneLineName(String(fd.get('displayName') ?? ''));
         const phone = normalizePhone(String(fd.get('phone') ?? ''));
         const confirmPassword = String(fd.get('confirmPassword') ?? '');
+        draft = { displayName, phone, email: email.trim() };
         const check = validateRegisterInput({
           displayName,
           phone,
-          email,
+          email: email.trim(),
           password,
           confirmPassword,
         });
         if (!check.valid) {
-          errorMessage = Object.values(check.errors)[0] ?? 'Verifique os campos preenchidos.';
+          fieldErrors = check.errors;
+          errorMessage = 'Preencha corretamente todos os campos obrigatórios antes de criar a conta.';
           render();
           return;
         }
+        fieldErrors = {};
         busy = true;
         errorMessage = '';
         render();
@@ -390,12 +447,15 @@ export function openAuthModal(
           render();
         }
       } else {
-        const check = validateLoginInput({ email, password });
+        const check = validateLoginInput({ email: email.trim(), password });
+        draft.email = email.trim();
         if (!check.valid) {
+          fieldErrors = check.errors;
           errorMessage = Object.values(check.errors)[0] ?? 'Informe e-mail e senha.';
           render();
           return;
         }
+        fieldErrors = {};
         busy = true;
         errorMessage = '';
         render();

@@ -31,12 +31,20 @@ import {
 } from '../logic/plans.ts';
 import {
   DEFAULT_ADMIN_ALERT_SETTINGS,
+  buildPendingPaymentRecoveryEmail,
+  buildPendingPaymentRecoveryWhatsApp,
   buildSmsQuickUrl,
   buildSmsReminderMessage,
   computePendingWaitInfo,
   getStageLabel,
   type AdminAlertSettings,
 } from '../logic/adminAlerts.ts';
+import { describeCapturedPaymentMethod } from '../logic/paymentIntent.ts';
+import {
+  normalizeOneLineName,
+  normalizePhone,
+  validateRegisterInput,
+} from '../logic/validation.ts';
 
 function escapeHtml(value: string): string {
   return value
@@ -60,6 +68,7 @@ export interface AdminUserRow {
   planExpiresAt?: string | null;
   generationsUsed?: number;
   selectedPaymentMethod: PaymentMethod | string | null;
+  paymentReference?: string | null;
   paymentConfirmedAt: string | null;
   createdAt?: string | null;
   role: string;
@@ -369,10 +378,10 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
       const form = document.createElement('form');
       form.className = 'space-y-3';
-      const nameF = makeInput('adm-new-name', 'Nome completo (1 linha)', 'text', 'Ex.: João Silva');
-      const phoneF = makeInput('adm-new-phone', 'Telefone / WhatsApp', 'tel', '+244 923 000 000');
-      const emailF = makeInput('adm-new-email', 'E-mail', 'email', 'cliente@email.com');
-      const passF = makeInput('adm-new-pass', 'Senha inicial (mín. 6 caracteres)', 'password', '••••••');
+      const nameF = makeInput('adm-new-name', 'Nome completo (1 linha) *', 'text', 'Ex.: João Silva');
+      const phoneF = makeInput('adm-new-phone', 'Telefone / WhatsApp *', 'tel', '+244 923 000 000');
+      const emailF = makeInput('adm-new-email', 'E-mail *', 'email', 'cliente@email.com');
+      const passF = makeInput('adm-new-pass', 'Senha inicial (mín. 6 caracteres) *', 'password', '••••••');
 
       const statusBox = document.createElement('div');
       const statusLbl = document.createElement('label');
@@ -442,12 +451,28 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
         errEl.classList.add('hidden');
+        const cleanName = normalizeOneLineName(nameF.inp.value);
+        const cleanPhone = normalizePhone(phoneF.inp.value);
+        const cleanEmail = emailF.inp.value.trim();
+        const check = validateRegisterInput({
+          displayName: cleanName,
+          phone: cleanPhone,
+          email: cleanEmail,
+          password: passF.inp.value,
+        });
+        if (!check.valid) {
+          errEl.textContent =
+            Object.values(check.errors)[0] ??
+            'Preencha todos os campos obrigatórios: nome, telefone, e-mail e senha.';
+          errEl.classList.remove('hidden');
+          return;
+        }
         submitBtn.disabled = true;
         submitBtn.textContent = 'Salvando...';
         const res = await callbacks.onCreateManualUser({
-          displayName: nameF.inp.value,
-          phone: phoneF.inp.value,
-          email: emailF.inp.value,
+          displayName: cleanName,
+          phone: cleanPhone,
+          email: cleanEmail,
           password: passF.inp.value,
           approvalStatus: statusSel.value as 'pendente' | 'aprovado',
           amountKz: Number(amtF.inp.value) || currentState.paymentSettings.planPriceKz,
@@ -1303,11 +1328,12 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         }
 
         const pay = document.createElement('div');
-        pay.className = 'font-mono-tech text-[11px] text-[#165B68]';
-        const mLabel =
-          u.selectedPaymentMethod && isValidPaymentMethod(u.selectedPaymentMethod)
-            ? PAYMENT_METHOD_LABELS[u.selectedPaymentMethod]
-            : 'Método não informado';
+        pay.className = 'flex flex-wrap items-center gap-x-2 gap-y-1 font-mono-tech text-[11px] text-[#165B68]';
+        const methodInfo = describeCapturedPaymentMethod({
+          selectedPaymentMethod: u.selectedPaymentMethod,
+          paymentReference: u.paymentReference,
+          paymentConfirmedAt: u.paymentConfirmedAt,
+        });
 
         const activeTier: PlanTier = u.planTier ?? 'mensal_1000';
         const reqTier: PlanTier = u.requestedPlanTier ?? activeTier;
@@ -1333,7 +1359,31 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
               ? 'Plano Vitalício · Ilimitado · '
               : `Plano Mensal · ${q.used}/${limit} plantas${u.planExpiresAt ? ` (vence ${formatShortPlanDate(u.planExpiresAt)})` : ''}${q.reasonIfBlocked ? ' [EXPIRADO/ESGOTADO]' : ''} · `;
         }
-        pay.textContent = `${planDesc}${mLabel} · ${formatTimestamp(u.paymentConfirmedAt)}`;
+
+        const planTxt = document.createElement('span');
+        planTxt.textContent = `${planDesc}${methodInfo.shortSummary}`;
+        pay.append(planTxt);
+
+        const sigBadge = document.createElement('span');
+        sigBadge.title = methodInfo.tooltip;
+        const sigCls =
+          methodInfo.source === 'confirmed'
+            ? 'bg-[#E9F5EE] border-[#B7DEC5] text-[#14533C]'
+            : methodInfo.source === 'copied'
+              ? 'bg-[#EEF6F8] border-[#BFD9DF] text-[#165B68]'
+              : methodInfo.source === 'selected'
+                ? 'bg-[#FFF5E8] border-[#E7CFAF] text-[#9A5A16]'
+                : 'bg-[#F4F1EA] border-[#DED9CF] text-[#64707C]';
+        sigBadge.className = `rounded border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap ${sigCls}`;
+        sigBadge.textContent = methodInfo.badgeText;
+        pay.append(sigBadge);
+
+        if (u.paymentConfirmedAt) {
+          const dtSpan = document.createElement('span');
+          dtSpan.className = 'text-[#64707C]';
+          dtSpan.textContent = `· ${formatTimestamp(u.paymentConfirmedAt)}`;
+          pay.append(dtSpan);
+        }
 
         info.append(topRow, contact, pay);
 
@@ -1361,6 +1411,42 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
             void callbacks.onToggleUserApproval(u, 'arquivado');
           });
           btns.append(approveBtn);
+
+          if (u.phone) {
+            const waRecovery = buildPendingPaymentRecoveryWhatsApp({
+              user: u,
+              paymentSettings: currentState.paymentSettings,
+            });
+            if (waRecovery.whatsappUrl) {
+              const waBtn = document.createElement('a');
+              waBtn.href = waRecovery.whatsappUrl;
+              waBtn.target = '_blank';
+              waBtn.rel = 'noopener noreferrer';
+              waBtn.title = `Abrir WhatsApp com mensagem de recuperação e link de pagamento para ${u.phone}`;
+              waBtn.className =
+                'inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#B7DEC5] bg-[#E9F5EE] px-3.5 py-2 text-xs font-semibold text-[#14533C] hover:bg-[#D7ECDF] normal-case whitespace-nowrap';
+              waBtn.innerHTML =
+                '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>WhatsApp</span>';
+              btns.append(waBtn);
+            }
+          }
+
+          if (u.email && u.email.includes('@')) {
+            const recovery = buildPendingPaymentRecoveryEmail({
+              user: u,
+              paymentSettings: currentState.paymentSettings,
+            });
+            const gmailLink = document.createElement('a');
+            gmailLink.href = recovery.gmailUrl;
+            gmailLink.target = '_blank';
+            gmailLink.rel = 'noopener noreferrer';
+            gmailLink.title = `Abrir Gmail com mensagem padrão e link da página de pagamento para ${u.email}`;
+            gmailLink.className =
+              'inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#BFD9DF] bg-[#EEF6F8] px-3.5 py-2 text-xs font-semibold text-[#165B68] hover:bg-[#DCECEF] normal-case whitespace-nowrap';
+            gmailLink.innerHTML =
+              '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg><span>Mensagem Gmail</span>';
+            btns.append(gmailLink);
+          }
 
           if (waitInfo?.isOverdue || currentState.alertSettings?.smsPhone) {
             const adminPhone = currentState.alertSettings?.smsPhone || '';

@@ -1,3 +1,15 @@
+import { formatKwanza } from './floorplan.ts';
+import { describeCapturedPaymentMethod } from './paymentIntent.ts';
+import {
+  DEFAULT_PAYMENT_SETTINGS,
+  PAYMENT_METHOD_SHORT_LABELS,
+  buildWhatsAppDirectChatUrl,
+  getActivePaymentMethods,
+  normalizeWhatsAppDigits,
+  type PaymentSettings,
+} from './paymentSettings.ts';
+import { PLAN_DEFAULTS, type PlanTier } from './plans.ts';
+
 export type AdminAlertStage = 'new' | 'overdue_30m' | 'overdue_1h' | 'overdue_2h';
 
 export interface AdminAlertCandidate {
@@ -7,6 +19,8 @@ export interface AdminAlertCandidate {
   phone: string;
   approvalStatus: 'pendente' | 'aprovado' | 'arquivado';
   role: string;
+  selectedPaymentMethod?: string | null;
+  paymentReference?: string | null;
   paymentConfirmedAt?: string | null;
   createdAt?: string | null;
   requestedPlanTier?: string | null;
@@ -135,6 +149,15 @@ export function computePendingWaitInfo(
   };
 }
 
+function formatAlertMethodNote(user: AdminAlertCandidate): string {
+  const info = describeCapturedPaymentMethod({
+    selectedPaymentMethod: user.selectedPaymentMethod,
+    paymentReference: user.paymentReference,
+    paymentConfirmedAt: user.paymentConfirmedAt,
+  });
+  return info.hasMethod ? ` Método: ${info.shortSummary}.` : '';
+}
+
 export function buildAlertCopy(
   user: AdminAlertCandidate,
   stage: AdminAlertStage,
@@ -142,27 +165,28 @@ export function buildAlertCopy(
 ): { title: string; body: string } {
   const name = user.displayName || user.email || 'Novo cliente';
   const contact = user.phone ? `${name} (${user.phone})` : name;
+  const methodNote = formatAlertMethodNote(user);
   if (stage === 'overdue_2h') {
     return {
       title: 'Atraso crítico (2h+): ativação pendente',
-      body: `${contact} aguarda aprovação ${elapsedLabel}. Toque para abrir e ativar agora.`,
+      body: `${contact} aguarda aprovação ${elapsedLabel}.${methodNote} Toque para abrir e ativar agora.`,
     };
   }
   if (stage === 'overdue_1h') {
     return {
       title: 'Lembrete 1h: inscrição por aprovar',
-      body: `${contact} continua pendente ${elapsedLabel}. Toque para abrir a área de ativação.`,
+      body: `${contact} continua pendente ${elapsedLabel}.${methodNote} Toque para abrir a área de ativação.`,
     };
   }
   if (stage === 'overdue_30m') {
     return {
       title: 'Lembrete 30 min: cliente aguardando',
-      body: `${contact} ainda não foi ativado (${elapsedLabel}). Toque para conferir e aprovar.`,
+      body: `${contact} ainda não foi ativado (${elapsedLabel}).${methodNote} Toque para conferir e aprovar.`,
     };
   }
   return {
     title: 'Nova inscrição pendente',
-    body: `${contact} acabou de se inscrever e precisa de aprovação. Toque para abrir.`,
+    body: `${contact} acabou de se inscrever e precisa de aprovação.${methodNote} Toque para abrir.`,
   };
 }
 
@@ -173,6 +197,7 @@ export function buildSmsReminderMessage(
 ): string {
   const name = user.displayName || user.email || 'Cliente';
   const phonePart = user.phone ? ` Tel: ${user.phone}.` : '';
+  const methodNote = formatAlertMethodNote(user);
   const urgency =
     stage === 'overdue_2h'
       ? 'URGENTE (2h+ em atraso)'
@@ -181,7 +206,7 @@ export function buildSmsReminderMessage(
         : stage === 'overdue_30m'
           ? 'Lembrete (30 min em atraso)'
           : 'Nova inscrição';
-  return `Habita Studio — ${urgency}: ${name} aguarda aprovação ${elapsedLabel}.${phonePart} Aceda ao Painel Admin para ativar.`;
+  return `Habita Studio — ${urgency}: ${name} aguarda aprovação ${elapsedLabel}.${phonePart}${methodNote} Aceda ao Painel Admin para ativar.`;
 }
 
 export function normalizeSmsPhoneDigits(raw: string): string {
@@ -202,6 +227,237 @@ export function buildSmsQuickUrl(adminPhone: string, message: string): string | 
   const e164 = formatSmsE164(adminPhone);
   if (!e164) return null;
   return `sms:${e164}?body=${encodeURIComponent(message)}`;
+}
+
+export interface PendingRecoveryEmailPayload {
+  to: string;
+  subject: string;
+  body: string;
+  paymentUrl: string;
+  gmailUrl: string;
+  mailtoUrl: string;
+}
+
+/**
+ * Builds the direct deep-link URL to the Habita Studio payment page.
+ */
+export function buildPaymentPageUrl(origin?: string): string {
+  const fallback =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://habitastudio.app';
+  const cleanOrigin = String(origin ?? fallback).trim().replace(/\/+$/, '') || fallback;
+  return `${cleanOrigin}/?area=pagamentos`;
+}
+
+/**
+ * Builds a ready-to-send lead recovery email (and direct Gmail compose link)
+ * for pending users, attaching the payment page link, active payment details,
+ * and highlighting both the pending plan and the Lifetime plan.
+ */
+export function buildPendingPaymentRecoveryEmail(params: {
+  user: AdminAlertCandidate;
+  paymentSettings?: Partial<PaymentSettings> | null;
+  origin?: string;
+}): PendingRecoveryEmailPayload {
+  const { user } = params;
+  const to = String(user.email ?? '').trim();
+  const settings: PaymentSettings = {
+    ...DEFAULT_PAYMENT_SETTINGS,
+    ...(params.paymentSettings ?? {}),
+  };
+  const monthlyPrice = Math.round(Number(settings.monthlyPlanPriceKz) || PLAN_DEFAULTS.mensalPriceKz);
+  const vitalicioPrice = Math.round(Number(settings.planPriceKz) || PLAN_DEFAULTS.vitalicioPriceKz);
+  const monthlyLimit = Math.round(Number(settings.monthlyPlanLimit) || PLAN_DEFAULTS.mensalLimit);
+  const requestedTier: PlanTier =
+    user.requestedPlanTier === 'vitalicio_3500' ? 'vitalicio_3500' : 'mensal_1000';
+  const paymentUrl = buildPaymentPageUrl(params.origin);
+
+  const rawName = String(user.displayName ?? '').trim();
+  const firstName = rawName ? rawName.split(/\s+/)[0] : '';
+  const greeting = firstName ? `Olá, ${firstName}!` : 'Olá!';
+
+  const methodInfo = describeCapturedPaymentMethod({
+    selectedPaymentMethod: user.selectedPaymentMethod,
+    paymentReference: user.paymentReference,
+    paymentConfirmedAt: user.paymentConfirmedAt,
+  });
+
+  const pendingPlanLine =
+    requestedTier === 'vitalicio_3500'
+      ? `Plano Vitalício (${formatKwanza(vitalicioPrice)} — pagamento único, acesso ilimitado)`
+      : `Plano Mensal (${formatKwanza(monthlyPrice)} — 30 dias, até ${monthlyLimit} plantas)`;
+
+  const methodLine = methodInfo.hasMethod
+    ? `• Método identificado: ${methodInfo.shortSummary}`
+    : '';
+
+  const activeMethods = getActivePaymentMethods(settings).slice(0, 4);
+  const paymentDetailLines = activeMethods.map((item) => {
+    const shortType = PAYMENT_METHOD_SHORT_LABELS[item.type] ?? item.type;
+    const parts: string[] = [];
+    if (item.label) parts.push(item.label);
+    if (item.bankOrEntity) parts.push(item.bankOrEntity);
+    if (item.accountValue) parts.push(item.accountValue);
+    return `• ${shortType}: ${parts.join(' · ')}`;
+  });
+
+  const waDigits = normalizeWhatsAppDigits(settings.whatsappSupportNumber ?? '');
+  const supportLine = waDigits
+    ? `Precisa de ajuda ou quer enviar o comprovativo? Fale connosco no WhatsApp: https://wa.me/${waDigits}`
+    : 'Se já realizou o pagamento, basta responder a este e-mail com o comprovativo para ativarmos a sua conta.';
+
+  const lines: string[] = [
+    greeting,
+    '',
+    'Notámos que a sua inscrição no Habita Studio já está criada, mas o pagamento ainda se encontra pendente para liberação do acesso às suas plantas 2D, maquetes 3D e exportação em PDF A3.',
+    '',
+    'Resumo do seu acesso pendente:',
+    `• Plano selecionado: ${pendingPlanLine}`,
+  ];
+  if (methodLine) lines.push(methodLine);
+  lines.push(
+    '',
+    'Para concluir o pagamento agora, aceda diretamente à página de pagamento:',
+    paymentUrl,
+    '',
+  );
+
+  if (paymentDetailLines.length > 0) {
+    lines.push('Dados rápidos de pagamento:');
+    lines.push(...paymentDetailLines);
+    lines.push('');
+  }
+
+  if (requestedTier === 'vitalicio_3500') {
+    lines.push(
+      `Dica: com o Plano Vitalício (${formatKwanza(vitalicioPrice)}), paga apenas uma vez e tem acesso completo e ilimitado para sempre, sem mensalidades.`,
+    );
+  } else {
+    lines.push(
+      `Dica: se preferir acesso total e sem limites para sempre (sem renovar todos os meses), também pode ativar diretamente o Plano Vitalício por ${formatKwanza(vitalicioPrice)} (pagamento único) na mesma página.`,
+    );
+  }
+
+  lines.push(
+    '',
+    supportLine,
+    '',
+    'Estamos à disposição para ativar a sua conta assim que confirmar!',
+    'Equipa Habita Studio',
+  );
+
+  const subject =
+    requestedTier === 'vitalicio_3500'
+      ? 'Habita Studio — Falta concluir o seu Plano Vitalício'
+      : 'Habita Studio — O seu pagamento está pendente';
+  const body = lines.join('\n');
+
+  const gmailParams = new URLSearchParams({
+    view: 'cm',
+    fs: '1',
+    to,
+    su: subject,
+    body,
+  });
+
+  return {
+    to,
+    subject,
+    body,
+    paymentUrl,
+    gmailUrl: `https://mail.google.com/mail/?${gmailParams.toString()}`,
+    mailtoUrl: `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`,
+  };
+}
+
+export interface PendingRecoveryWhatsAppPayload {
+  phone: string;
+  message: string;
+  paymentUrl: string;
+  whatsappUrl: string;
+}
+
+/**
+ * Builds a concise, scannable WhatsApp lead-recovery message for pending users
+ * containing the payment page deep-link, detected payment method, active accounts,
+ * and Lifetime plan option.
+ */
+export function buildPendingPaymentRecoveryWhatsApp(params: {
+  user: AdminAlertCandidate;
+  paymentSettings?: Partial<PaymentSettings> | null;
+  origin?: string;
+}): PendingRecoveryWhatsAppPayload {
+  const { user } = params;
+  const phone = String(user.phone ?? '').trim();
+  const settings: PaymentSettings = {
+    ...DEFAULT_PAYMENT_SETTINGS,
+    ...(params.paymentSettings ?? {}),
+  };
+  const monthlyPrice = Math.round(Number(settings.monthlyPlanPriceKz) || PLAN_DEFAULTS.mensalPriceKz);
+  const vitalicioPrice = Math.round(Number(settings.planPriceKz) || PLAN_DEFAULTS.vitalicioPriceKz);
+  const monthlyLimit = Math.round(Number(settings.monthlyPlanLimit) || PLAN_DEFAULTS.mensalLimit);
+  const requestedTier: PlanTier =
+    user.requestedPlanTier === 'vitalicio_3500' ? 'vitalicio_3500' : 'mensal_1000';
+  const paymentUrl = buildPaymentPageUrl(params.origin);
+
+  const rawName = String(user.displayName ?? '').trim();
+  const firstName = rawName ? rawName.split(/\s+/)[0] : '';
+  const greeting = firstName ? `Olá, *${firstName}*!` : 'Olá!';
+
+  const methodInfo = describeCapturedPaymentMethod({
+    selectedPaymentMethod: user.selectedPaymentMethod,
+    paymentReference: user.paymentReference,
+    paymentConfirmedAt: user.paymentConfirmedAt,
+  });
+
+  const planLine =
+    requestedTier === 'vitalicio_3500'
+      ? `*Plano Vitalício* (${formatKwanza(vitalicioPrice)} — pagamento único, ilimitado)`
+      : `*Plano Mensal* (${formatKwanza(monthlyPrice)} — 30 dias, até ${monthlyLimit} plantas)`;
+
+  const activeMethods = getActivePaymentMethods(settings).slice(0, 3);
+  const paymentLines = activeMethods.map((item) => {
+    const shortType = PAYMENT_METHOD_SHORT_LABELS[item.type] ?? item.type;
+    const parts: string[] = [];
+    if (item.label) parts.push(item.label);
+    if (item.bankOrEntity) parts.push(item.bankOrEntity);
+    if (item.accountValue) parts.push(item.accountValue);
+    return `• ${shortType}: ${parts.join(' · ')}`;
+  });
+
+  const lines: string[] = [
+    `${greeting} Tudo bem?`,
+    '',
+    'Notámos que a sua inscrição no *Habita Studio* está pendente de pagamento para liberar o acesso às plantas 2D, maquetes 3D e PDF A3.',
+    '',
+    `Plano: ${planLine}`,
+  ];
+  if (methodInfo.hasMethod) {
+    lines.push(`Método identificado: ${methodInfo.shortSummary}`);
+  }
+  lines.push('', `Aceda à página de pagamento:\n${paymentUrl}`);
+
+  if (paymentLines.length > 0) {
+    lines.push('', '*Dados rápidos de pagamento:*', ...paymentLines);
+  }
+
+  lines.push(
+    '',
+    requestedTier === 'vitalicio_3500'
+      ? `Com o *Plano Vitalício* (${formatKwanza(vitalicioPrice)}) paga uma única vez e tem acesso ilimitado para sempre.`
+      : `Se preferir acesso *ilimitado e sem mensalidades*, também pode ativar direto o *Plano Vitalício* por *${formatKwanza(vitalicioPrice)}* na mesma página.`,
+    '',
+    'Assim que efetuar o pagamento, envie o comprovativo por aqui que ativamos a sua conta!',
+  );
+
+  const message = lines.join('\n');
+  return {
+    phone,
+    message,
+    paymentUrl,
+    whatsappUrl: buildWhatsAppDirectChatUrl(phone, message),
+  };
 }
 
 /**
