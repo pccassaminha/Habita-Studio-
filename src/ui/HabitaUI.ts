@@ -1347,6 +1347,22 @@ export class HabitaUI {
               });
             });
           },
+          onDeleteBillingEntry: async (entry) => {
+            if (this.getAccessGate() !== 'admin' || !entry.docId) return;
+            await runLockedAction(`admin:del-billing:${entry.docId}`, async () => {
+              await withProcessing('A remover lançamento do Faturamento...', async () => {
+                try {
+                  const { deleteAdminBillingEntry } = await this.getFirestoreLib();
+                  await deleteAdminBillingEntry(entry.docId!);
+                  this.adminBillingLoaded = false;
+                  await this.loadAdminBilling(true);
+                  this.showToast('Lançamento removido do Faturamento!');
+                } catch {
+                  this.showToast('Não foi possível remover este lançamento agora.');
+                }
+              });
+            });
+          },
           onUpdateUserPlan: async (user, params) => {
             if (this.getAccessGate() !== 'admin') return;
             await runLockedAction(`admin:plan:${user.id}`, async () => {

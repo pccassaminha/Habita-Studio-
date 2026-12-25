@@ -1140,7 +1140,22 @@ function billingEntryDedupeKey(
   source: string,
   notes: string,
 ): string {
-  return `${ownerUid}|${Math.max(0, Math.round(amountKz))}|${source.trim()}|${notes.trim()}`;
+  const cleanSource = source.trim();
+  if (cleanSource === 'aprovacao_admin' && ownerUid) {
+    return `${ownerUid}|aprovacao_admin`;
+  }
+  return `${ownerUid}|${Math.max(0, Math.round(amountKz))}|${cleanSource}|${notes.trim()}`;
+}
+
+export async function deleteAdminBillingEntry(entryDocId: string): Promise<void> {
+  const cleanId = entryDocId.trim();
+  if (!cleanId) throw new Error('Lançamento inválido. Atualize a lista e tente novamente.');
+  const path = `billing_entries/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'billing_entries', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export async function deduplicateAdminBillingEntries(): Promise<{ removed: number }> {
@@ -1229,14 +1244,9 @@ export async function toggleAdminUserApproval(
       const existingSnap = await getDocs(
         query(collection(db, 'billing_entries'), where('userId', '==', uid), limit(50)),
       );
-      const alreadyExists = existingSnap.docs.some((docSnap) => {
-        const d = docSnap.data();
-        return (
-          String(d.source ?? '') === 'aprovacao_admin' &&
-          Math.max(0, Math.round(Number(d.amountKz) || 0)) === amountKz &&
-          clampString(d.notes, 300).trim() === planNote
-        );
-      });
+      const alreadyExists = existingSnap.docs.some(
+        (docSnap) => String(docSnap.data().source ?? '') === 'aprovacao_admin',
+      );
       if (!alreadyExists) {
         await addDoc(collection(db, 'billing_entries'), {
           userId: uid,
@@ -1356,7 +1366,8 @@ export async function computeAdminBillingSummary(
       const notes = clampString(d.notes, 300);
       const dedupeKey = billingEntryDedupeKey(ownerUid, amountKz, source, notes);
 
-      if (seenKeys.has(dedupeKey)) {
+      const isDuplicate = seenKeys.has(dedupeKey);
+      if (isDuplicate) {
         duplicateCount += 1;
       } else {
         seenKeys.add(dedupeKey);
@@ -1373,6 +1384,8 @@ export async function computeAdminBillingSummary(
 
       return {
         id: numericIdFromDocId(docSnap.id),
+        docId: docSnap.id,
+        isDuplicate,
         userId: u?.id ?? numericIdFromDocId(sanitizeEventId(ownerUid || docSnap.id)),
         userName: u?.displayName || u?.email || 'Cliente',
         userEmail: u?.email || '',

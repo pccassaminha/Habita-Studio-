@@ -77,6 +77,8 @@ export interface AdminUserRow {
 
 export interface AdminBillingEntryRow {
   id: number;
+  docId?: string;
+  isDuplicate?: boolean;
   userId: number;
   userName: string;
   userEmail: string;
@@ -182,6 +184,7 @@ export interface AdminViewCallbacks {
   onTestAdminAlert?: () => Promise<void>;
   onSendSmsReminder?: (user: AdminUserRow) => Promise<void>;
   onDeduplicateBilling?: () => Promise<void>;
+  onDeleteBillingEntry?: (entry: AdminBillingEntryRow) => Promise<void>;
   onSelectTab?: (tab: AdminTab) => void;
   onRefreshData: (activeTab: AdminTab) => Promise<void>;
   onOpenUserArea: () => void;
@@ -306,8 +309,10 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     | 'reset_password'
     | 'approve_user'
     | 'change_plan'
-    | 'delete_archived' = 'none';
+    | 'delete_archived'
+    | 'delete_billing_entry' = 'none';
   let targetUser: AdminUserRow | null = null;
+  let targetBillingEntry: AdminBillingEntryRow | null = null;
 
   let currentState = {
     users: [] as AdminUserRow[],
@@ -342,6 +347,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   const closeModal = () => {
     modalMode = 'none';
     targetUser = null;
+    targetBillingEntry = null;
     render();
   };
 
@@ -818,6 +824,43 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
       btnRow.append(cancelBtn, confirmBtn);
       card.append(h, p, btnRow);
+    } else if (modalMode === 'delete_billing_entry' && targetBillingEntry) {
+      const entry = targetBillingEntry;
+      const h = document.createElement('h3');
+      h.className = 'font-display text-lg font-bold text-[#1D232A]';
+      h.textContent = 'Eliminar Lançamento do Faturamento';
+      const p = document.createElement('p');
+      p.className = 'text-xs leading-relaxed text-[#55606B]';
+      p.textContent = `Tem certeza que deseja remover o lançamento de ${entry.userName || entry.userEmail} (${formatKwanza(entry.amountKz)} · ${formatTimestamp(entry.paidAt)}) do faturamento? O total será recalculado automaticamente.`;
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'flex items-center justify-end gap-2 pt-3';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className =
+        'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] normal-case';
+      cancelBtn.textContent = 'Cancelar';
+      cancelBtn.addEventListener('click', closeModal);
+
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className =
+        'min-h-[44px] rounded-lg bg-[#B93B32] px-4 py-2 text-xs font-semibold text-white hover:bg-[#962D26] normal-case';
+      confirmBtn.textContent = 'Eliminar Lançamento';
+      confirmBtn.addEventListener('click', async () => {
+        if (!callbacks.onDeleteBillingEntry) {
+          closeModal();
+          return;
+        }
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'Eliminando...';
+        await callbacks.onDeleteBillingEntry(entry);
+        confirmBtn.disabled = false;
+        closeModal();
+      });
+
+      btnRow.append(cancelBtn, confirmBtn);
+      card.append(h, p, btnRow);
     }
 
     backdrop.append(card);
@@ -956,9 +999,19 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         li.className = 'py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2';
         const info = document.createElement('div');
         info.className = 'space-y-0.5 min-w-0';
+        const titleRow = document.createElement('div');
+        titleRow.className = 'flex flex-wrap items-center gap-2';
         const title = document.createElement('div');
         title.className = 'text-sm font-semibold text-[#1D232A]';
         title.textContent = e.userName || e.userEmail;
+        titleRow.append(title);
+        if (e.isDuplicate) {
+          const dupTag = document.createElement('span');
+          dupTag.className =
+            'rounded border border-[#E7CFAF] bg-[#FFF8EB] px-1.5 py-0.5 text-[10px] font-semibold text-[#9A5A16] whitespace-nowrap';
+          dupTag.textContent = 'Duplicado';
+          titleRow.append(dupTag);
+        }
         const meta = document.createElement('div');
         meta.className = 'text-xs text-[#606B76]';
         const mLabel = isValidPaymentMethod(e.paymentMethod)
@@ -969,13 +1022,34 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
             ? 'Cadastro manual'
             : 'Plano Principal';
         meta.textContent = `${sourceTag} · ${mLabel} · ${formatTimestamp(e.paidAt)}`;
-        info.append(title, meta);
+        info.append(titleRow, meta);
+
+        const rightSide = document.createElement('div');
+        rightSide.className = 'flex items-center gap-3 shrink-0';
 
         const amt = document.createElement('div');
         amt.className = 'font-mono-tech text-sm font-bold text-[#14533C] tabular-nums shrink-0';
         amt.textContent = formatKwanza(e.amountKz);
+        rightSide.append(amt);
 
-        li.append(info, amt);
+        if (callbacks.onDeleteBillingEntry && e.docId) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.title = 'Eliminar este lançamento do faturamento';
+          delBtn.setAttribute('aria-label', `Eliminar lançamento de ${e.userName || e.userEmail}`);
+          delBtn.className =
+            'inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E6C5C2] bg-white text-[#B93B32] hover:bg-[#FDF2F2] transition-colors shrink-0';
+          delBtn.innerHTML =
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>';
+          delBtn.addEventListener('click', () => {
+            targetBillingEntry = e;
+            modalMode = 'delete_billing_entry';
+            render();
+          });
+          rightSide.append(delBtn);
+        }
+
+        li.append(info, rightSide);
         ul.append(li);
       }
     }
