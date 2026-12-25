@@ -81,6 +81,7 @@ class PwaManager {
   private waitingWorker: ServiceWorker | null = null;
   private started = false;
   private refreshingForUpdate = false;
+  private userRequestedUpdate = false;
   private serverInstalledFlag = false;
   private serverNotifFlag: boolean | null = null;
 
@@ -236,7 +237,7 @@ class PwaManager {
       });
 
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (this.refreshingForUpdate) return;
+        if (!this.userRequestedUpdate || this.refreshingForUpdate) return;
         this.refreshingForUpdate = true;
         window.location.reload();
       });
@@ -311,6 +312,7 @@ class PwaManager {
   }
 
   applyUpdate(): void {
+    this.userRequestedUpdate = true;
     if (this.waitingWorker) {
       this.waitingWorker.postMessage({ type: 'SKIP_WAITING' });
       return;

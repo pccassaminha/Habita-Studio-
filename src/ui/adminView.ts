@@ -231,6 +231,7 @@ const EMPTY_BILLING: AdminBillingSummary = {
 export function createAdminView(callbacks: AdminViewCallbacks): {
   element: HTMLElement;
   getActiveTab: () => AdminTab;
+  setActiveTab: (tab: AdminTab) => void;
   focusUser: (userId: number | string) => void;
   update: (state: {
     users: AdminUserRow[];
@@ -3298,6 +3299,11 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     element: wrapper,
     getActiveTab() {
       return activeTab;
+    },
+    setActiveTab(tab: AdminTab) {
+      if (activeTab === tab) return;
+      activeTab = tab;
+      render();
     },
     focusUser(userId) {
       focusUserRow(userId);

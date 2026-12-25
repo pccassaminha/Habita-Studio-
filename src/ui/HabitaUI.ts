@@ -118,12 +118,20 @@ import {
 } from '../logic/adminAlerts.ts';
 
 const AUTH_HINT_STORAGE_KEY = 'habita_auth_hint';
+const LAST_ROUTE_STORAGE_KEY = 'habita_last_route_v1';
 const PUBLIC_PLAN_PRICE_STORAGE_KEY = 'habita_public_plan_kz';
 const PUBLIC_MONTHLY_PRICE_STORAGE_KEY = 'habita_public_monthly_kz';
 const PUBLIC_MONTHLY_LIMIT_STORAGE_KEY = 'habita_public_monthly_limit';
 
 type PortalArea = 'home' | 'complete_profile' | 'payments' | 'user' | 'admin';
 type UserSubTab = 'maquette' | 'walk' | 'floorplan' | 'drive' | 'account';
+
+interface PersistedRouteState {
+  portal: PortalArea;
+  userSubTab: UserSubTab;
+  studioViewMode: 'vitrine' | 'editor';
+  adminTab: AdminTab;
+}
 
 interface SavedProjectRow {
   id: number;
@@ -244,6 +252,10 @@ export class HabitaUI {
   private myProfileUnsub: (() => void) | null = null;
   private installPopupShownThisSession = false;
   private installPopupEl: HTMLElement | null = null;
+  private sessionRestoring = false;
+  private sessionRestoreOverlayEl: HTMLElement | null = null;
+  private sessionRestoreTimer: number | null = null;
+  private savedAdminTabDraft: AdminTab | null = null;
 
   private managedUsers: AdminUserRow[] = [];
   private billingSummary: AdminBillingSummary | null = null;
@@ -338,6 +350,9 @@ export class HabitaUI {
     const detected = pwaManager.getSnapshot().platform;
     this.pwaGuideTab = detected === 'ios' ? 'ios' : 'android';
     this.mount();
+    window.addEventListener('beforeunload', () => {
+      this.persistCurrentRoute();
+    });
     pwaManager.subscribe(() => {
       this.renderPwaBanners();
       if (this.mobileMenuOpen) this.renderMobileDrawer();
@@ -598,7 +613,10 @@ export class HabitaUI {
 
   private async bootAuthIfNeeded(): Promise<void> {
     try {
-      if (window.localStorage.getItem(AUTH_HINT_STORAGE_KEY) === '1') {
+      if (
+        window.localStorage.getItem(AUTH_HINT_STORAGE_KEY) === '1' ||
+        Boolean(window.localStorage.getItem(LAST_ROUTE_STORAGE_KEY))
+      ) {
         await this.initAuthSubscription();
         return;
       }
@@ -972,8 +990,102 @@ export class HabitaUI {
     this.pwaOfflineBannerEl.textContent = 'Sem ligação — a usar versão guardada';
     this.root.append(this.pwaOfflineBannerEl);
 
+    // 14. Brief session-restore screen so signed-in users never see a logged-out flash on refresh
+    this.sessionRestoreOverlayEl = document.createElement('div');
+    this.sessionRestoreOverlayEl.setAttribute('role', 'status');
+    this.sessionRestoreOverlayEl.setAttribute('aria-live', 'polite');
+    this.sessionRestoreOverlayEl.className =
+      'pointer-auto fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-[#F6F4EF] px-6 text-center hidden';
+    this.sessionRestoreOverlayEl.innerHTML = `
+      <div class="font-display text-xl font-bold tracking-tight text-[#1D232A]">Habita Studio</div>
+      <div class="h-6 w-6 animate-spin rounded-full border-2 border-[#DED9CF] border-t-[#165B68]"></div>
+      <p class="text-xs font-medium text-[#606B76]">A retomar a sua sessão...</p>
+    `;
+    this.root.append(this.sessionRestoreOverlayEl);
+
+    try {
+      const hasHint = window.localStorage.getItem(AUTH_HINT_STORAGE_KEY) === '1';
+      const hasRoute = Boolean(window.localStorage.getItem(LAST_ROUTE_STORAGE_KEY));
+      if (hasHint || hasRoute) {
+        this.sessionRestoring = true;
+        this.sessionRestoreOverlayEl.classList.remove('hidden');
+        this.sessionRestoreTimer = window.setTimeout(() => {
+          this.finishSessionRestore();
+        }, 12_000);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
     this.renderPwaBanners();
     this.renderInitialShell();
+  }
+
+  private finishSessionRestore() {
+    if (this.sessionRestoreTimer !== null) {
+      window.clearTimeout(this.sessionRestoreTimer);
+      this.sessionRestoreTimer = null;
+    }
+    this.sessionRestoring = false;
+    this.sessionRestoreOverlayEl?.classList.add('hidden');
+  }
+
+  private persistCurrentRoute(adminTabOverride?: AdminTab) {
+    if (!this.isSignedIn() || this.sessionRestoring) return;
+    if (this.activePortal === 'home') return;
+    try {
+      const adminTab: AdminTab =
+        adminTabOverride ?? this.adminView?.getActiveTab() ?? this.savedAdminTabDraft ?? 'pending';
+      this.savedAdminTabDraft = adminTab;
+      const payload: PersistedRouteState = {
+        portal: this.activePortal,
+        userSubTab: this.userSubTab,
+        studioViewMode: this.studioViewMode,
+        adminTab,
+      };
+      window.localStorage.setItem(LAST_ROUTE_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage unavailability
+    }
+  }
+
+  private readPersistedRoute(): PersistedRouteState | null {
+    try {
+      const raw = window.localStorage.getItem(LAST_ROUTE_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<PersistedRouteState>;
+      const validPortals = new Set<PortalArea>(['home', 'complete_profile', 'payments', 'user', 'admin']);
+      const validSubTabs = new Set<UserSubTab>(['maquette', 'walk', 'floorplan', 'drive', 'account']);
+      const validAdminTabs = new Set<AdminTab>([
+        'billing',
+        'pending',
+        'archived',
+        'active',
+        'downloads',
+        'pwa',
+        'settings',
+      ]);
+      const portal: PortalArea =
+        parsed.portal && validPortals.has(parsed.portal) ? parsed.portal : 'user';
+      const userSubTab: UserSubTab =
+        parsed.userSubTab && validSubTabs.has(parsed.userSubTab) ? parsed.userSubTab : 'floorplan';
+      const studioViewMode: 'vitrine' | 'editor' =
+        parsed.studioViewMode === 'editor' ? 'editor' : 'vitrine';
+      const adminTab: AdminTab =
+        parsed.adminTab && validAdminTabs.has(parsed.adminTab) ? parsed.adminTab : 'pending';
+      return { portal, userSubTab, studioViewMode, adminTab };
+    } catch {
+      return null;
+    }
+  }
+
+  private clearPersistedRoute() {
+    this.savedAdminTabDraft = null;
+    try {
+      window.localStorage.removeItem(LAST_ROUTE_STORAGE_KEY);
+    } catch {
+      // Ignore storage unavailability
+    }
   }
 
   private renderPwaBanners() {
@@ -1014,6 +1126,7 @@ export class HabitaUI {
       </div>
     `;
     this.pwaBannerEl.querySelector('[data-pwa-apply-update]')?.addEventListener('click', () => {
+      this.persistCurrentRoute();
       pwaManager.applyUpdate();
     });
     this.pwaBannerEl.querySelector('[data-pwa-dismiss-update]')?.addEventListener('click', () => {
@@ -1068,9 +1181,13 @@ export class HabitaUI {
     });
   }
 
-  private routeByGate(preferredStudioTab: UserSubTab = 'floorplan') {
+  private routeByGate(
+    preferredStudioTab: UserSubTab = 'floorplan',
+    options?: { restoreLastRoute?: boolean },
+  ) {
     const gate = this.getAccessGate();
     this.homeView.setAccessGate(gate);
+    const saved = options?.restoreLastRoute ? this.readPersistedRoute() : null;
 
     if (gate === 'guest') {
       this.activePortal = 'home';
@@ -1087,7 +1204,6 @@ export class HabitaUI {
       void this.ensurePaymentsView().then(() => this.refreshPaymentsView());
       void this.loadPaymentSettings();
     } else if (gate === 'admin') {
-      // Open studio directly without downloading heavy admin analytics until the Admin panel is opened
       this.startAdminPendingMonitor();
       if (this.pendingFocusAdminUserId) {
         const uid = this.pendingFocusAdminUserId;
@@ -1096,21 +1212,36 @@ export class HabitaUI {
         return;
       }
       this.pendingOpenPayments = false;
-      this.activePortal = 'user';
-      this.userSubTab = preferredStudioTab;
-      void this.loadSavedProjects();
-      this.renderMaquetteDock();
-      if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
-      else if (this.userSubTab === 'account') this.renderAccountView();
-      else if (this.userSubTab === 'maquette' || this.userSubTab === 'walk') {
-        void this.ensureXRScene();
-        if (this.userSubTab === 'walk') {
-          void this.ensureWalkTourOverlay().then(() => {
-            this.updateViewVisibility();
-            this.renderWalkHud();
-          });
+      if (saved?.portal === 'admin') {
+        this.savedAdminTabDraft = saved.adminTab;
+        this.activePortal = 'admin';
+        void this.ensureAdminView().then((view) => {
+          if (!view) return;
+          view.setActiveTab(saved.adminTab);
+          void this.loadAdminBootstrap();
+          void this.ensureAdminTabData(saved.adminTab);
+          this.refreshAdminView();
+        });
+      } else {
+        this.activePortal = 'user';
+        this.userSubTab = saved?.portal === 'user' ? saved.userSubTab : preferredStudioTab;
+        if (saved?.portal === 'user') {
+          this.studioViewMode = saved.studioViewMode;
         }
-      } else if (this.userSubTab === 'drive') void this.ensureDriveView();
+        void this.loadSavedProjects();
+        this.renderMaquetteDock();
+        if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
+        else if (this.userSubTab === 'account') this.renderAccountView();
+        else if (this.userSubTab === 'maquette' || this.userSubTab === 'walk') {
+          void this.ensureXRScene();
+          if (this.userSubTab === 'walk') {
+            void this.ensureWalkTourOverlay().then(() => {
+              this.updateViewVisibility();
+              this.renderWalkHud();
+            });
+          }
+        } else if (this.userSubTab === 'drive') void this.ensureDriveView();
+      }
     } else {
       if (this.pendingOpenPayments) {
         this.pendingOpenPayments = false;
@@ -1119,7 +1250,10 @@ export class HabitaUI {
         void this.loadPaymentSettings();
       } else {
         this.activePortal = 'user';
-        this.userSubTab = preferredStudioTab;
+        this.userSubTab = saved?.portal === 'user' ? saved.userSubTab : preferredStudioTab;
+        if (saved?.portal === 'user') {
+          this.studioViewMode = saved.studioViewMode;
+        }
         void this.loadSavedProjects();
         this.renderMaquetteDock();
         if (this.userSubTab === 'floorplan') this.renderFloorplanEditor();
@@ -1474,6 +1608,8 @@ export class HabitaUI {
             await this.dispatchServerSmsReminder(user, wait.stage, wait.label, true);
           },
           onSelectTab: (tab: AdminTab) => {
+            this.savedAdminTabDraft = tab;
+            this.persistCurrentRoute(tab);
             void this.ensureAdminTabData(tab);
           },
           onRefreshData: async (activeTab: AdminTab) => {
@@ -1697,21 +1833,27 @@ export class HabitaUI {
               if (!syncRes.ok && syncRes.error) {
                 this.showToast(syncRes.error);
               }
-              this.routeByGate('floorplan');
+              this.finishSessionRestore();
+              this.routeByGate('floorplan', { restoreLastRoute: true });
             },
             async () => {
               if (!this.emailUser) {
                 const restored = await restoreEmailSession();
                 if (restored) {
                   this.applyEmailProfileSession(restored);
-                  this.routeByGate('floorplan');
+                  this.finishSessionRestore();
+                  this.routeByGate('floorplan', { restoreLastRoute: true });
                   return;
                 }
                 this.googleUser = null;
                 this.workspaceToken = null;
                 this.resetServerProfileState();
+                this.clearPersistedRoute();
                 this.driveView?.setAuthState(null, null);
+                this.finishSessionRestore();
                 this.routeByGate();
+              } else {
+                this.finishSessionRestore();
               }
             },
           );
@@ -1778,6 +1920,7 @@ export class HabitaUI {
     if (this.myProfileUnsub || !this.isSignedIn() || this.isVerifiedBootstrappedAdmin()) return;
     void this.getFirestoreLib().then(({ subscribeMyUserProfile }) => {
       if (this.myProfileUnsub || !this.isSignedIn()) return;
+      let isFirstSnapshot = true;
       this.myProfileUnsub = subscribeMyUserProfile((profile) => {
         const prevStatus = this.serverApprovalStatus;
         this.serverRole = profile.role;
@@ -1792,6 +1935,11 @@ export class HabitaUI {
         this.serverSelectedPaymentMethod = profile.selectedPaymentMethod;
         this.serverPaymentReference = profile.paymentReference ?? '';
         this.serverPaymentConfirmedAt = profile.paymentConfirmedAt;
+
+        if (isFirstSnapshot) {
+          isFirstSnapshot = false;
+          return;
+        }
 
         if (
           this.serverRole !== 'admin' &&
@@ -2420,6 +2568,7 @@ export class HabitaUI {
     this.updateViewVisibility();
     this.renderHeader();
     this.renderUserSubNav();
+    this.persistCurrentRoute();
   }
 
   public setActiveTab(tab: UserSubTab) {
@@ -3301,6 +3450,7 @@ export class HabitaUI {
     this.emailUser = null;
     this.workspaceToken = null;
     this.resetServerProfileState();
+    this.clearPersistedRoute();
     this.mobileMenuOpen = false;
     this.driveView?.setAuthState(null, null);
     this.routeByGate();
