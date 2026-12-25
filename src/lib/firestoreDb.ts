@@ -83,6 +83,7 @@ import {
 } from '../logic/paymentSettings.ts';
 import {
   buildDownloadPlantKey,
+  computePendingBillingPotential,
   computePlanExpiresAtIso,
   getPlanPriceForTier,
   isValidPlanTier,
@@ -1356,8 +1357,13 @@ export async function deleteAdminUser(userId: number): Promise<void> {
 }
 
 export async function computeAdminBillingSummary(
-  defaultPriceKz: number,
+  pricingOrDefaultPriceKz: number | Partial<PlanPricingConfig>,
 ): Promise<{ billingSummary: AdminBillingSummary; planPriceKz: number }> {
+  const pricing: Partial<PlanPricingConfig> =
+    typeof pricingOrDefaultPriceKz === 'number'
+      ? { planPriceKz: pricingOrDefaultPriceKz }
+      : pricingOrDefaultPriceKz;
+  const defaultPriceKz = getPlanPriceForTier('vitalicio_3500', pricing);
   try {
     const [usersSnap, entriesSnap] = await Promise.all([
       getDocs(query(collection(db, 'users'), limit(250))),
@@ -1432,7 +1438,8 @@ export async function computeAdminBillingSummary(
 
     const nonAdmins = allUsers.filter((u) => u.role !== 'admin');
     const approvedCount = nonAdmins.filter((u) => u.approvalStatus === 'aprovado').length;
-    const pendingCount = nonAdmins.filter((u) => u.approvalStatus === 'pendente').length;
+    const pendingPotential = computePendingBillingPotential(nonAdmins, pricing);
+    const pendingCount = pendingPotential.pendingCount;
     const totalUsersCount = nonAdmins.length;
     const conversionRate =
       totalUsersCount > 0 ? Math.round((approvedCount / totalUsersCount) * 100) : 0;
@@ -1442,7 +1449,7 @@ export async function computeAdminBillingSummary(
       billingSummary: {
         totalBilledKz,
         currentMonthBilledKz,
-        pendingPotentialKz: pendingCount * Math.max(0, Math.round(defaultPriceKz)),
+        pendingPotentialKz: pendingPotential.totalKz,
         paidClientsCount: new Set(entries.map((e) => e.userId)).size,
         approvedCount,
         pendingCount,

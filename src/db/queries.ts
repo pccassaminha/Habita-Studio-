@@ -13,6 +13,10 @@ import {
   type PaymentMethod,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
+import {
+  computePendingBillingPotential,
+  type PlanPricingConfig,
+} from '../logic/plans.ts';
 
 const ADMIN_EMAILS = new Set(['grupocassaminha@gmail.com']);
 
@@ -564,7 +568,13 @@ export async function listBillingEntriesWithUsers(limit = 100): Promise<BillingE
   }
 }
 
-export async function getBillingSummary(planPriceKz: number): Promise<BillingSummary> {
+export async function getBillingSummary(
+  pricingOrPlanPriceKz: number | Partial<PlanPricingConfig>,
+): Promise<BillingSummary> {
+  const pricing: Partial<PlanPricingConfig> =
+    typeof pricingOrPlanPriceKz === 'number'
+      ? { planPriceKz: pricingOrPlanPriceKz }
+      : pricingOrPlanPriceKz;
   try {
     const [allUsers, entries] = await Promise.all([
       listAllUsers(),
@@ -605,10 +615,11 @@ export async function getBillingSummary(planPriceKz: number): Promise<BillingSum
 
     const clientUsers = allUsers.filter((u) => u.role !== 'admin');
     const approvedCount = clientUsers.filter((u) => u.approvalStatus === 'aprovado').length;
-    const pendingCount = clientUsers.filter((u) => u.approvalStatus === 'pendente').length;
+    const pendingPotential = computePendingBillingPotential(clientUsers, pricing);
+    const pendingCount = pendingPotential.pendingCount;
     const activePoolCount = approvedCount + pendingCount;
     const totalUsersCount = activePoolCount;
-    const pendingPotentialKz = pendingCount * Math.max(0, Math.round(planPriceKz));
+    const pendingPotentialKz = pendingPotential.totalKz;
     const conversionRate =
       totalUsersCount > 0 ? Math.round((approvedCount / totalUsersCount) * 100) : 0;
 

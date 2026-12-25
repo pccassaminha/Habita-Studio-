@@ -230,6 +230,79 @@ export function getPlanPriceForTier(
   return Number.isFinite(p) && p >= 0 ? Math.round(p) : PLAN_DEFAULTS.vitalicioPriceKz;
 }
 
+export interface PendingBillingPotentialSummary {
+  pendingCount: number;
+  totalKz: number;
+  monthlyCount: number;
+  monthlyKz: number;
+  lifetimeCount: number;
+  lifetimeKz: number;
+}
+
+export function resolvePendingPlanTier(user: {
+  requestedPlanTier?: unknown;
+  planTier?: unknown;
+  approvalStatus?: string | null;
+}): PlanTier {
+  if (isValidPlanTier(user.requestedPlanTier)) return user.requestedPlanTier;
+  if (isValidPlanTier(user.planTier)) return user.planTier;
+  return resolveEffectivePlanTier(null, user.approvalStatus ?? 'pendente');
+}
+
+export function computePendingBillingPotential(
+  users: ReadonlyArray<{
+    role?: string | null;
+    approvalStatus?: string | null;
+    requestedPlanTier?: unknown;
+    planTier?: unknown;
+  }>,
+  pricing: Partial<PlanPricingConfig> = {},
+): PendingBillingPotentialSummary {
+  let pendingCount = 0;
+  let totalKz = 0;
+  let monthlyCount = 0;
+  let monthlyKz = 0;
+  let lifetimeCount = 0;
+  let lifetimeKz = 0;
+
+  for (const user of users) {
+    if (user.role === 'admin') continue;
+    if (user.approvalStatus !== 'pendente') continue;
+    const tier = resolvePendingPlanTier(user);
+    const priceKz = getPlanPriceForTier(tier, pricing);
+    pendingCount += 1;
+    totalKz += priceKz;
+    if (tier === 'vitalicio_3500') {
+      lifetimeCount += 1;
+      lifetimeKz += priceKz;
+    } else {
+      monthlyCount += 1;
+      monthlyKz += priceKz;
+    }
+  }
+
+  return {
+    pendingCount,
+    totalKz,
+    monthlyCount,
+    monthlyKz,
+    lifetimeCount,
+    lifetimeKz,
+  };
+}
+
+export function formatPendingPotentialBreakdown(summary: PendingBillingPotentialSummary): string {
+  if (summary.pendingCount === 0) return 'Nenhum cliente na fila';
+  const base =
+    summary.pendingCount === 1
+      ? '1 cliente na fila'
+      : `${summary.pendingCount} clientes na fila`;
+  const parts: string[] = [];
+  if (summary.monthlyCount > 0) parts.push(`${summary.monthlyCount} Mensal`);
+  if (summary.lifetimeCount > 0) parts.push(`${summary.lifetimeCount} Vitalício`);
+  return parts.length > 0 ? `${base} · ${parts.join(', ')}` : base;
+}
+
 export interface DownloadQuotaStatus {
   planTier: PlanTier;
   isAdmin: boolean;

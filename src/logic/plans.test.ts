@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   PLAN_DEFAULTS,
   buildDownloadPlantKey,
+  computePendingBillingPotential,
   computePlanExpiresAtIso,
+  formatPendingPotentialBreakdown,
   getDownloadQuotaStatus,
   getPlanDisplayMeta,
   getPlanPriceForTier,
@@ -11,6 +13,7 @@ import {
   isPlanExpired,
   isValidPlanTier,
   resolveEffectivePlanTier,
+  resolvePendingPlanTier,
 } from './plans.ts';
 
 test('plan tier validation and legacy grandfathering defaults', () => {
@@ -215,4 +218,49 @@ test('monthly plan caps downloads at 3 distinct plants while allowing re-downloa
   assert.equal(qAdmin.canDownload, true);
   assert.equal(qAdmin.isUnlimited, true);
 });
+
+test('computePendingBillingPotential sums each pending client by their selected plan price instead of lifetime flat rate', () => {
+  const pricing = { planPriceKz: 3500, monthlyPlanPriceKz: 1500 };
+
+  // 3 pending clients on Monthly plan (1.500 Kz each) -> 4.500 Kz (NOT 10.500 Kz)
+  const threeMonthly = computePendingBillingPotential(
+    [
+      { role: 'user', approvalStatus: 'pendente', requestedPlanTier: 'mensal_1000', planTier: 'mensal_1000' },
+      { role: 'user', approvalStatus: 'pendente', requestedPlanTier: 'mensal_1000', planTier: 'mensal_1000' },
+      { role: 'user', approvalStatus: 'pendente', requestedPlanTier: null, planTier: 'mensal_1000' },
+      { role: 'user', approvalStatus: 'aprovado', requestedPlanTier: 'vitalicio_3500', planTier: 'vitalicio_3500' },
+      { role: 'user', approvalStatus: 'arquivado', requestedPlanTier: 'vitalicio_3500', planTier: 'vitalicio_3500' },
+      { role: 'admin', approvalStatus: 'pendente', requestedPlanTier: 'vitalicio_3500', planTier: 'vitalicio_3500' },
+    ],
+    pricing,
+  );
+  assert.equal(threeMonthly.pendingCount, 3);
+  assert.equal(threeMonthly.totalKz, 4500);
+  assert.equal(threeMonthly.monthlyCount, 3);
+  assert.equal(threeMonthly.monthlyKz, 4500);
+  assert.equal(threeMonthly.lifetimeCount, 0);
+  assert.equal(formatPendingPotentialBreakdown(threeMonthly), '3 clientes na fila · 3 Mensal');
+
+  // Mixed queue: 2 Monthly (1.500) + 1 Lifetime (3.500) = 6.500 Kz
+  const mixed = computePendingBillingPotential(
+    [
+      { role: 'user', approvalStatus: 'pendente', requestedPlanTier: 'mensal_1000' },
+      { role: 'user', approvalStatus: 'pendente', requestedPlanTier: null, planTier: null },
+      { role: 'user', approvalStatus: 'pendente', requestedPlanTier: 'vitalicio_3500' },
+    ],
+    pricing,
+  );
+  assert.equal(mixed.pendingCount, 3);
+  assert.equal(mixed.totalKz, 6500);
+  assert.equal(mixed.monthlyCount, 2);
+  assert.equal(mixed.lifetimeCount, 1);
+  assert.equal(formatPendingPotentialBreakdown(mixed), '3 clientes na fila · 2 Mensal, 1 Vitalício');
+
+  assert.equal(resolvePendingPlanTier({ requestedPlanTier: null, planTier: null }), 'mensal_1000');
+  assert.equal(
+    resolvePendingPlanTier({ requestedPlanTier: 'vitalicio_3500', planTier: 'mensal_1000' }),
+    'vitalicio_3500',
+  );
+});
+
 

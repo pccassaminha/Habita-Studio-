@@ -671,7 +671,10 @@ function registerRoutes() {
       const [userRows, totalProjects, billingSummary, pwaMetrics] = await Promise.all([
         listAllUsers(),
         countAllProjects(),
-        getBillingSummary(settings.planPriceKz),
+        getBillingSummary({
+          planPriceKz: settings.planPriceKz,
+          monthlyPlanPriceKz: settings.monthlyPlanPriceKz,
+        }),
         getAdminPwaMetrics(),
       ]);
       res.json({
@@ -710,7 +713,10 @@ function registerRoutes() {
         return;
       }
       const settings = await getPaymentSettings();
-      const billingSummary = await getBillingSummary(settings.planPriceKz);
+      const billingSummary = await getBillingSummary({
+        planPriceKz: settings.planPriceKz,
+        monthlyPlanPriceKz: settings.monthlyPlanPriceKz,
+      });
       res.json({ billingSummary, planPriceKz: settings.planPriceKz });
     } catch (error: unknown) {
       console.error('GET /api/admin/billing-summary failed:', error);

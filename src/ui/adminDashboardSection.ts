@@ -13,7 +13,7 @@ import {
   type PaymentMethod,
   type PaymentSettings,
 } from '../logic/paymentSettings.ts';
-import { getPlanPriceForTier, type PlanTier } from '../logic/plans.ts';
+import { getPlanPriceForTier, resolvePendingPlanTier, type PlanTier } from '../logic/plans.ts';
 
 export interface DashboardPendingUser extends AdminAlertCandidate {
   id: number;
@@ -806,8 +806,7 @@ export function renderAdminDashboardSection(params: RenderAdminDashboardParams):
         paymentReference: u.paymentReference,
         paymentConfirmedAt: u.paymentConfirmedAt,
       });
-      const reqTier: PlanTier =
-        u.requestedPlanTier === 'mensal_1000' ? 'mensal_1000' : 'vitalicio_3500';
+      const reqTier: PlanTier = resolvePendingPlanTier(u);
       const reqPrice = getPlanPriceForTier(reqTier, params.paymentSettings);
       const planShort = reqTier === 'mensal_1000' ? 'Mensal' : 'Vitalício';
 

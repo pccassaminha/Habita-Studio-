@@ -2098,7 +2098,10 @@ export class HabitaUI {
       this.refreshAdminView();
       try {
         const { computeAdminBillingSummary } = await this.getFirestoreLib();
-        const data = await computeAdminBillingSummary(this.paymentSettings.planPriceKz);
+        const data = await computeAdminBillingSummary({
+          planPriceKz: this.paymentSettings.planPriceKz,
+          monthlyPlanPriceKz: this.paymentSettings.monthlyPlanPriceKz,
+        });
         this.billingSummary = data.billingSummary;
         this.paymentSettings.planPriceKz = data.planPriceKz;
         this.adminBillingLoaded = true;

@@ -25,6 +25,8 @@ import {
   type DownloadFormat,
 } from '../logic/downloadHistory.ts';
 import {
+  computePendingBillingPotential,
+  formatPendingPotentialBreakdown,
   formatShortPlanDate,
   getPlanPriceForTier,
   getPlanQuotaStatus,
@@ -921,6 +923,17 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     topControls.append(subTitle, periodToggle);
     container.append(topControls);
 
+    const livePendingSummary =
+      currentState.users.length > 0
+        ? computePendingBillingPotential(currentState.users, currentState.paymentSettings)
+        : null;
+    const pendingPotentialKz = livePendingSummary
+      ? livePendingSummary.totalKz
+      : b.pendingPotentialKz;
+    const pendingHint = livePendingSummary
+      ? formatPendingPotentialBreakdown(livePendingSummary)
+      : `${b.pendingCount} cliente(s) na fila`;
+
     // KPI Cards
     const kpiGrid = document.createElement('div');
     kpiGrid.className = 'grid gap-4 sm:grid-cols-2 lg:grid-cols-4';
@@ -933,9 +946,9 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       },
       {
         label: 'Pendente a Receber',
-        value: formatKwanza(b.pendingPotentialKz),
+        value: formatKwanza(pendingPotentialKz),
         accent: 'text-[#9A5A16]',
-        hint: `${b.pendingCount} cliente(s) na fila`,
+        hint: pendingHint,
       },
       {
         label: 'Clientes Pagos / Ativos',
@@ -3280,13 +3293,20 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
         renderTabLoading(container, 'Carregando painel executivo...');
       } else {
+        const liveDashboardPending = computePendingBillingPotential(
+          clientUsers,
+          currentState.paymentSettings,
+        );
         renderAdminDashboardSection({
           container,
           entries: currentState.billingSummary.entries ?? [],
           users: clientUsers,
           freshPendingUsers: pendingUsers,
           expiredPendingUsers: awaitingPaymentUsers,
-          pendingPotentialKz: currentState.billingSummary.pendingPotentialKz,
+          pendingPotentialKz:
+            clientUsers.length > 0
+              ? liveDashboardPending.totalKz
+              : currentState.billingSummary.pendingPotentialKz,
           totalProjects: currentState.totalProjects,
           paymentSettings: currentState.paymentSettings,
           range: dashboardRange,
