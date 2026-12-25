@@ -1062,7 +1062,9 @@ export async function listAdminBootstrap(): Promise<{
       role: p.role,
     }));
 
-    const pwaInstalledCount = profiles.filter((p) => p.pwaInstalled).length;
+    const pwaInstalledCount = profiles.filter(
+      (p) => p.role !== 'admin' && p.pwaInstalled,
+    ).length;
     return {
       users,
       totalProjects: 0,
@@ -1445,10 +1447,12 @@ export async function computeAdminPwaMetrics(): Promise<AdminPwaMetrics> {
     ]);
 
     const userLookup = new Map<string, FirestoreUserProfile>();
-    const pwaUsers: AdminPwaUserRow[] = usersSnap.docs.map((docSnap) => {
+    const pwaUsers: AdminPwaUserRow[] = [];
+    for (const docSnap of usersSnap.docs) {
       const p = mapUserDoc(docSnap.id, docSnap.data());
       userLookup.set(docSnap.id, p);
-      return {
+      if (p.role === 'admin' || (p.approvalStatus !== 'aprovado' && !p.pwaInstalled)) continue;
+      pwaUsers.push({
         id: p.id,
         email: p.email,
         displayName: p.displayName,
@@ -1460,8 +1464,8 @@ export async function computeAdminPwaMetrics(): Promise<AdminPwaMetrics> {
         pwaInstalledAt: p.pwaInstalledAt,
         pwaLastSeenAt: p.pwaLastSeenAt,
         pwaNotificationsEnabled: p.pwaNotificationsEnabled,
-      };
-    });
+      });
+    }
 
     const installedUsers = pwaUsers.filter((u) => u.pwaInstalled);
     const byPlatform = {
@@ -1478,20 +1482,28 @@ export async function computeAdminPwaMetrics(): Promise<AdminPwaMetrics> {
       else byPlatform.desconhecido += 1;
     }
 
-    const recentEvents: AdminPwaEventRow[] = eventsSnap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      const ownerUid = String(d.userId ?? '');
-      const u = userLookup.get(ownerUid);
-      return {
-        id: numericIdFromDocId(docSnap.id),
-        userId: u?.id ?? numericIdFromDocId(sanitizeEventId(ownerUid || docSnap.id)),
-        userName: u?.displayName || u?.email || 'Usuário',
-        userEmail: u?.email || '',
-        eventType: clampString(d.eventType, 40),
-        platform: clampString(d.platform, 40),
-        createdAt: timestampToIso(d.createdAt),
-      };
-    });
+    const recentEvents: AdminPwaEventRow[] = eventsSnap.docs
+      .filter((docSnap) => {
+        const ownerUid = String(docSnap.data().userId ?? '');
+        const u = userLookup.get(ownerUid);
+        return Boolean(
+          u && u.role !== 'admin' && (u.approvalStatus === 'aprovado' || u.pwaInstalled),
+        );
+      })
+      .map((docSnap) => {
+        const d = docSnap.data();
+        const ownerUid = String(d.userId ?? '');
+        const u = userLookup.get(ownerUid);
+        return {
+          id: numericIdFromDocId(docSnap.id),
+          userId: u?.id ?? numericIdFromDocId(sanitizeEventId(ownerUid || docSnap.id)),
+          userName: u?.displayName || u?.email || 'Utilizador',
+          userEmail: u?.email || '',
+          eventType: clampString(d.eventType, 40),
+          platform: clampString(d.platform, 40),
+          createdAt: timestampToIso(d.createdAt),
+        };
+      });
 
     const totalUsers = pwaUsers.length;
     const installedCount = installedUsers.length;

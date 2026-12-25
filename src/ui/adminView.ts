@@ -2621,7 +2621,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         {
           label: 'Total de Utilizadores',
           value: String(m.totalUsers),
-          hint: `${m.notificationsEnabledCount} com notificações ativas`,
+          hint: `Aprovados ou com app instalado · ${m.notificationsEnabledCount} c/ notif.`,
           accent: 'text-[#1D232A]',
         },
         {
@@ -2683,7 +2683,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       const lhTitle = document.createElement('div');
       lhTitle.innerHTML = `
         <h3 class="font-display text-base font-bold text-[#1D232A]">Estado por Utilizador</h3>
-        <p class="text-xs text-[#606B76]">Bolinha verde = instalado · Bolinha vermelha = ainda não instalado.</p>
+        <p class="text-xs text-[#606B76]">Inclui aprovados e quem instalou o app (mesmo ainda pendente) · Verde = instalado · Vermelho = não instalado.</p>
       `;
 
       const filterBar = document.createElement('div');
@@ -2737,9 +2737,20 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
           const info = document.createElement('div');
           info.className = 'min-w-0 space-y-0.5';
+          const nameRow = document.createElement('div');
+          nameRow.className = 'flex flex-wrap items-center gap-2';
           const name = document.createElement('div');
           name.className = 'text-sm font-semibold text-[#1D232A] truncate';
           name.textContent = u.displayName || u.email;
+          nameRow.append(name);
+          if (u.approvalStatus !== 'aprovado') {
+            const stTag = document.createElement('span');
+            stTag.className =
+              'rounded border border-[#E7CFAF] bg-[#FFF8EB] px-1.5 py-0.5 text-[10px] font-semibold text-[#9A5A16] whitespace-nowrap';
+            stTag.textContent =
+              u.approvalStatus === 'arquivado' ? 'Arquivado · Instalou' : 'Pendente · Instalou';
+            nameRow.append(stTag);
+          }
           const contact = document.createElement('div');
           contact.className = 'text-xs text-[#606B76] truncate';
           contact.textContent = u.phone ? `${u.email} · ${u.phone}` : u.email;
@@ -2749,7 +2760,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           const instDate = u.pwaInstalledAt ? formatTimestamp(u.pwaInstalledAt) : '—';
           const lastSeen = u.pwaLastSeenAt ? formatTimestamp(u.pwaLastSeenAt) : '—';
           meta.textContent = `${stateTxt} · ${platformLabel(u.pwaPlatform)} · Instalação: ${instDate} · Último acesso: ${lastSeen}`;
-          info.append(name, contact, meta);
+          info.append(nameRow, contact, meta);
           left.append(dot, info);
 
           const right = document.createElement('div');
