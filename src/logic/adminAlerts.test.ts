@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildApprovedWelcomeWhatsApp,
   buildPaymentPageUrl,
   buildPendingPaymentRecoveryEmail,
   buildPendingPaymentRecoveryWhatsApp,
@@ -162,6 +163,36 @@ test('buildPendingPaymentRecoveryWhatsApp generates wa.me link with payment URL,
   });
   assert.equal(noPhone.whatsappUrl, '');
 });
+
+test('buildApprovedWelcomeWhatsApp generates organized liberation message with direct app link', () => {
+  const life = buildApprovedWelcomeWhatsApp({
+    user: {
+      ...baseUser,
+      approvalStatus: 'aprovado',
+      planTier: 'vitalicio_3500',
+    },
+    origin: 'https://habita.ao',
+  });
+  assert.ok(life.whatsappUrl.startsWith('https://wa.me/244923456789?text='));
+  assert.match(life.message, /CONTA LIBERADA/);
+  assert.match(life.message, /\*Maria\*/);
+  assert.match(life.message, /Plano Vitalício/);
+  assert.match(life.message, /https:\/\/habita\.ao\//);
+  assert.match(life.message, /cliente@exemplo\.com/);
+
+  const monthly = buildApprovedWelcomeWhatsApp({
+    user: {
+      ...baseUser,
+      approvalStatus: 'aprovado',
+      planTier: 'mensal_1000',
+      planExpiresAt: '2027-01-24T00:00:00.000Z',
+    },
+    origin: 'https://habita.ao',
+  });
+  assert.match(monthly.message, /Plano Mensal/);
+  assert.match(monthly.message, /24\/01\/2027/);
+});
+
 
 
 

@@ -519,7 +519,35 @@ export async function ensureMyUserProfile(): Promise<FirestoreUserProfile> {
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      return mapUserDoc(uid, snap.data());
+      const existingData = snap.data();
+      if (
+        isCurrentUserBootstrappedAdmin() &&
+        (existingData.role !== 'admin' ||
+          existingData.approvalStatus !== 'aprovado' ||
+          existingData.profileCompleted !== true ||
+          existingData.planTier !== 'vitalicio_3500')
+      ) {
+        const repairPayload = {
+          role: 'admin' as const,
+          approvalStatus: 'aprovado' as const,
+          profileCompleted: true,
+          planTier: 'vitalicio_3500' as const,
+          updatedAt: serverTimestamp(),
+        };
+        try {
+          await updateDoc(ref, repairPayload);
+          return mapUserDoc(uid, { ...existingData, ...repairPayload });
+        } catch {
+          return mapUserDoc(uid, {
+            ...existingData,
+            role: 'admin',
+            approvalStatus: 'aprovado',
+            profileCompleted: true,
+            planTier: 'vitalicio_3500',
+          });
+        }
+      }
+      return mapUserDoc(uid, existingData);
     }
 
     const bootstrappedAdmin = isCurrentUserBootstrappedAdmin();
@@ -1086,6 +1114,67 @@ export function subscribePendingUsers(
   );
 }
 
+export function subscribeMyUserProfile(
+  onUpdate: (profile: FirestoreUserProfile) => void,
+  onError?: (error: unknown) => void,
+): () => void {
+  const user = auth.currentUser;
+  if (!user) return () => {};
+  const path = `users/${user.uid}`;
+  return onSnapshot(
+    doc(db, 'users', user.uid),
+    (snap) => {
+      if (!snap.exists()) return;
+      onUpdate(mapUserDoc(snap.id, snap.data()));
+    },
+    (error) => {
+      console.warn('subscribeMyUserProfile failed:', error instanceof Error ? error.message : String(error), path);
+      onError?.(error);
+    },
+  );
+}
+
+function billingEntryDedupeKey(
+  ownerUid: string,
+  amountKz: number,
+  source: string,
+  notes: string,
+): string {
+  return `${ownerUid}|${Math.max(0, Math.round(amountKz))}|${source.trim()}|${notes.trim()}`;
+}
+
+export async function deduplicateAdminBillingEntries(): Promise<{ removed: number }> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'billing_entries'), orderBy('paidAt', 'desc'), limit(250)),
+    );
+    const seen = new Set<string>();
+    const duplicateDocIds: string[] = [];
+
+    for (const docSnap of snap.docs) {
+      const d = docSnap.data();
+      const key = billingEntryDedupeKey(
+        String(d.userId ?? ''),
+        Number(d.amountKz) || 0,
+        clampString(d.source, 64),
+        clampString(d.notes, 300),
+      );
+      if (seen.has(key)) {
+        duplicateDocIds.push(docSnap.id);
+      } else {
+        seen.add(key);
+      }
+    }
+
+    await Promise.all(
+      duplicateDocIds.map((docId) => deleteDoc(doc(db, 'billing_entries', docId))),
+    );
+    return { removed: duplicateDocIds.length };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'billing_entries');
+  }
+}
+
 export async function toggleAdminUserApproval(
   userId: number,
   nextStatus: 'pendente' | 'aprovado' | 'arquivado',
@@ -1115,20 +1204,50 @@ export async function toggleAdminUserApproval(
     }
 
     await updateDoc(doc(db, 'users', uid), updateData);
+
+    if (nextStatus === 'pendente' || nextStatus === 'arquivado') {
+      const existingSnap = await getDocs(
+        query(collection(db, 'billing_entries'), where('userId', '==', uid), limit(50)),
+      );
+      const toReverse = existingSnap.docs.filter(
+        (docSnap) => String(docSnap.data().source ?? '') === 'aprovacao_admin',
+      );
+      if (toReverse.length > 0) {
+        await Promise.all(
+          toReverse.map((docSnap) => deleteDoc(doc(db, 'billing_entries', docSnap.id))),
+        );
+      }
+      return;
+    }
+
     if (nextStatus === 'aprovado' && billing && Number.isFinite(billing.amountKz)) {
+      const amountKz = Math.max(0, Math.min(50_000_000, Math.round(billing.amountKz ?? 0)));
       const planNote =
         chosenTier === 'mensal_1000'
           ? 'Aprovação · Plano Mensal (1 mês)'
           : 'Aprovação · Plano Vitalício (Ilimitado)';
-      await addDoc(collection(db, 'billing_entries'), {
-        userId: uid,
-        amountKz: Math.max(0, Math.min(50_000_000, Math.round(billing.amountKz ?? 0))),
-        paymentMethod: billing.paymentMethod ?? 'multicaixa_express',
-        source: 'aprovacao_admin',
-        notes: planNote,
-        paidAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
+      const existingSnap = await getDocs(
+        query(collection(db, 'billing_entries'), where('userId', '==', uid), limit(50)),
+      );
+      const alreadyExists = existingSnap.docs.some((docSnap) => {
+        const d = docSnap.data();
+        return (
+          String(d.source ?? '') === 'aprovacao_admin' &&
+          Math.max(0, Math.round(Number(d.amountKz) || 0)) === amountKz &&
+          clampString(d.notes, 300).trim() === planNote
+        );
       });
+      if (!alreadyExists) {
+        await addDoc(collection(db, 'billing_entries'), {
+          userId: uid,
+          amountKz,
+          paymentMethod: billing.paymentMethod ?? 'multicaixa_express',
+          source: 'aprovacao_admin',
+          notes: planNote,
+          paidAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+        });
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1216,6 +1335,8 @@ export async function computeAdminBillingSummary(
 
     let totalBilledKz = 0;
     let currentMonthBilledKz = 0;
+    let duplicateCount = 0;
+    const seenKeys = new Set<string>();
     const byMethod = {
       multicaixa_express: 0,
       transferencia_iban: 0,
@@ -1231,6 +1352,15 @@ export async function computeAdminBillingSummary(
       const paidAtIso = timestampToIso(d.paidAt);
       const paidDate = new Date(paidAtIso);
       const method = String(d.paymentMethod ?? 'outro');
+      const source = clampString(d.source, 64);
+      const notes = clampString(d.notes, 300);
+      const dedupeKey = billingEntryDedupeKey(ownerUid, amountKz, source, notes);
+
+      if (seenKeys.has(dedupeKey)) {
+        duplicateCount += 1;
+      } else {
+        seenKeys.add(dedupeKey);
+      }
 
       totalBilledKz += amountKz;
       if (paidDate.getFullYear() === currentYear && paidDate.getMonth() === currentMonth) {
@@ -1249,8 +1379,8 @@ export async function computeAdminBillingSummary(
         userPhone: u?.phone || '',
         amountKz,
         paymentMethod: method,
-        source: clampString(d.source, 64),
-        notes: clampString(d.notes, 300),
+        source,
+        notes,
         paidAt: paidAtIso,
       };
     });
@@ -1273,6 +1403,7 @@ export async function computeAdminBillingSummary(
         pendingCount,
         totalUsersCount,
         conversionRate,
+        duplicateCount,
         byMethod,
         entries,
       },

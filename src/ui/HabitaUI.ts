@@ -241,6 +241,9 @@ export class HabitaUI {
   private lastSavedPaymentIntentKey: string | null = null;
   private downloadedPlantKeys = new Set<string>();
   private downloadedPlantKeysLoaded = false;
+  private myProfileUnsub: (() => void) | null = null;
+  private installPopupShownThisSession = false;
+  private installPopupEl: HTMLElement | null = null;
 
   private managedUsers: AdminUserRow[] = [];
   private billingSummary: AdminBillingSummary | null = null;
@@ -673,11 +676,17 @@ export class HabitaUI {
     this.setPortal('payments');
   }
 
+  private isVerifiedBootstrappedAdmin(): boolean {
+    const email = (this.googleUser?.email ?? '').trim().toLowerCase();
+    return email === 'grupocassaminha@gmail.com' && this.googleUser?.emailVerified === true;
+  }
+
   private getAccessGate(): AccessGate {
     const quota = this.getMyQuotaStatus();
+    const effectiveRole = this.isVerifiedBootstrappedAdmin() ? 'admin' : this.serverRole;
     return deriveAccessGate({
       isSignedIn: this.isSignedIn(),
-      role: this.serverRole,
+      role: effectiveRole,
       approvalStatus: this.serverApprovalStatus,
       displayName: this.serverDisplayName || this.emailUser?.displayName || this.googleUser?.displayName || '',
       phone: this.serverPhone || this.emailUser?.phone || '',
@@ -755,6 +764,13 @@ export class HabitaUI {
   private resetServerProfileState() {
     this.stopPaymentApprovalPolling();
     this.stopAdminPendingMonitor();
+    if (this.myProfileUnsub) {
+      this.myProfileUnsub();
+      this.myProfileUnsub = null;
+    }
+    this.installPopupEl?.remove();
+    this.installPopupEl = null;
+    this.installPopupShownThisSession = false;
     this.serverRole = 'user';
     this.serverDisplayName = '';
     this.serverPhone = '';
@@ -1302,11 +1318,31 @@ export class HabitaUI {
                     nextStatus === 'aprovado'
                       ? `${user.displayName || user.email} aprovado e lançado no Faturamento!`
                       : nextStatus === 'arquivado'
-                        ? `${user.displayName || user.email} recusado e movido para Arquivados.`
-                        : `Status de ${user.displayName || user.email} atualizado para Pendente.`,
+                        ? `${user.displayName || user.email} recusado e movido para Arquivados (acesso bloqueado e lançamento estornado).`
+                        : `${user.displayName || user.email} voltou para Pendente (acesso bloqueado e lançamento estornado).`,
                   );
                 } catch {
                   this.showToast('Não foi possível atualizar o status no Firestore.');
+                }
+              });
+            });
+          },
+          onDeduplicateBilling: async () => {
+            if (this.getAccessGate() !== 'admin') return;
+            await runLockedAction('admin:dedupe-billing', async () => {
+              await withProcessing('A limpar lançamentos duplicados...', async () => {
+                try {
+                  const { deduplicateAdminBillingEntries } = await this.getFirestoreLib();
+                  const { removed } = await deduplicateAdminBillingEntries();
+                  this.adminBillingLoaded = false;
+                  await this.loadAdminBilling(true);
+                  this.showToast(
+                    removed > 0
+                      ? `${removed} lançamento(s) duplicado(s) removido(s) do Faturamento!`
+                      : 'Nenhum lançamento duplicado encontrado.',
+                  );
+                } catch {
+                  this.showToast('Não foi possível limpar lançamentos duplicados agora.');
                 }
               });
             });
@@ -1694,6 +1730,7 @@ export class HabitaUI {
       this.loadLocalDownloadedPlantKeys();
       void this.loadMyDownloadedPlantKeys();
       void this.loadPaymentSettings();
+      this.startMyProfileLiveListener();
 
       const snap = pwaManager.getSnapshot();
       if (!this.pwaStandaloneSynced && snap.isStandalone) {
@@ -1706,11 +1743,136 @@ export class HabitaUI {
       }
       return { ok: true };
     } catch (err) {
+      if (this.isVerifiedBootstrappedAdmin()) {
+        this.serverRole = 'admin';
+        this.serverApprovalStatus = 'aprovado';
+        this.serverProfileCompleted = true;
+        this.serverPlanTier = 'vitalicio_3500';
+        void this.loadPaymentSettings();
+        return { ok: true };
+      }
       return {
         ok: false,
         error: err instanceof Error ? err.message : 'Erro ao sincronizar conta com o Firestore.',
       };
     }
+  }
+
+  private startMyProfileLiveListener() {
+    if (this.myProfileUnsub || !this.isSignedIn() || this.isVerifiedBootstrappedAdmin()) return;
+    void this.getFirestoreLib().then(({ subscribeMyUserProfile }) => {
+      if (this.myProfileUnsub || !this.isSignedIn()) return;
+      this.myProfileUnsub = subscribeMyUserProfile((profile) => {
+        const prevStatus = this.serverApprovalStatus;
+        this.serverRole = profile.role;
+        this.serverDisplayName = profile.displayName;
+        this.serverPhone = profile.phone;
+        this.serverProfileCompleted = profile.profileCompleted;
+        this.serverApprovalStatus = profile.approvalStatus;
+        this.serverPlanTier = profile.planTier;
+        this.serverRequestedPlanTier = profile.requestedPlanTier;
+        this.serverPlanExpiresAt = profile.planExpiresAt;
+        this.serverGenerationsUsed = profile.generationsUsed;
+        this.serverSelectedPaymentMethod = profile.selectedPaymentMethod;
+        this.serverPaymentReference = profile.paymentReference ?? '';
+        this.serverPaymentConfirmedAt = profile.paymentConfirmedAt;
+
+        if (
+          this.serverRole !== 'admin' &&
+          prevStatus === 'aprovado' &&
+          profile.approvalStatus !== 'aprovado'
+        ) {
+          this.pdfModalHostEl.innerHTML = '';
+          this.installPopupEl?.remove();
+          this.installPopupEl = null;
+          this.savedProjects = [];
+          this.projectsPanelOpen = false;
+          this.routeByGate();
+          this.showToast(
+            profile.approvalStatus === 'arquivado'
+              ? 'O seu acesso foi suspenso pelo administrador.'
+              : 'O seu acesso voltou para Pendente e aguarda nova aprovação do administrador.',
+          );
+        } else if (prevStatus !== 'aprovado' && profile.approvalStatus === 'aprovado') {
+          this.routeByGate('floorplan');
+          this.showToast('A sua conta foi aprovada! Bem-vindo ao Habita Studio.');
+        }
+      });
+    });
+  }
+
+  private maybeShowDailyInstallPopup() {
+    if (this.installPopupShownThisSession || this.installPopupEl) return;
+    if (this.getAccessGate() !== 'approved') return;
+    const snap = pwaManager.getSnapshot();
+    if (snap.isInstalled || snap.isStandalone) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const key = 'habita_install_prompt_day_v1';
+    try {
+      if (window.localStorage.getItem(key) === today) return;
+    } catch {
+      // Ignore storage errors
+    }
+    this.installPopupShownThisSession = true;
+
+    const backdrop = document.createElement('div');
+    backdrop.className =
+      'fixed inset-0 z-[2147483640] flex items-center justify-center bg-[#1D232A]/55 p-4 pointer-auto';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('aria-label', 'Instalar o aplicativo Habita Studio');
+
+    const card = document.createElement('div');
+    card.className =
+      'w-full max-w-sm rounded-2xl border border-[#DED9CF] bg-white p-6 shadow-2xl space-y-4 text-center';
+    card.innerHTML = `
+      <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#165B68] text-white font-display text-lg font-bold shadow-sm">H</div>
+      <div class="space-y-1.5">
+        <h2 class="font-display text-lg font-bold text-[#1D232A]">Instalar o aplicativo Habita Studio?</h2>
+        <p class="text-xs leading-relaxed text-[#55606B]">
+          Adicione o Habita Studio ao seu ecrã inicial para abrir as suas plantas 2D, maquetes 3D e circuitos elétricos muito mais rápido.
+        </p>
+      </div>
+    `;
+
+    const actions = document.createElement('div');
+    actions.className = 'flex flex-col gap-2 pt-1';
+
+    const installBtn = document.createElement('button');
+    installBtn.type = 'button';
+    installBtn.className =
+      'min-h-[44px] w-full rounded-xl bg-[#165B68] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0F434D] normal-case';
+    installBtn.textContent = 'Instalar agora';
+    installBtn.addEventListener('click', () => {
+      backdrop.remove();
+      this.installPopupEl = null;
+      this.setPortal('user', 'account');
+      window.setTimeout(() => {
+        const target = this.accountViewEl.querySelector('[data-pwa-install-card]');
+        target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 100);
+    });
+
+    const laterBtn = document.createElement('button');
+    laterBtn.type = 'button';
+    laterBtn.className =
+      'min-h-[40px] w-full rounded-xl border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#55606B] hover:bg-[#F2EFE8] normal-case';
+    laterBtn.textContent = 'Agora não';
+    laterBtn.addEventListener('click', () => {
+      try {
+        window.localStorage.setItem(key, today);
+      } catch {
+        // Ignore storage errors
+      }
+      backdrop.remove();
+      this.installPopupEl = null;
+    });
+
+    actions.append(installBtn, laterBtn);
+    card.append(actions);
+    backdrop.append(card);
+    this.installPopupEl = backdrop;
+    document.body.append(backdrop);
   }
 
   private async loadAdminBootstrap(force = false) {
@@ -1997,7 +2159,9 @@ export class HabitaUI {
         }
         this.routeByGate('floorplan');
         const gate = this.getAccessGate();
-        if (gate === 'needs_profile') {
+        if (gate === 'admin') {
+          this.showToast(`Super Admin conectado (${result.user.email ?? 'grupocassaminha@gmail.com'}).`);
+        } else if (gate === 'needs_profile') {
           this.showToast('Complete seu nome completo e telefone para continuar.');
         } else if (gate === 'pending_payment') {
           this.showToast('Conta conectada! Escolha o seu plano para liberar o estúdio.');
@@ -2298,6 +2462,9 @@ export class HabitaUI {
     this.floorplanScrollTop?.setEnabled(showFloorplan);
     this.driveView?.element.classList.toggle('hidden', !(isUser && this.userSubTab === 'drive'));
     this.accountViewEl.classList.toggle('hidden', !(isUser && this.userSubTab === 'account'));
+    if (isUser && gate === 'approved') {
+      window.setTimeout(() => this.maybeShowDailyInstallPopup(), 650);
+    }
   }
 
   private bindVirtualJoystick() {

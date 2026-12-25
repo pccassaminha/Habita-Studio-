@@ -374,7 +374,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
               </h1>
 
               <p class="text-[13px] sm:text-[15px] leading-relaxed text-[#E4EBF2]">
-                <strong class="font-semibold text-white">Esqueça pacotes de PDFs fixos que não servem no seu terreno.</strong> Escolha entre <strong class="font-semibold text-white">${DEFAULT_PROJECT_TEMPLATES.length} projetos prontos (T0 a T4, anexos, lojas e mais)</strong> ou personalize tudo: <strong class="font-semibold text-white">medidas exatas do lote, sala aberta ou corredor, varanda, garagem, até 10 pisos</strong>, estilos <strong class="font-semibold text-white">África do Sul, Brasil, Dubai, Americano e Europeu</strong> e <strong class="font-semibold text-white">PDF A3 oficial com o seu nome</strong>.
+                <strong class="font-semibold text-white">Esqueça pacotes de PDFs fixos que não servem no seu terreno.</strong> Escolha entre <strong class="font-semibold text-white">${DEFAULT_PROJECT_TEMPLATES.length} projetos prontos (T0 a T4, anexos, mansões, lojas e mais)</strong> ou personalize tudo: <strong class="font-semibold text-white">medidas exatas do lote, até 10 pisos</strong>, <strong class="font-semibold text-white">planta e circuitos elétricos incluídos</strong> (pontos de luz, tomadas e quadro de cargas) e <strong class="font-semibold text-white">PDF A3 oficial com o seu nome</strong>.
               </p>
 
               ${
@@ -552,9 +552,9 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
               </div>
               <div class="space-y-1.5">
                 <div class="font-mono-tech text-xs font-semibold text-[#165B68]">03.</div>
-                <h2 class="font-display text-base font-bold text-[#1D232A]">Baixe o PDF A3 e salve no Google Drive</h2>
+                <h2 class="font-display text-base font-bold text-[#1D232A]">Baixe o PDF A3 completo (com elétrico)</h2>
                 <p class="text-sm leading-relaxed text-[#55606B]">
-                  Exporte a planta técnica oficial em A3 limpa com o seu nome e guarde todos os seus projetos direto na sua pasta pessoal.
+                  Exporte a planta técnica oficial em A3 com arquitetura, locação elétrica e quadro de circuitos e cargas — pronta para construir e salvar no Google Drive.
                 </p>
               </div>
             </div>
@@ -596,7 +596,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
                   <ul class="space-y-2 text-xs sm:text-sm text-[#4E5A65]">
                     <li>• Válido por 1 mês completo (30 dias de acesso)</li>
                     <li>• Gere ou personalize até <strong>${monthlyPlanLimit} plantas</strong> no período</li>
-                    <li>• Editor 2D, Maquete 3D e Visita Interior</li>
+                    <li>• Editor 2D, Maquete 3D, Visita Interior e <strong>Circuitos Elétricos</strong></li>
                     <li>• Exportação em PDF A3 com o seu nome</li>
                   </ul>
                 </div>
@@ -643,7 +643,7 @@ export function createHomeView(callbacks: HomeViewCallbacks): {
                     <li>• <strong>Plantas ilimitadas</strong> sem restrição mensal</li>
                     <li>• Acesso vitalício, sem renovação nem mensalidades</li>
                     <li>• +${DEFAULT_PROJECT_TEMPLATES.length} modelos prontos + personalização completa</li>
-                    <li>• PDF A3 limpo, 3D XR, Planta Elétrica e Google Drive</li>
+                    <li>• PDF A3 limpo, 3D XR, <strong>Circuitos Elétricos & Cargas</strong> e Google Drive</li>
                   </ul>
                 </div>
 

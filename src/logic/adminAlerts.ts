@@ -8,7 +8,7 @@ import {
   normalizeWhatsAppDigits,
   type PaymentSettings,
 } from './paymentSettings.ts';
-import { PLAN_DEFAULTS, type PlanTier } from './plans.ts';
+import { PLAN_DEFAULTS, formatShortPlanDate, type PlanTier } from './plans.ts';
 
 export type AdminAlertStage = 'new' | 'overdue_30m' | 'overdue_1h' | 'overdue_2h';
 
@@ -23,6 +23,8 @@ export interface AdminAlertCandidate {
   paymentReference?: string | null;
   paymentConfirmedAt?: string | null;
   createdAt?: string | null;
+  planTier?: string | null;
+  planExpiresAt?: string | null;
   requestedPlanTier?: string | null;
 }
 
@@ -456,6 +458,91 @@ export function buildPendingPaymentRecoveryWhatsApp(params: {
     phone,
     message,
     paymentUrl,
+    whatsappUrl: buildWhatsAppDirectChatUrl(phone, message),
+  };
+}
+
+export interface ApprovedWelcomeWhatsAppPayload {
+  phone: string;
+  message: string;
+  appUrl: string;
+  whatsappUrl: string;
+}
+
+/**
+ * Builds an organized, welcoming WhatsApp message notifying an approved client
+ * that their Habita Studio account is unlocked, with plan summary and direct app link.
+ */
+export function buildApprovedWelcomeWhatsApp(params: {
+  user: AdminAlertCandidate;
+  paymentSettings?: Partial<PaymentSettings> | null;
+  origin?: string;
+}): ApprovedWelcomeWhatsAppPayload {
+  const { user } = params;
+  const phone = String(user.phone ?? '').trim();
+  const settings: PaymentSettings = {
+    ...DEFAULT_PAYMENT_SETTINGS,
+    ...(params.paymentSettings ?? {}),
+  };
+  const monthlyLimit = Math.round(Number(settings.monthlyPlanLimit) || PLAN_DEFAULTS.mensalLimit);
+  const effectiveTier: PlanTier =
+    user.planTier === 'vitalicio_3500'
+      ? 'vitalicio_3500'
+      : user.planTier === 'mensal_1000'
+        ? 'mensal_1000'
+        : user.requestedPlanTier === 'vitalicio_3500'
+          ? 'vitalicio_3500'
+          : 'mensal_1000';
+
+  const fallbackOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://habitastudio.app';
+  const appUrl = (String(params.origin ?? fallbackOrigin).trim().replace(/\/+$/, '') || fallbackOrigin) + '/';
+
+  const rawName = String(user.displayName ?? '').trim();
+  const firstName = rawName ? rawName.split(/\s+/)[0] : '';
+  const greeting = firstName ? `Olá, *${firstName}*! 👋` : 'Olá! 👋';
+
+  const planSummary =
+    effectiveTier === 'vitalicio_3500'
+      ? '🌟 *Plano Vitalício* — Acesso completo e ilimitado (sem validade)'
+      : `📅 *Plano Mensal* — Acesso por 30 dias (até ${monthlyLimit} gerações)${
+          user.planExpiresAt ? `\nVálido até: *${formatShortPlanDate(user.planExpiresAt)}*` : ''
+        }`;
+
+  const emailLine = user.email ? `\n📧 Conta: ${user.email}` : '';
+
+  const lines: string[] = [
+    '✅ *CONTA LIBERADA — HABITA STUDIO*',
+    '',
+    greeting,
+    '',
+    'O seu pagamento foi confirmado e o seu acesso já está *100% ativo*! Já pode entrar e começar a criar os seus projetos agora mesmo.',
+    '',
+    '📌 *Resumo do seu acesso:*',
+    planSummary + emailLine,
+    '',
+    '🏠 *O que já está disponível para si:*',
+    '• Editor de Planta Baixa 2D personalizável',
+    '• Maquete 3D interativa e Visita Interior 360°',
+    '• Exportação profissional em PDF A3 oficial',
+    '• Área Meus Projetos e ligação ao Google Drive',
+    '',
+    '🚀 *Aceda agora ao Habita Studio:*',
+    appUrl,
+    '',
+    '_Dica: guarde este link ou instale a app no ecrã inicial para abrir mais rápido._',
+    '',
+    'Qualquer dúvida, estamos por aqui para ajudar. Bom projeto!',
+    '*Equipa Habita Studio*',
+  ];
+
+  const message = lines.join('\n');
+  return {
+    phone,
+    message,
+    appUrl,
     whatsappUrl: buildWhatsAppDirectChatUrl(phone, message),
   };
 }

@@ -31,6 +31,7 @@ import {
 } from '../logic/plans.ts';
 import {
   DEFAULT_ADMIN_ALERT_SETTINGS,
+  buildApprovedWelcomeWhatsApp,
   buildPendingPaymentRecoveryEmail,
   buildPendingPaymentRecoveryWhatsApp,
   buildSmsQuickUrl,
@@ -96,6 +97,7 @@ export interface AdminBillingSummary {
   pendingCount: number;
   totalUsersCount: number;
   conversionRate: number;
+  duplicateCount?: number;
   byMethod: {
     multicaixa_express: number;
     transferencia_iban: number;
@@ -179,6 +181,7 @@ export interface AdminViewCallbacks {
   onEnableDesktopNotifications?: () => Promise<NotificationPermission | 'unsupported'>;
   onTestAdminAlert?: () => Promise<void>;
   onSendSmsReminder?: (user: AdminUserRow) => Promise<void>;
+  onDeduplicateBilling?: () => Promise<void>;
   onSelectTab?: (tab: AdminTab) => void;
   onRefreshData: (activeTab: AdminTab) => Promise<void>;
   onOpenUserArea: () => void;
@@ -280,8 +283,22 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   let draftMonthlyLimit = String(DEFAULT_PAYMENT_SETTINGS.monthlyPlanLimit);
   let draftWhatsapp = DEFAULT_PAYMENT_SETTINGS.whatsappSupportNumber;
   let addMethodMenuOpen = false;
+  let openRowMenuKey: string | null = null;
   let settingsFormError = '';
   let pendingFocusMethodId: string | null = null;
+
+  wrapper.addEventListener('click', () => {
+    if (openRowMenuKey !== null) {
+      openRowMenuKey = null;
+      render();
+    }
+  });
+  wrapper.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && openRowMenuKey !== null) {
+      openRowMenuKey = null;
+      render();
+    }
+  });
 
   let modalMode:
     | 'none'
@@ -888,6 +905,28 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     }
     container.append(kpiGrid);
 
+    const dupCount = b.duplicateCount ?? 0;
+    if (dupCount > 0 && callbacks.onDeduplicateBilling) {
+      const dupBanner = document.createElement('div');
+      dupBanner.className =
+        'rounded-2xl border border-[#E7CFAF] bg-[#FFF8EB] px-4 py-3 flex flex-wrap items-center justify-between gap-3';
+      const dupTxt = document.createElement('div');
+      dupTxt.className = 'text-xs font-medium text-[#7D4912]';
+      dupTxt.textContent = `Foram detetados ${dupCount} lançamento(s) duplicado(s) no Faturamento (mesmo cliente, valor e aprovação).`;
+      const dupBtn = document.createElement('button');
+      dupBtn.type = 'button';
+      dupBtn.className =
+        'min-h-[38px] rounded-lg bg-[#9A5A16] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#7D4912] normal-case whitespace-nowrap';
+      dupBtn.textContent = `Limpar Duplicados (${dupCount})`;
+      dupBtn.addEventListener('click', () => {
+        dupBtn.disabled = true;
+        dupBtn.textContent = 'A limpar...';
+        void callbacks.onDeduplicateBilling?.();
+      });
+      dupBanner.append(dupTxt, dupBtn);
+      container.append(dupBanner);
+    }
+
     const grid = document.createElement('div');
     grid.className = 'grid gap-6 lg:grid-cols-12 items-start';
 
@@ -1188,7 +1227,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         ? 'Confira o talão no WhatsApp. Aprove quem pagou ou recuse quem ainda não efetuou o pagamento.'
         : mode === 'archived'
           ? 'Pedidos recusados por falta de pagamento. Se o cliente pagar depois, confirme o pagamento aqui — ou elimine a transação.'
-          : 'Contas com acesso completo ao Habita Studio. Você pode redefinir senhas de contas por e-mail.';
+          : 'Contas com acesso completo ao Habita Studio. Avise o cliente no WhatsApp ou use o menu de ações (⋮).';
     titleBox.append(h2, p);
 
     const searchInput = document.createElement('input');
@@ -1390,6 +1429,56 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         const btns = document.createElement('div');
         btns.className = 'flex flex-wrap items-center gap-2 shrink-0';
 
+        const createRowActionsMenu = (menuKey: string, items: HTMLElement[]): HTMLElement | null => {
+          if (items.length === 0) return null;
+          const isOpen = openRowMenuKey === menuKey;
+          const wrap = document.createElement('div');
+          wrap.className = 'relative shrink-0';
+
+          const trigger = document.createElement('button');
+          trigger.type = 'button';
+          trigger.setAttribute('aria-label', 'Mais ações');
+          trigger.setAttribute('aria-haspopup', 'menu');
+          trigger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+          trigger.title = 'Mais ações';
+          trigger.className = isOpen
+            ? 'inline-flex h-[44px] w-[44px] items-center justify-center rounded-lg border border-[#165B68] bg-[#EEF6F8] text-[#165B68] transition-colors'
+            : 'inline-flex h-[44px] w-[44px] items-center justify-center rounded-lg border border-[#D4CFC4] bg-white text-[#47535E] hover:bg-[#EFECE3] hover:text-[#1D232A] transition-colors';
+          trigger.innerHTML =
+            '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>';
+          trigger.addEventListener('click', (e) => {
+            e.stopPropagation();
+            openRowMenuKey = isOpen ? null : menuKey;
+            render();
+          });
+          wrap.append(trigger);
+
+          if (isOpen) {
+            const menu = document.createElement('div');
+            menu.setAttribute('role', 'menu');
+            menu.className =
+              'absolute right-0 top-[calc(100%+6px)] z-40 flex min-w-[208px] flex-col gap-0.5 rounded-xl border border-[#DED9CF] bg-white p-1.5 shadow-[0_12px_32px_rgba(29,35,42,0.16)]';
+            menu.addEventListener('click', (e) => {
+              e.stopPropagation();
+            });
+            for (const item of items) {
+              menu.append(item);
+            }
+            wrap.append(menu);
+          }
+
+          return wrap;
+        };
+
+        const closeMenuDeferred = () => {
+          window.setTimeout(() => {
+            if (openRowMenuKey !== null) {
+              openRowMenuKey = null;
+              render();
+            }
+          }, 0);
+        };
+
         if (mode === 'pending') {
           const approveBtn = document.createElement('button');
           approveBtn.type = 'button';
@@ -1397,20 +1486,14 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
             'min-h-[44px] rounded-lg bg-[#14533C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F3F2D] normal-case whitespace-nowrap';
           approveBtn.textContent = 'Aprovar e Faturar';
           approveBtn.addEventListener('click', () => {
+            openRowMenuKey = null;
             targetUser = u;
             modalMode = 'approve_user';
             render();
           });
-
-          const refuseBtn = document.createElement('button');
-          refuseBtn.type = 'button';
-          refuseBtn.className =
-            'min-h-[44px] rounded-lg border border-[#E6C5C2] bg-white px-4 py-2 text-xs font-semibold text-[#B93B32] hover:bg-[#FDF2F2] normal-case whitespace-nowrap';
-          refuseBtn.textContent = 'Recusar';
-          refuseBtn.addEventListener('click', () => {
-            void callbacks.onToggleUserApproval(u, 'arquivado');
-          });
           btns.append(approveBtn);
+
+          const menuItems: HTMLElement[] = [];
 
           if (u.phone) {
             const waRecovery = buildPendingPaymentRecoveryWhatsApp({
@@ -1422,12 +1505,14 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
               waBtn.href = waRecovery.whatsappUrl;
               waBtn.target = '_blank';
               waBtn.rel = 'noopener noreferrer';
+              waBtn.setAttribute('role', 'menuitem');
               waBtn.title = `Abrir WhatsApp com mensagem de recuperação e link de pagamento para ${u.phone}`;
               waBtn.className =
-                'inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#B7DEC5] bg-[#E9F5EE] px-3.5 py-2 text-xs font-semibold text-[#14533C] hover:bg-[#D7ECDF] normal-case whitespace-nowrap';
+                'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#14533C] hover:bg-[#E9F5EE] normal-case whitespace-nowrap';
               waBtn.innerHTML =
-                '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>WhatsApp</span>';
-              btns.append(waBtn);
+                '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>WhatsApp</span>';
+              waBtn.addEventListener('click', closeMenuDeferred);
+              menuItems.push(waBtn);
             }
           }
 
@@ -1440,12 +1525,14 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
             gmailLink.href = recovery.gmailUrl;
             gmailLink.target = '_blank';
             gmailLink.rel = 'noopener noreferrer';
+            gmailLink.setAttribute('role', 'menuitem');
             gmailLink.title = `Abrir Gmail com mensagem padrão e link da página de pagamento para ${u.email}`;
             gmailLink.className =
-              'inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#BFD9DF] bg-[#EEF6F8] px-3.5 py-2 text-xs font-semibold text-[#165B68] hover:bg-[#DCECEF] normal-case whitespace-nowrap';
+              'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#165B68] hover:bg-[#EEF6F8] normal-case whitespace-nowrap';
             gmailLink.innerHTML =
-              '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg><span>Mensagem Gmail</span>';
-            btns.append(gmailLink);
+              '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg><span>Mensagem Gmail</span>';
+            gmailLink.addEventListener('click', closeMenuDeferred);
+            menuItems.push(gmailLink);
           }
 
           if (waitInfo?.isOverdue || currentState.alertSettings?.smsPhone) {
@@ -1455,24 +1542,49 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
             if (currentState.smsConfigured && callbacks.onSendSmsReminder) {
               const smsBtn = document.createElement('button');
               smsBtn.type = 'button';
+              smsBtn.setAttribute('role', 'menuitem');
               smsBtn.className =
-                'min-h-[44px] rounded-lg border border-[#E7CFAF] bg-[#FFF8EB] px-3 py-2 text-xs font-semibold text-[#9A5A16] hover:bg-[#FCEFD8] normal-case whitespace-nowrap';
+                'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#9A5A16] hover:bg-[#FFF8EB] normal-case whitespace-nowrap';
               smsBtn.textContent = 'Lembrar SMS';
               smsBtn.addEventListener('click', () => {
+                openRowMenuKey = null;
                 void callbacks.onSendSmsReminder?.(u);
+                render();
               });
-              btns.append(smsBtn);
+              menuItems.push(smsBtn);
             } else if (quickSms) {
               const smsLink = document.createElement('a');
               smsLink.href = quickSms;
+              smsLink.setAttribute('role', 'menuitem');
               smsLink.className =
-                'inline-flex min-h-[44px] items-center rounded-lg border border-[#E7CFAF] bg-[#FFF8EB] px-3 py-2 text-xs font-semibold text-[#9A5A16] hover:bg-[#FCEFD8] normal-case whitespace-nowrap';
+                'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#9A5A16] hover:bg-[#FFF8EB] normal-case whitespace-nowrap';
               smsLink.textContent = 'SMS rápido';
-              btns.append(smsLink);
+              smsLink.addEventListener('click', closeMenuDeferred);
+              menuItems.push(smsLink);
             }
           }
 
-          btns.append(refuseBtn);
+          if (menuItems.length > 0) {
+            const divider = document.createElement('div');
+            divider.className = 'my-1 border-t border-[#EAE5DA]';
+            menuItems.push(divider);
+          }
+
+          const refuseBtn = document.createElement('button');
+          refuseBtn.type = 'button';
+          refuseBtn.setAttribute('role', 'menuitem');
+          refuseBtn.className =
+            'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#B93B32] hover:bg-[#FDF2F2] normal-case whitespace-nowrap';
+          refuseBtn.innerHTML =
+            '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg><span>Recusar</span>';
+          refuseBtn.addEventListener('click', () => {
+            openRowMenuKey = null;
+            void callbacks.onToggleUserApproval(u, 'arquivado');
+          });
+          menuItems.push(refuseBtn);
+
+          const menuWrap = createRowActionsMenu(`pending:${u.id}`, menuItems);
+          if (menuWrap) btns.append(menuWrap);
         } else if (mode === 'archived') {
           const confirmBtn = document.createElement('button');
           confirmBtn.type = 'button';
@@ -1507,46 +1619,68 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
           btns.append(confirmBtn, restoreBtn, delBtn);
         } else {
+          if (u.phone) {
+            const welcome = buildApprovedWelcomeWhatsApp({
+              user: u,
+              paymentSettings: currentState.paymentSettings,
+            });
+            if (welcome.whatsappUrl) {
+              const waOkBtn = document.createElement('a');
+              waOkBtn.href = welcome.whatsappUrl;
+              waOkBtn.target = '_blank';
+              waOkBtn.rel = 'noopener noreferrer';
+              waOkBtn.title = `Enviar aviso de conta liberada com link do Habita Studio no WhatsApp de ${u.phone}`;
+              waOkBtn.className =
+                'inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#14533C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F3F2D] normal-case whitespace-nowrap';
+              waOkBtn.innerHTML =
+                '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>Avisar WhatsApp</span>';
+              btns.append(waOkBtn);
+            }
+          }
+
+          const menuItems: HTMLElement[] = [];
+
+          const isUpgradePending =
+            u.requestedPlanTier === 'vitalicio_3500' && u.planTier === 'mensal_1000';
           const planBtn = document.createElement('button');
           planBtn.type = 'button';
-          planBtn.className =
-            u.requestedPlanTier === 'vitalicio_3500' && u.planTier === 'mensal_1000'
-              ? 'min-h-[44px] rounded-lg bg-[#9A5A16] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#7D4912] normal-case whitespace-nowrap'
-              : 'min-h-[44px] rounded-lg border border-[#165B68] bg-white px-3.5 py-2 text-xs font-semibold text-[#165B68] hover:bg-[#EEF6F8] normal-case whitespace-nowrap';
-          planBtn.textContent =
-            u.requestedPlanTier === 'vitalicio_3500' && u.planTier === 'mensal_1000'
-              ? 'Liberar Vitalício'
-              : 'Gerir Plano';
+          planBtn.setAttribute('role', 'menuitem');
+          planBtn.className = isUpgradePending
+            ? 'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#9A5A16] hover:bg-[#FFF8EB] normal-case whitespace-nowrap'
+            : 'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#165B68] hover:bg-[#EEF6F8] normal-case whitespace-nowrap';
+          planBtn.innerHTML =
+            `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg><span>${isUpgradePending ? 'Liberar Vitalício' : 'Gerir Plano'}</span>`;
           planBtn.addEventListener('click', () => {
+            openRowMenuKey = null;
             targetUser = u;
             modalMode = 'change_plan';
             render();
           });
-          btns.append(planBtn);
+          menuItems.push(planBtn);
 
-          if (u.authProvider === 'email') {
-            const pwdBtn = document.createElement('button');
-            pwdBtn.type = 'button';
-            pwdBtn.className =
-              'min-h-[44px] rounded-lg border border-[#165B68] bg-white px-3.5 py-2 text-xs font-semibold text-[#165B68] hover:bg-[#EEF6F8] normal-case whitespace-nowrap';
-            pwdBtn.textContent = 'Alterar Senha';
-            pwdBtn.addEventListener('click', () => {
-              targetUser = u;
-              modalMode = 'reset_password';
-              render();
+          const isSuperAdminRow =
+            u.email.trim().toLowerCase() === 'grupocassaminha@gmail.com';
+          if (!isSuperAdminRow) {
+            const divider = document.createElement('div');
+            divider.className = 'my-1 border-t border-[#EAE5DA]';
+            menuItems.push(divider);
+
+            const revertBtn = document.createElement('button');
+            revertBtn.type = 'button';
+            revertBtn.setAttribute('role', 'menuitem');
+            revertBtn.className =
+              'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#47535E] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
+            revertBtn.innerHTML =
+              '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg><span>Voltar p/ Pendente</span>';
+            revertBtn.addEventListener('click', () => {
+              openRowMenuKey = null;
+              void callbacks.onToggleUserApproval(u, 'pendente');
             });
-            btns.append(pwdBtn);
+            menuItems.push(revertBtn);
           }
 
-          const revertBtn = document.createElement('button');
-          revertBtn.type = 'button';
-          revertBtn.className =
-            'min-h-[44px] rounded-lg border border-[#D4CFC4] bg-white px-3.5 py-2 text-xs font-semibold text-[#47535E] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
-          revertBtn.textContent = 'Voltar p/ Pendente';
-          revertBtn.addEventListener('click', () => {
-            void callbacks.onToggleUserApproval(u, 'pendente');
-          });
-          btns.append(revertBtn);
+          const menuWrap = createRowActionsMenu(`active:${u.id}`, menuItems);
+          if (menuWrap) btns.append(menuWrap);
         }
 
         li.append(info, btns);
