@@ -509,7 +509,7 @@ export function buildApprovedWelcomeWhatsApp(params: {
 
   const rawName = String(user.displayName ?? '').trim();
   const firstName = rawName ? rawName.split(/\s+/)[0] : '';
-  const greeting = firstName ? `Olá, *${firstName}*! 👋` : 'Olá! 👋';
+  const greeting = firstName ? `Olá, *${firstName}*!` : 'Olá!';
 
   const planSummary =
     effectiveTier === 'vitalicio_3500'
@@ -521,7 +521,7 @@ export function buildApprovedWelcomeWhatsApp(params: {
   const emailLine = user.email ? `\nConta: ${user.email}` : '';
 
   const lines: string[] = [
-    '✅ *CONTA LIBERADA — HABITA STUDIO*',
+    '*CONTA LIBERADA — HABITA STUDIO*',
     '',
     greeting,
     'Pagamento confirmado! O seu acesso já está ativo.',

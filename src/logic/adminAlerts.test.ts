@@ -175,6 +175,7 @@ test('buildPendingPaymentRecoveryWhatsApp generates wa.me link with payment URL,
   assert.match(wa.message, /Plano Vitalício/);
   assert.match(wa.message, /https:\/\/habita\.ao\/\?area=pagamentos/);
   assert.match(wa.message, /BAI/);
+  assert.equal(/\p{Extended_Pictographic}/u.test(wa.message), false);
 
   const noPhone = buildPendingPaymentRecoveryWhatsApp({
     user: { ...baseUser, phone: '' },
@@ -198,6 +199,7 @@ test('buildApprovedWelcomeWhatsApp generates organized liberation message with d
   assert.match(life.message, /Plano Vitalício/);
   assert.match(life.message, /https:\/\/habita\.ao\//);
   assert.match(life.message, /cliente@exemplo\.com/);
+  assert.equal(/\p{Extended_Pictographic}/u.test(life.message), false);
 
   const monthly = buildApprovedWelcomeWhatsApp({
     user: {
@@ -210,6 +212,7 @@ test('buildApprovedWelcomeWhatsApp generates organized liberation message with d
   });
   assert.match(monthly.message, /Plano Mensal/);
   assert.match(monthly.message, /24\/01\/2027/);
+  assert.equal(/\p{Extended_Pictographic}/u.test(monthly.message), false);
 });
 
 

@@ -1059,10 +1059,8 @@ export class HabitaUI {
       const validAdminTabs = new Set<AdminTab>([
         'billing',
         'pending',
-        'archived',
         'active',
         'downloads',
-        'pwa',
         'settings',
       ]);
       const portal: PortalArea =
@@ -1071,8 +1069,16 @@ export class HabitaUI {
         parsed.userSubTab && validSubTabs.has(parsed.userSubTab) ? parsed.userSubTab : 'floorplan';
       const studioViewMode: 'vitrine' | 'editor' =
         parsed.studioViewMode === 'editor' ? 'editor' : 'vitrine';
-      const adminTab: AdminTab =
-        parsed.adminTab && validAdminTabs.has(parsed.adminTab) ? parsed.adminTab : 'pending';
+      const rawAdminTab = String(parsed.adminTab ?? '');
+      const normalizedAdminTab =
+        rawAdminTab === 'archived'
+          ? 'pending'
+          : rawAdminTab === 'pwa'
+            ? 'settings'
+            : rawAdminTab;
+      const adminTab: AdminTab = validAdminTabs.has(normalizedAdminTab as AdminTab)
+        ? (normalizedAdminTab as AdminTab)
+        : 'pending';
       return { portal, userSubTab, studioViewMode, adminTab };
     } catch {
       return null;
@@ -1146,7 +1152,7 @@ export class HabitaUI {
       });
       if (this.getAccessGate() === 'admin') {
         this.adminPwaLoaded = false;
-        if (this.activePortal === 'admin' && this.adminView?.getActiveTab() === 'pwa') {
+        if (this.activePortal === 'admin' && this.adminView?.getActiveTab() === 'settings') {
           void this.loadAdminPwaMetrics(true);
         }
       }
@@ -2287,10 +2293,8 @@ export class HabitaUI {
       await this.loadAdminBilling(force);
     } else if (tab === 'downloads') {
       await this.loadAdminDownloads(force);
-    } else if (tab === 'pwa') {
-      await this.loadAdminPwaMetrics(force);
     } else if (tab === 'settings') {
-      await this.loadPaymentSettings(force);
+      await Promise.all([this.loadPaymentSettings(force), this.loadAdminPwaMetrics(force)]);
     } else {
       if (!this.adminBootstrapLoaded || force) {
         await this.loadAdminBootstrap(force);
@@ -3080,23 +3084,61 @@ export class HabitaUI {
     const title = document.createElement('div');
     title.className = 'font-display text-sm font-bold text-[#1D232A]';
     title.textContent = `Aprovações Pendentes (${this.adminPendingUsers.length})`;
+    head.append(title);
+    pop.append(head);
+
+    const notifBar = document.createElement('div');
+    notifBar.className =
+      'flex items-center justify-between gap-2 border-b border-[#EAE5DA] bg-white px-4 py-2.5';
     const permSnap = pwaManager.getSnapshot().notificationPermission;
-    const isOn = permSnap === 'granted' && this.adminAlertSettings.desktopEnabled;
+    const isOn =
+      permSnap === 'granted' &&
+      this.adminAlertSettings.desktopEnabled &&
+      this.adminAlertSettings.enabled;
+
+    const notifStatus = document.createElement('div');
+    notifStatus.className = 'flex items-center gap-1.5 min-w-0';
+    const dot = document.createElement('span');
+    dot.className = isOn
+      ? 'h-2 w-2 rounded-full bg-[#14533C] shrink-0'
+      : permSnap === 'denied'
+        ? 'h-2 w-2 rounded-full bg-[#B93B32] shrink-0'
+        : 'h-2 w-2 rounded-full bg-[#C7923E] shrink-0';
+    const statusTxt = document.createElement('span');
+    statusTxt.className = 'text-[11px] font-semibold text-[#2E3740] truncate';
+    statusTxt.textContent = isOn
+      ? 'Notificações ativas'
+      : permSnap === 'denied'
+        ? 'Bloqueadas no navegador'
+        : permSnap === 'unsupported'
+          ? 'Sem suporte no navegador'
+          : 'Notificações desativadas';
+    notifStatus.append(dot, statusTxt);
+
     const toggleBtn = document.createElement('button');
     toggleBtn.type = 'button';
     toggleBtn.className = isOn
-      ? 'text-[11px] font-semibold text-[#14533C] hover:underline normal-case whitespace-nowrap'
-      : 'rounded-lg bg-[#165B68] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap';
-    toggleBtn.textContent = isOn ? 'Alertas ativos' : 'Ativar alertas';
+      ? 'rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-2.5 py-1 text-[11px] font-semibold text-[#4E5A65] hover:bg-[#EFECE3] hover:text-[#1D232A] normal-case whitespace-nowrap shrink-0'
+      : 'rounded-lg bg-[#165B68] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap shrink-0';
+    toggleBtn.textContent = isOn ? 'Desativar' : 'Ativar notificações';
     toggleBtn.addEventListener('click', () => {
       if (isOn) {
-        this.openAdminPendingUser(null);
+        this.adminAlertSettings = {
+          ...this.adminAlertSettings,
+          enabled: false,
+          desktopEnabled: false,
+        };
+        saveAdminAlertSettings(this.adminAlertSettings);
+        this.showToast('Notificações desativadas.');
+        this.refreshAdminView();
+        this.renderHeader();
+        this.renderAdminBellPopover();
       } else {
         void this.enableAdminDesktopNotifications().then(() => this.renderAdminBellPopover());
       }
     });
-    head.append(title, toggleBtn);
-    pop.append(head);
+    notifBar.append(notifStatus, toggleBtn);
+    pop.append(notifBar);
 
     const list = document.createElement('div');
     list.className = 'max-h-80 overflow-y-auto divide-y divide-[#EAE5DA]';
@@ -3165,10 +3207,13 @@ export class HabitaUI {
     openAll.className = 'text-xs font-semibold text-[#165B68] hover:underline normal-case';
     openAll.textContent = 'Abrir fila de ativações →';
     openAll.addEventListener('click', () => this.openAdminPendingUser(null));
-    const smsHint = document.createElement('span');
-    smsHint.className = 'font-mono-tech text-[10px] text-[#606B76]';
-    smsHint.textContent = this.adminSmsConfigured ? 'SMS 1h/3h/12h ativo' : 'SMS não config.';
-    foot.append(openAll, smsHint);
+    foot.append(openAll);
+    if (this.adminSmsConfigured) {
+      const smsHint = document.createElement('span');
+      smsHint.className = 'font-mono-tech text-[10px] text-[#606B76]';
+      smsHint.textContent = 'SMS 1h/3h/12h ativo';
+      foot.append(smsHint);
+    }
     pop.append(foot);
 
     this.root.append(pop);

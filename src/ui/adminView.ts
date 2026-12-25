@@ -193,10 +193,8 @@ export interface AdminViewCallbacks {
 export type AdminTab =
   | 'billing'
   | 'pending'
-  | 'archived'
   | 'active'
   | 'downloads'
-  | 'pwa'
   | 'settings';
 
 const EMPTY_PWA_METRICS: AdminPwaMetrics = {
@@ -271,11 +269,14 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   let activeTab: AdminTab = 'pending';
   let billingPeriod: 'month' | 'all' = 'month';
   let searchQuery = '';
+  let archivedSearchQuery = '';
   let pwaFilter: 'all' | 'installed' | 'not_installed' = 'all';
   let downloadSearchQuery = '';
   let downloadSelectedUserKey = 'all';
   let downloadFormatFilter: 'all' | DownloadFormat = 'all';
-  let alertPanelExpanded = false;
+  let paymentSettingsExpanded = false;
+  let archivedSectionExpanded = false;
+  let pwaSectionExpanded = false;
   let highlightedUserId: string | null = null;
   let highlightClearTimer: number | null = null;
   let draftMethods: PaymentMethodItem[] = resolvePaymentMethodsList(DEFAULT_PAYMENT_SETTINGS).map(
@@ -287,6 +288,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
   let draftMonthlyLimit = String(DEFAULT_PAYMENT_SETTINGS.monthlyPlanLimit);
   let draftWhatsapp = DEFAULT_PAYMENT_SETTINGS.whatsappSupportNumber;
   let addMethodMenuOpen = false;
+  const expandedMethodIds = new Set<string>();
   let openRowMenuKey: string | null = null;
   let settingsFormError = '';
   let pendingFocusMethodId: string | null = null;
@@ -1140,219 +1142,68 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     container.append(grid);
   };
 
-  const renderAlertControlsCard = (pendingUsers: AdminUserRow[]): HTMLElement => {
-    const alertSettings = currentState.alertSettings ?? DEFAULT_ADMIN_ALERT_SETTINGS;
-    const perm = currentState.notificationPermission;
-    const overdueCount = pendingUsers.filter((u) => computePendingWaitInfo(u).isOverdue).length;
-    const desktopActive = perm === 'granted' && alertSettings.desktopEnabled && alertSettings.enabled;
-
-    const bar = document.createElement('div');
-    bar.className = `rounded-2xl border p-4 space-y-3 ${
-      overdueCount > 0
-        ? 'border-[#E7B76E] bg-[#FFF8EB]'
-        : 'border-[#BFD9DF] bg-[#F2F8FA]'
-    }`;
-
-    const top = document.createElement('div');
-    top.className = 'flex flex-col sm:flex-row sm:items-center justify-between gap-3';
-
-    const left = document.createElement('div');
-    left.className = 'space-y-0.5 min-w-0';
-    const title = document.createElement('div');
-    title.className = 'flex flex-wrap items-center gap-2';
-    const titleText = document.createElement('span');
-    titleText.className = 'font-display text-sm font-bold text-[#1D232A]';
-    titleText.textContent = 'Alertas de Inscrição & Lembretes SMS';
-    const statusText = document.createElement('span');
-    statusText.className = desktopActive
-      ? 'font-mono-tech text-[10px] font-bold uppercase text-[#14533C]'
-      : perm === 'denied'
-        ? 'font-mono-tech text-[10px] font-bold uppercase text-[#B93B32]'
-        : 'font-mono-tech text-[10px] font-bold uppercase text-[#9A5A16]';
-    statusText.textContent = desktopActive
-      ? 'Notificações ativas'
-      : perm === 'denied'
-        ? 'Bloqueadas no navegador'
-        : perm === 'unsupported'
-          ? 'Navegador sem push'
-          : 'Por ativar';
-    title.append(titleText, statusText);
-
-    const desc = document.createElement('p');
-    desc.className = 'text-xs text-[#4E5A65]';
-    desc.textContent =
-      overdueCount > 0
-        ? `${overdueCount} inscrição(ões) em atraso (1h, 3h ou dia seguinte às 12h). Clique em qualquer alerta para abrir o cliente na fila.`
-        : 'Receba alertas na nova inscrição e lembretes apenas em 1h, 3h e no dia seguinte às 12h.';
-    left.append(title, desc);
-
-    const btns = document.createElement('div');
-    btns.className = 'flex flex-wrap items-center gap-2 shrink-0';
-
-    const permBtn = document.createElement('button');
-    permBtn.type = 'button';
-    permBtn.className = desktopActive
-      ? 'min-h-[40px] rounded-lg border border-[#14533C] bg-white px-3 py-1.5 text-xs font-semibold text-[#14533C] hover:bg-[#EDF7F1] normal-case whitespace-nowrap'
-      : 'min-h-[40px] rounded-lg bg-[#165B68] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap';
-    permBtn.textContent = desktopActive ? 'Desativar alertas' : 'Ativar notificações';
-    permBtn.addEventListener('click', async () => {
-      if (desktopActive) {
-        callbacks.onUpdateAlertSettings?.({
-          ...alertSettings,
-          desktopEnabled: false,
-        });
-        return;
-      }
-      if (callbacks.onEnableDesktopNotifications) {
-        await callbacks.onEnableDesktopNotifications();
-      }
-    });
-
-    const testBtn = document.createElement('button');
-    testBtn.type = 'button';
-    testBtn.className =
-      'min-h-[40px] rounded-lg border border-[#D4CFC4] bg-white px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
-    testBtn.textContent = 'Testar alerta';
-    testBtn.addEventListener('click', () => {
-      void callbacks.onTestAdminAlert?.();
-    });
-
-    const cfgBtn = document.createElement('button');
-    cfgBtn.type = 'button';
-    cfgBtn.className =
-      'min-h-[40px] rounded-lg border border-[#D4CFC4] bg-white px-3 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
-    cfgBtn.textContent = alertPanelExpanded ? 'Ocultar SMS ▴' : 'Configurar SMS ▾';
-    cfgBtn.addEventListener('click', () => {
-      alertPanelExpanded = !alertPanelExpanded;
-      render();
-    });
-
-    btns.append(permBtn, testBtn, cfgBtn);
-    top.append(left, btns);
-    bar.append(top);
-
-    if (alertPanelExpanded) {
-      const form = document.createElement('form');
-      form.className = 'border-t border-[#DED9CF] pt-3 grid gap-3 sm:grid-cols-12 items-end';
-
-      const phoneBox = document.createElement('div');
-      phoneBox.className = 'sm:col-span-5 space-y-1';
-      const phoneLbl = document.createElement('label');
-      phoneLbl.htmlFor = 'adm-alert-sms-phone';
-      phoneLbl.className = 'block text-[11px] font-semibold text-[#2E3740]';
-      phoneLbl.textContent = 'Telemóvel SMS do Administrador';
-      const phoneInp = document.createElement('input');
-      phoneInp.id = 'adm-alert-sms-phone';
-      phoneInp.type = 'tel';
-      phoneInp.value = alertSettings.smsPhone;
-      phoneInp.placeholder = '+244 923 000 000';
-      phoneInp.className =
-        'min-h-[42px] w-full rounded-lg border border-[#D4CFC4] bg-white px-3 py-2 text-xs text-[#1D232A] focus:border-[#165B68] focus:outline-none';
-      phoneBox.append(phoneLbl, phoneInp);
-
-      const togglesBox = document.createElement('div');
-      togglesBox.className = 'sm:col-span-5 flex flex-wrap items-center gap-4 pb-2 text-xs text-[#2E3740]';
-
-      const soundLbl = document.createElement('label');
-      soundLbl.className = 'flex items-center gap-2 cursor-pointer';
-      const soundCb = document.createElement('input');
-      soundCb.type = 'checkbox';
-      soundCb.checked = alertSettings.soundEnabled;
-      soundCb.className = 'h-4 w-4 accent-[#165B68]';
-      soundLbl.append(soundCb, document.createTextNode('Som de alerta'));
-
-      const smsLbl = document.createElement('label');
-      smsLbl.className = 'flex items-center gap-2 cursor-pointer';
-      const smsCb = document.createElement('input');
-      smsCb.type = 'checkbox';
-      smsCb.checked = alertSettings.smsEnabled;
-      smsCb.className = 'h-4 w-4 accent-[#165B68]';
-      smsLbl.append(smsCb, document.createTextNode('Lembrete SMS (1h / 3h / dia seg. 12h)'));
-
-      togglesBox.append(soundLbl, smsLbl);
-
-      const saveBox = document.createElement('div');
-      saveBox.className = 'sm:col-span-2';
-      const saveBtn = document.createElement('button');
-      saveBtn.type = 'submit';
-      saveBtn.className =
-        'min-h-[42px] w-full rounded-lg bg-[#165B68] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0F434D] normal-case whitespace-nowrap';
-      saveBtn.textContent = 'Guardar';
-      saveBox.append(saveBtn);
-
-      form.append(phoneBox, togglesBox, saveBox);
-      form.addEventListener('submit', (e) => {
-        e.preventDefault();
-        callbacks.onUpdateAlertSettings?.({
-          ...alertSettings,
-          enabled: true,
-          soundEnabled: soundCb.checked,
-          smsEnabled: smsCb.checked,
-          smsPhone: phoneInp.value.trim(),
-        });
-      });
-      bar.append(form);
-
-      const smsNote = document.createElement('p');
-      smsNote.className = 'text-[11px] leading-relaxed text-[#55606B]';
-      if (currentState.smsConfigured === true) {
-        smsNote.textContent =
-          'Envio automático de SMS ativo via Twilio. Os lembretes saem apenas em 1h, 3h e no dia seguinte às 12h para o número acima.';
-      } else {
-        smsNote.textContent =
-          'Nota transparente: o envio automático por operadora (SMS real em segundo plano) requer credenciais Twilio no servidor (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN e TWILIO_FROM_NUMBER). Enquanto não estiver configurado, as notificações no navegador, som de alerta, contador no topo e o botão "Lembrar SMS" direto em cada cliente funcionam normalmente.';
-      }
-      bar.append(smsNote);
-    }
-
-    return bar;
-  };
 
   const renderUserRows = (
     container: HTMLElement,
     users: AdminUserRow[],
     mode: 'pending' | 'archived' | 'active',
+    options?: { embedded?: boolean },
   ) => {
+    const isEmbedded = options?.embedded === true;
     const card = document.createElement('div');
-    card.className = 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-4';
+    card.className = isEmbedded
+      ? 'space-y-4'
+      : 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-4';
 
+    const currentQuery = mode === 'archived' ? archivedSearchQuery : searchQuery;
     const header = document.createElement('div');
     header.className = 'flex flex-wrap items-center justify-between gap-3';
-    const titleBox = document.createElement('div');
-    const h2 = document.createElement('h2');
-    h2.className = 'font-display text-base font-bold text-[#1D232A]';
-    h2.textContent =
-      mode === 'pending'
-        ? `Fila de Aprovações Pendentes (${users.length})`
-        : mode === 'archived'
-          ? `Arquivados / Recusados (${users.length})`
-          : `Clientes Ativos e Faturados (${users.length})`;
-    const p = document.createElement('p');
-    p.className = 'text-xs text-[#606B76]';
-    p.textContent =
-      mode === 'pending'
-        ? 'Confira o talão no WhatsApp. Aprove quem pagou ou recuse quem ainda não efetuou o pagamento.'
-        : mode === 'archived'
-          ? 'Pedidos recusados por falta de pagamento. Se o cliente pagar depois, confirme o pagamento aqui — ou elimine a transação.'
-          : 'Contas com acesso completo ao Habita Studio. Avise o cliente no WhatsApp ou use o menu de ações (⋮).';
-    titleBox.append(h2, p);
+    if (!isEmbedded) {
+      const titleBox = document.createElement('div');
+      const h2 = document.createElement('h2');
+      h2.className = 'font-display text-base font-bold text-[#1D232A]';
+      h2.textContent =
+        mode === 'pending'
+          ? `Fila de Aprovações Pendentes (${users.length})`
+          : mode === 'archived'
+            ? `Arquivados / Recusados (${users.length})`
+            : `Clientes Ativos e Faturados (${users.length})`;
+      const p = document.createElement('p');
+      p.className = 'text-xs text-[#606B76]';
+      p.textContent =
+        mode === 'pending'
+          ? 'Confira o talão no WhatsApp. Aprove quem pagou ou recuse quem ainda não efetuou o pagamento.'
+          : mode === 'archived'
+            ? 'Pedidos recusados por falta de pagamento. Se o cliente pagar depois, confirme o pagamento aqui — ou elimine a transação.'
+            : 'Contas com acesso completo ao Habita Studio. Avise o cliente no WhatsApp ou use o menu de ações (⋮).';
+      titleBox.append(h2, p);
+      header.append(titleBox);
+    }
 
     const searchInput = document.createElement('input');
+    searchInput.id = mode === 'archived' ? 'adm-archived-search' : 'adm-users-search';
     searchInput.type = 'search';
-    searchInput.value = searchQuery;
-    searchInput.placeholder = 'Buscar nome, telefone ou e-mail...';
+    searchInput.value = currentQuery;
+    searchInput.placeholder =
+      mode === 'archived'
+        ? 'Buscar nos arquivados...'
+        : 'Buscar nome, telefone ou e-mail...';
     searchInput.setAttribute('aria-label', 'Buscar usuário');
     searchInput.className =
       'min-h-[40px] w-full sm:w-64 rounded-lg border border-[#D4CFC4] bg-[#FAF8F3] px-3 py-1.5 text-xs text-[#1D232A] focus:border-[#165B68] focus:bg-white focus:outline-none';
     searchInput.addEventListener('input', () => {
-      searchQuery = searchInput.value;
+      if (mode === 'archived') {
+        archivedSearchQuery = searchInput.value;
+      } else {
+        searchQuery = searchInput.value;
+      }
       render();
     });
 
-    header.append(titleBox, searchInput);
+    header.append(searchInput);
     card.append(header);
 
-    const q = searchQuery.trim().toLowerCase();
+    const q = currentQuery.trim().toLowerCase();
     const filtered = users.filter((u) => {
       if (!q) return true;
       return (
@@ -1799,7 +1650,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     container.append(card);
   };
 
-  const renderSettingsTab = (container: HTMLElement, pendingUsers: AdminUserRow[]) => {
+  const renderSettingsTab = (container: HTMLElement) => {
     const s = currentState.paymentSettings;
     if (!draftMethodsDirty) {
       draftMethods = resolvePaymentMethodsList(s).map((m) => ({ ...m }));
@@ -1813,18 +1664,66 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     layout.className = 'grid gap-6 lg:grid-cols-12 items-start';
 
     const formCard = document.createElement('div');
-    formCard.className =
-      'lg:col-span-7 rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-5';
+    formCard.className = paymentSettingsExpanded
+      ? 'lg:col-span-7 rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-5'
+      : 'lg:col-span-7 rounded-2xl border border-[#DED9CF] bg-white px-5 py-4 transition-colors hover:border-[#C5BEB0]';
 
     const head = document.createElement('div');
+    head.className = paymentSettingsExpanded
+      ? 'flex items-start justify-between gap-3 pb-3 border-b border-[#EAE5DA]'
+      : 'flex items-center justify-between gap-3 cursor-pointer';
+
+    const headLeft = document.createElement('div');
+    headLeft.className = 'min-w-0';
+    const titleRow = document.createElement('div');
+    titleRow.className = 'flex flex-wrap items-center gap-2';
     const h2 = document.createElement('h2');
     h2.className = 'font-display text-lg font-bold text-[#1D232A]';
     h2.textContent = 'Configurações de Pagamento & Suporte';
+    titleRow.append(h2);
+    if (draftMethodsDirty) {
+      const dirtyTag = document.createElement('span');
+      dirtyTag.className =
+        'rounded bg-[#FFF8EB] border border-[#E6D5B8] px-2 py-0.5 text-[10px] font-semibold text-[#9A5A16]';
+      dirtyTag.textContent = 'Por salvar';
+      titleRow.append(dirtyTag);
+    }
+
     const desc = document.createElement('p');
     desc.className = 'mt-1 text-xs text-[#606B76]';
-    desc.textContent =
-      'Adicione quantos números Multicaixa Express, contas IBAN ou Referências precisar. Todos os métodos ativos aparecem para os clientes.';
-    head.append(h2, desc);
+    if (paymentSettingsExpanded) {
+      desc.textContent =
+        'Adicione quantos números Multicaixa Express, contas IBAN ou Referências precisar. Todos os métodos ativos aparecem para os clientes.';
+    } else {
+      const mPricePreview = Number(draftMonthlyPrice) || s.monthlyPlanPriceKz || PLAN_DEFAULTS.monthlyPriceKz;
+      const lPricePreview = Number(draftPlanPrice) || s.planPriceKz;
+      const enabledCount = draftMethods.filter((m) => m.enabled).length;
+      desc.textContent = `Mensal: ${formatKwanza(Math.round(mPricePreview))} · Vitalício: ${formatKwanza(Math.round(lPricePreview))} · ${enabledCount} método${enabledCount === 1 ? '' : 's'} ativo${enabledCount === 1 ? '' : 's'}`;
+    }
+    headLeft.append(titleRow, desc);
+
+    const toggleSettingsBtn = document.createElement('button');
+    toggleSettingsBtn.type = 'button';
+    toggleSettingsBtn.setAttribute('aria-expanded', paymentSettingsExpanded ? 'true' : 'false');
+    toggleSettingsBtn.className = paymentSettingsExpanded
+      ? 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#165B68] bg-[#EEF6F8] px-3.5 py-1.5 text-xs font-semibold text-[#165B68] hover:bg-[#DCECEF] normal-case whitespace-nowrap shrink-0'
+      : 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap shrink-0';
+    toggleSettingsBtn.textContent = paymentSettingsExpanded ? 'Recolher ▴' : 'Editar ▾';
+    toggleSettingsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      paymentSettingsExpanded = !paymentSettingsExpanded;
+      if (!paymentSettingsExpanded) {
+        addMethodMenuOpen = false;
+      }
+      render();
+    });
+    if (!paymentSettingsExpanded) {
+      head.addEventListener('click', () => {
+        paymentSettingsExpanded = true;
+        render();
+      });
+    }
+    head.append(headLeft, toggleSettingsBtn);
 
     const form = document.createElement('form');
     form.className = 'space-y-5';
@@ -2060,6 +1959,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           const sameTypeCount = draftMethods.filter((m) => m.type === choice.type).length;
           const created = createEmptyPaymentMethodItem(choice.type, sameTypeCount);
           draftMethods = [...draftMethods, created];
+          expandedMethodIds.add(created.id);
           draftMethodsDirty = true;
           addMethodMenuOpen = false;
           settingsFormError = '';
@@ -2075,15 +1975,117 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     methodsList.className = 'space-y-3';
 
     draftMethods.forEach((item, idx) => {
+      const isExpanded = expandedMethodIds.has(item.id);
       const card = document.createElement('div');
       card.className = item.enabled
-        ? 'rounded-xl border border-[#DED9CF] bg-[#FDFBF7] p-4 space-y-3'
-        : 'rounded-xl border border-dashed border-[#CFC9BC] bg-[#F5F2EB]/70 p-4 space-y-3 opacity-85';
+        ? isExpanded
+          ? 'rounded-xl border border-[#165B68]/40 bg-[#FDFBF7] p-4 space-y-3 shadow-[0_2px_10px_rgba(22,91,104,0.06)]'
+          : 'rounded-xl border border-[#DED9CF] bg-[#FDFBF7] px-3.5 py-2.5 transition-colors hover:border-[#C5BEB0]'
+        : isExpanded
+          ? 'rounded-xl border border-dashed border-[#B7B0A2] bg-[#F5F2EB]/70 p-4 space-y-3 opacity-90'
+          : 'rounded-xl border border-dashed border-[#CFC9BC] bg-[#F5F2EB]/70 px-3.5 py-2.5 opacity-80 transition-colors hover:opacity-95';
       card.dataset.paymentMethodEditorId = item.id;
 
-      // Top bar of method item
+      const toggleLabel = document.createElement('label');
+      toggleLabel.className =
+        'inline-flex items-center gap-1.5 min-h-[34px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#2E3740] cursor-pointer select-none shrink-0';
+      toggleLabel.addEventListener('click', (e) => e.stopPropagation());
+      const toggleInput = document.createElement('input');
+      toggleInput.type = 'checkbox';
+      toggleInput.checked = item.enabled;
+      toggleInput.className = 'h-3.5 w-3.5 accent-[#165B68]';
+      toggleInput.addEventListener('change', () => {
+        draftMethods[idx] = { ...draftMethods[idx], enabled: toggleInput.checked };
+        draftMethodsDirty = true;
+        settingsFormError = '';
+        render();
+      });
+      const toggleTxt = document.createElement('span');
+      toggleTxt.textContent = item.enabled ? 'Ativo' : 'Inativo';
+      toggleLabel.append(toggleInput, toggleTxt);
+
+      const expandBtn = document.createElement('button');
+      expandBtn.type = 'button';
+      expandBtn.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+      expandBtn.className = isExpanded
+        ? 'inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#165B68] bg-[#EEF6F8] px-2.5 py-1 text-[11px] font-semibold text-[#165B68] hover:bg-[#DCECEF] normal-case whitespace-nowrap shrink-0'
+        : 'inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#2E3740] hover:bg-[#ECE8DF] normal-case whitespace-nowrap shrink-0';
+      expandBtn.textContent = isExpanded ? 'Recolher ▴' : 'Editar ▾';
+      expandBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (isExpanded) expandedMethodIds.delete(item.id);
+        else expandedMethodIds.add(item.id);
+        render();
+      });
+
+      if (!isExpanded) {
+        const summaryRow = document.createElement('div');
+        summaryRow.className = 'flex items-center justify-between gap-2.5 cursor-pointer';
+        summaryRow.addEventListener('click', () => {
+          expandedMethodIds.add(item.id);
+          render();
+        });
+
+        const leftInfo = document.createElement('div');
+        leftInfo.className = 'flex items-center gap-2.5 min-w-0';
+
+        const idxBadge = document.createElement('span');
+        idxBadge.className =
+          'inline-flex h-6 min-w-6 items-center justify-center rounded bg-[#EAE5DA] px-1.5 font-mono-tech text-[10px] font-bold text-[#4E5A65] tabular-nums shrink-0';
+        idxBadge.textContent = `#${idx + 1}`;
+
+        const textCol = document.createElement('div');
+        textCol.className = 'min-w-0';
+
+        const titleLine = document.createElement('div');
+        titleLine.className = 'flex flex-wrap items-center gap-1.5';
+        const titleTxt = document.createElement('span');
+        titleTxt.className = 'text-xs font-semibold text-[#1D232A] truncate';
+        titleTxt.textContent = item.label.trim() || PAYMENT_METHOD_SHORT_LABELS[item.type];
+
+        const typePill = document.createElement('span');
+        typePill.className =
+          'rounded bg-[#EFECE5] px-1.5 py-0.5 font-mono-tech text-[10px] text-[#55606B] whitespace-nowrap';
+        typePill.textContent =
+          item.type === 'multicaixa_express'
+            ? 'Express'
+            : item.type === 'transferencia_iban'
+              ? 'IBAN'
+              : 'Referência';
+        titleLine.append(titleTxt, typePill);
+
+        const subLine = document.createElement('div');
+        subLine.className = 'font-mono-tech text-[11px] text-[#606B76] truncate';
+        if (item.type === 'referencia') {
+          const parts = [
+            item.bankOrEntity ? `Ent. ${item.bankOrEntity}` : '',
+            item.accountValue ? `Ref. ${item.accountValue}` : '',
+            item.holderName || '',
+          ].filter(Boolean);
+          subLine.textContent = parts.length > 0 ? parts.join(' · ') : 'Sem dados preenchidos';
+        } else if (item.type === 'transferencia_iban') {
+          const parts = [item.bankOrEntity || '', item.accountValue || ''].filter(Boolean);
+          subLine.textContent = parts.length > 0 ? parts.join(' · ') : 'Sem IBAN preenchido';
+        } else {
+          subLine.textContent = item.accountValue || 'Sem número preenchido';
+        }
+
+        textCol.append(titleLine, subLine);
+        leftInfo.append(idxBadge, textCol);
+
+        const rightControls = document.createElement('div');
+        rightControls.className = 'flex items-center gap-1.5 shrink-0';
+        rightControls.append(toggleLabel, expandBtn);
+
+        summaryRow.append(leftInfo, rightControls);
+        card.append(summaryRow);
+        methodsList.append(card);
+        return;
+      }
+
+      // Expanded editor header
       const topRow = document.createElement('div');
-      topRow.className = 'flex flex-wrap items-center justify-between gap-2';
+      topRow.className = 'flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#EAE5DA]';
 
       const typeWrap = document.createElement('div');
       typeWrap.className = 'flex items-center gap-2 min-w-0';
@@ -2096,7 +2098,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       typeSelect.id = `cfg-pm-type-${item.id}`;
       typeSelect.ariaLabel = `Tipo do método ${idx + 1}`;
       typeSelect.className =
-        'min-h-[38px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D232A] focus:border-[#165B68] focus:outline-none';
+        'min-h-[36px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D232A] focus:border-[#165B68] focus:outline-none';
       const typeOptions: PaymentMethod[] = [
         'multicaixa_express',
         'transferencia_iban',
@@ -2126,30 +2128,13 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       const controls = document.createElement('div');
       controls.className = 'flex flex-wrap items-center gap-1.5';
 
-      const toggleLabel = document.createElement('label');
-      toggleLabel.className =
-        'inline-flex items-center gap-1.5 min-h-[36px] rounded-lg border border-[#D4CFC4] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#2E3740] cursor-pointer select-none';
-      const toggleInput = document.createElement('input');
-      toggleInput.type = 'checkbox';
-      toggleInput.checked = item.enabled;
-      toggleInput.className = 'h-3.5 w-3.5 accent-[#165B68]';
-      toggleInput.addEventListener('change', () => {
-        draftMethods[idx] = { ...draftMethods[idx], enabled: toggleInput.checked };
-        draftMethodsDirty = true;
-        settingsFormError = '';
-        render();
-      });
-      const toggleTxt = document.createElement('span');
-      toggleTxt.textContent = item.enabled ? 'Ativo' : 'Inativo';
-      toggleLabel.append(toggleInput, toggleTxt);
-
       const moveUpBtn = document.createElement('button');
       moveUpBtn.type = 'button';
       moveUpBtn.disabled = idx === 0;
       moveUpBtn.title = 'Mover para cima';
       moveUpBtn.ariaLabel = 'Mover método para cima';
       moveUpBtn.className =
-        'min-h-[36px] min-w-[34px] rounded-lg border border-[#D4CFC4] bg-white px-2 text-xs font-semibold text-[#2E3740] hover:bg-[#ECE8DF] disabled:opacity-40';
+        'min-h-[34px] min-w-[32px] rounded-lg border border-[#D4CFC4] bg-white px-2 text-xs font-semibold text-[#2E3740] hover:bg-[#ECE8DF] disabled:opacity-40';
       moveUpBtn.textContent = '↑';
       moveUpBtn.addEventListener('click', () => {
         if (idx === 0) return;
@@ -2166,7 +2151,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       moveDownBtn.title = 'Mover para baixo';
       moveDownBtn.ariaLabel = 'Mover método para baixo';
       moveDownBtn.className =
-        'min-h-[36px] min-w-[34px] rounded-lg border border-[#D4CFC4] bg-white px-2 text-xs font-semibold text-[#2E3740] hover:bg-[#ECE8DF] disabled:opacity-40';
+        'min-h-[34px] min-w-[32px] rounded-lg border border-[#D4CFC4] bg-white px-2 text-xs font-semibold text-[#2E3740] hover:bg-[#ECE8DF] disabled:opacity-40';
       moveDownBtn.textContent = '↓';
       moveDownBtn.addEventListener('click', () => {
         if (idx >= draftMethods.length - 1) return;
@@ -2183,17 +2168,18 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       removeBtn.title =
         draftMethods.length <= 1 ? 'Mantenha pelo menos um método' : 'Remover método';
       removeBtn.className =
-        'min-h-[36px] rounded-lg border border-[#E6C9C6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#B93B32] hover:bg-[#FDF2F2] disabled:opacity-40 normal-case';
+        'min-h-[34px] rounded-lg border border-[#E6C9C6] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#B93B32] hover:bg-[#FDF2F2] disabled:opacity-40 normal-case';
       removeBtn.textContent = 'Remover';
       removeBtn.addEventListener('click', () => {
         if (draftMethods.length <= 1) return;
         draftMethods = draftMethods.filter((m) => m.id !== item.id);
+        expandedMethodIds.delete(item.id);
         draftMethodsDirty = true;
         settingsFormError = '';
         render();
       });
 
-      controls.append(toggleLabel, moveUpBtn, moveDownBtn, removeBtn);
+      controls.append(toggleLabel, moveUpBtn, moveDownBtn, removeBtn, expandBtn);
       topRow.append(typeWrap, controls);
       card.append(topRow);
 
@@ -2407,13 +2393,19 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         draftMethodsDirty = false;
         settingsFormError = '';
         addMethodMenuOpen = false;
+        expandedMethodIds.clear();
+        paymentSettingsExpanded = false;
         render();
       });
       actionsRow.append(resetBtn);
     }
 
     form.append(rowPlans, row1, methodsSection, errMsg, actionsRow);
-    formCard.append(head, form);
+    if (paymentSettingsExpanded) {
+      formCard.append(head, form);
+    } else {
+      formCard.append(head);
+    }
 
     updatePreviewCard();
 
@@ -2431,6 +2423,22 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       if (!check.valid) {
         settingsFormError =
           Object.values(check.errors)[0] ?? 'Verifique os campos obrigatórios.';
+        let expandedAny = false;
+        for (const m of draftMethods) {
+          if (
+            m.enabled &&
+            (!m.label.trim() ||
+              !m.accountValue.trim() ||
+              (m.type !== 'multicaixa_express' && (!m.bankOrEntity.trim() || !m.holderName.trim())))
+          ) {
+            expandedMethodIds.add(m.id);
+            expandedAny = true;
+          }
+        }
+        if (expandedAny) {
+          render();
+          return;
+        }
         errMsg.textContent = settingsFormError;
         errMsg.classList.remove('hidden');
         return;
@@ -2446,12 +2454,14 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         draftMethodsDirty = false;
         draftMethods = resolvePaymentMethodsList(check.data).map((m) => ({ ...m }));
         addMethodMenuOpen = false;
+        expandedMethodIds.clear();
+        paymentSettingsExpanded = false;
         render();
       }
     });
 
     layout.append(formCard, previewCard);
-    container.append(layout, renderAlertControlsCard(pendingUsers));
+    container.append(layout);
 
     if (pendingFocusMethodId) {
       const targetId = pendingFocusMethodId;
@@ -2550,7 +2560,6 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
     const tabs: { id: AdminTab; label: string }[] = [
       { id: 'pending', label: `Aprovações Pendentes (${pendingUsers.length})` },
       { id: 'active', label: `Clientes Ativos (${activeUsers.length})` },
-      { id: 'archived', label: `Arquivados (${archivedUsers.length})` },
       {
         id: 'downloads',
         label: currentState.loaded.downloads
@@ -2558,7 +2567,6 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           : 'Histórico de Extrações',
       },
       { id: 'billing', label: 'Faturamento' },
-      { id: 'pwa', label: `App & Instalações (${pwaInstalledTotal})` },
       { id: 'settings', label: 'Configurações' },
     ];
     for (const t of tabs) {
@@ -2597,13 +2605,6 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         if (ev === 'notifications_disabled') return 'Desativou notificações';
         return ev;
       };
-
-      const intro = document.createElement('div');
-      intro.innerHTML = `
-        <h2 class="font-display text-base font-bold text-[#1D232A]">Instalações do Aplicativo (PWA)</h2>
-        <p class="text-xs text-[#606B76]">Acompanhe quem já instalou o Habita Studio no telemóvel ou computador, dispositivo e histórico.</p>
-      `;
-      host.append(intro);
 
       // Summary KPI Cards
       const kpiGrid = document.createElement('div');
@@ -3216,12 +3217,57 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         renderTabLoading(container, 'Carregando aprovações pendentes...');
       } else {
         renderUserRows(container, pendingUsers, 'pending');
-      }
-    } else if (activeTab === 'archived') {
-      if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
-        renderTabLoading(container, 'Carregando arquivados...');
-      } else {
-        renderUserRows(container, archivedUsers, 'archived');
+
+        // Collapsible Arquivados / Recusados section inside Aprovações Pendentes
+        const archivedCard = document.createElement('section');
+        archivedCard.className = archivedSectionExpanded
+          ? 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-4'
+          : 'rounded-2xl border border-[#DED9CF] bg-white px-5 py-4 transition-colors hover:border-[#C5BEB0]';
+
+        const archHead = document.createElement('div');
+        archHead.className = archivedSectionExpanded
+          ? 'flex items-start justify-between gap-3 pb-3 border-b border-[#EAE5DA]'
+          : 'flex items-center justify-between gap-3 cursor-pointer';
+
+        const archTitleBox = document.createElement('div');
+        archTitleBox.className = 'min-w-0';
+        const archH2 = document.createElement('h2');
+        archH2.className = 'font-display text-base font-bold text-[#1D232A]';
+        archH2.textContent = `Arquivados / Recusados (${archivedUsers.length})`;
+        const archSub = document.createElement('p');
+        archSub.className = 'mt-0.5 text-xs text-[#606B76]';
+        archSub.textContent = archivedSectionExpanded
+          ? 'Pedidos recusados por falta de pagamento. Se o cliente pagar depois, confirme o pagamento aqui — ou elimine a transação.'
+          : archivedUsers.length === 0
+            ? 'Nenhuma transação recusada ou arquivada.'
+            : `${archivedUsers.length} pedido${archivedUsers.length === 1 ? '' : 's'} recusado${archivedUsers.length === 1 ? '' : 's'} · clique para gerir ou confirmar pagamento`;
+        archTitleBox.append(archH2, archSub);
+
+        const archToggleBtn = document.createElement('button');
+        archToggleBtn.type = 'button';
+        archToggleBtn.setAttribute('aria-expanded', archivedSectionExpanded ? 'true' : 'false');
+        archToggleBtn.className = archivedSectionExpanded
+          ? 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#165B68] bg-[#EEF6F8] px-3.5 py-1.5 text-xs font-semibold text-[#165B68] hover:bg-[#DCECEF] normal-case whitespace-nowrap shrink-0'
+          : 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap shrink-0';
+        archToggleBtn.textContent = archivedSectionExpanded ? 'Recolher ▴' : 'Ver arquivados ▾';
+        archToggleBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          archivedSectionExpanded = !archivedSectionExpanded;
+          render();
+        });
+        if (!archivedSectionExpanded) {
+          archHead.addEventListener('click', () => {
+            archivedSectionExpanded = true;
+            render();
+          });
+        }
+
+        archHead.append(archTitleBox, archToggleBtn);
+        archivedCard.append(archHead);
+        if (archivedSectionExpanded) {
+          renderUserRows(archivedCard, archivedUsers, 'archived', { embedded: true });
+        }
+        container.append(archivedCard);
       }
     } else if (activeTab === 'active') {
       if (currentState.loading.bootstrap && !currentState.loaded.bootstrap) {
@@ -3235,18 +3281,76 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       } else {
         renderDownloadsTab(container);
       }
-    } else if (activeTab === 'pwa') {
-      if (currentState.loading.pwa && !currentState.loaded.pwa) {
-        renderTabLoading(container, 'Carregando métricas de instalação do app...');
-      } else {
-        renderPwaTab(container);
-      }
     } else {
       if (currentState.loading.settings && !currentState.loaded.settings) {
         renderTabLoading(container, 'Carregando configurações de pagamento...');
       } else {
-        renderSettingsTab(container, pendingUsers);
+        renderSettingsTab(container);
       }
+
+      // Collapsible App & Instalações (PWA) section inside Configurações
+      const pwaCard = document.createElement('section');
+      pwaCard.className = pwaSectionExpanded
+        ? 'rounded-2xl border border-[#DED9CF] bg-white p-5 md:p-6 space-y-5'
+        : 'rounded-2xl border border-[#DED9CF] bg-white px-5 py-4 transition-colors hover:border-[#C5BEB0]';
+
+      const pwaHead = document.createElement('div');
+      pwaHead.className = pwaSectionExpanded
+        ? 'flex items-start justify-between gap-3 pb-3 border-b border-[#EAE5DA]'
+        : 'flex items-center justify-between gap-3 cursor-pointer';
+
+      const pwaTitleBox = document.createElement('div');
+      pwaTitleBox.className = 'min-w-0';
+      const pwaH2 = document.createElement('h2');
+      pwaH2.className = 'font-display text-lg font-bold text-[#1D232A]';
+      pwaH2.textContent = `App & Instalações (${pwaInstalledTotal})`;
+      const pwaSub = document.createElement('p');
+      pwaSub.className = 'mt-1 text-xs text-[#606B76]';
+      if (pwaSectionExpanded) {
+        pwaSub.textContent =
+          'Acompanhe quem já instalou o Habita Studio no telemóvel ou computador, dispositivo e histórico.';
+      } else if (currentState.loaded.pwa) {
+        const m = currentState.pwaMetrics;
+        pwaSub.textContent = `${m.installedCount} instalado${m.installedCount === 1 ? '' : 's'} · ${m.notInstalledCount} não instalado${m.notInstalledCount === 1 ? '' : 's'} · ${m.installRate}% de adesão`;
+      } else {
+        pwaSub.textContent = `${pwaInstalledTotal} utilizador${pwaInstalledTotal === 1 ? '' : 'es'} instalaram o app · clique para ver detalhes`;
+      }
+      pwaTitleBox.append(pwaH2, pwaSub);
+
+      const pwaToggleBtn = document.createElement('button');
+      pwaToggleBtn.type = 'button';
+      pwaToggleBtn.setAttribute('aria-expanded', pwaSectionExpanded ? 'true' : 'false');
+      pwaToggleBtn.className = pwaSectionExpanded
+        ? 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#165B68] bg-[#EEF6F8] px-3.5 py-1.5 text-xs font-semibold text-[#165B68] hover:bg-[#DCECEF] normal-case whitespace-nowrap shrink-0'
+        : 'inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#D4CFC4] bg-[#FAF8F3] px-3.5 py-1.5 text-xs font-semibold text-[#1D232A] hover:bg-[#ECE8DF] normal-case whitespace-nowrap shrink-0';
+      pwaToggleBtn.textContent = pwaSectionExpanded ? 'Recolher ▴' : 'Ver detalhes ▾';
+      pwaToggleBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        pwaSectionExpanded = !pwaSectionExpanded;
+        render();
+      });
+      if (!pwaSectionExpanded) {
+        pwaHead.addEventListener('click', () => {
+          pwaSectionExpanded = true;
+          render();
+        });
+      }
+
+      pwaHead.append(pwaTitleBox, pwaToggleBtn);
+      pwaCard.append(pwaHead);
+
+      if (pwaSectionExpanded) {
+        const pwaBody = document.createElement('div');
+        pwaBody.className = 'space-y-5';
+        if (currentState.loading.pwa && !currentState.loaded.pwa) {
+          renderTabLoading(pwaBody, 'Carregando métricas de instalação do app...');
+        } else {
+          renderPwaTab(pwaBody);
+        }
+        pwaCard.append(pwaBody);
+      }
+
+      container.append(pwaCard);
     }
 
     wrapper.append(container);
