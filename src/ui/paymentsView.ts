@@ -7,6 +7,8 @@ import {
   buildWhatsAppPaymentMessage,
   buildWhatsAppPaymentUrl,
   getActivePaymentMethods,
+  getCleanPaymentMethodLabel,
+  isRedundantMethodLabel,
   type PaymentMethod,
   type PaymentMethodItem,
   type PaymentSettings,
@@ -158,7 +160,8 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
     const titleWrap = document.createElement('div');
     const title = document.createElement('h2');
     title.className = 'font-display text-lg font-bold text-[#1D232A]';
-    title.textContent = selectedItem.label || PAYMENT_METHOD_LABELS[selectedItem.type];
+    const cleanCardTitle = getCleanPaymentMethodLabel(selectedItem.type, selectedItem.label);
+    title.textContent = cleanCardTitle;
     const amt = document.createElement('p');
     amt.className = 'text-xs text-[#606B76] tabular-nums';
     amt.textContent =
@@ -169,16 +172,18 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
           : `Plano Vitalício (plantas ilimitadas · pagamento único): ${formatKwanza(activePriceKz)}`;
     titleWrap.append(title, amt);
 
-    const typeChip = document.createElement('span');
-    typeChip.className =
-      selectedItem.type === 'referencia'
-        ? 'rounded bg-[#FBF6EC] border border-[#E6D5B8] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#9A5A16]'
-        : selectedItem.type === 'transferencia_iban'
-          ? 'rounded bg-[#F4F0E8] border border-[#DED9CF] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#4E5A65]'
-          : 'rounded bg-[#EEF6F8] border border-[#BFD9DF] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#165B68]';
-    typeChip.textContent = PAYMENT_METHOD_SHORT_LABELS[selectedItem.type];
-
-    header.append(titleWrap, typeChip);
+    header.append(titleWrap);
+    if (!isRedundantMethodLabel(selectedItem.type, selectedItem.label)) {
+      const typeChip = document.createElement('span');
+      typeChip.className =
+        selectedItem.type === 'referencia'
+          ? 'rounded bg-[#FBF6EC] border border-[#E6D5B8] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#9A5A16]'
+          : selectedItem.type === 'transferencia_iban'
+            ? 'rounded bg-[#F4F0E8] border border-[#DED9CF] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#4E5A65]'
+            : 'rounded bg-[#EEF6F8] border border-[#BFD9DF] px-2 py-0.5 font-mono-tech text-[10px] font-semibold text-[#165B68]';
+      typeChip.textContent = PAYMENT_METHOD_SHORT_LABELS[selectedItem.type];
+      header.append(typeChip);
+    }
     card.append(header);
 
     const appendCustomNote = (parent: HTMLElement) => {
@@ -914,7 +919,7 @@ export function createPaymentsView(callbacks: PaymentsViewCallbacks): {
 
       const labelEl = document.createElement('div');
       labelEl.className = 'mt-1 text-sm font-bold text-[#1D232A]';
-      labelEl.textContent = item.label || PAYMENT_METHOD_SHORT_LABELS[item.type];
+      labelEl.textContent = getCleanPaymentMethodLabel(item.type, item.label);
 
       const subEl = document.createElement('div');
       subEl.className = 'mt-0.5 text-[11px] text-[#55606B] truncate';

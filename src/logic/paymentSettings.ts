@@ -74,6 +74,43 @@ function sanitizeLine(value: unknown, maxLen: number): string {
     .slice(0, maxLen);
 }
 
+function normalizeMethodCompare(raw: string): string {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Returns true when a method's custom label only repeats the canonical payment
+ * method title (e.g. "Multicaixa Express Principal" or "Referência Principal").
+ */
+export function isRedundantMethodLabel(type: PaymentMethod, label?: string | null): boolean {
+  const norm = normalizeMethodCompare(label ?? '');
+  if (!norm) return true;
+  if (type === 'multicaixa_express') {
+    return /^(multicaixa(\s+express)?|express)(\s+(principal|padrao|default))?$/.test(norm);
+  }
+  if (type === 'transferencia_iban') {
+    return /^(transferencia(\s+bancaria)?(\s+iban)?|iban)(\s+(principal|padrao|default))?$/.test(norm);
+  }
+  return /^(pagamento\s+por\s+)?(referencia|ref)(\s+(principal|padrao|default))?$/.test(norm);
+}
+
+/**
+ * Returns a clean display title for a payment method without redundant suffixes
+ * like "Multicaixa Express Principal" or "Referência Principal".
+ */
+export function getCleanPaymentMethodLabel(type: PaymentMethod, label?: string | null): string {
+  const clean = sanitizeLine(label ?? '', 80);
+  if (!clean || isRedundantMethodLabel(type, clean)) {
+    return PAYMENT_METHOD_SHORT_LABELS[type] ?? PAYMENT_METHOD_LABELS[type];
+  }
+  return clean;
+}
+
 function sanitizeMethodId(raw: unknown, fallback: string): string {
   const cleaned = String(raw ?? '')
     .trim()
@@ -146,7 +183,7 @@ export function createDefaultPaymentMethods(
     {
       id: 'mcx_default',
       type: 'multicaixa_express',
-      label: 'Multicaixa Express Principal',
+      label: 'Multicaixa Express',
       enabled: true,
       accountValue: sanitizeLine(legacy.multicaixaExpressNumber, 40),
       holderName: '',
@@ -156,7 +193,7 @@ export function createDefaultPaymentMethods(
     {
       id: 'ref_default',
       type: 'referencia',
-      label: 'Referência Principal',
+      label: 'Referência',
       enabled: true,
       accountValue: sanitizeLine(legacy.referenceNumber, 40),
       holderName: sanitizeLine(legacy.referenceEntityName, 140),
@@ -304,13 +341,31 @@ export function buildWhatsAppPaymentMessage(params: {
   const methodLabel = PAYMENT_METHOD_LABELS[params.method];
   let methodDetailLine = methodLabel;
   if (item) {
+    const cleanLabel = sanitizeLine(item.label, 80);
+    const cleanAccount = sanitizeLine(item.accountValue, 64);
+    const cleanBankOrEntity = sanitizeLine(item.bankOrEntity, 80);
     if (item.type === 'multicaixa_express') {
-      methodDetailLine = `${methodLabel} — ${sanitizeLine(item.label, 80)} (${sanitizeLine(item.accountValue, 40)})`;
+      const extraLabel = !isRedundantMethodLabel(item.type, cleanLabel) ? ` — ${cleanLabel}` : '';
+      methodDetailLine = cleanAccount
+        ? `${methodLabel}${extraLabel} (${cleanAccount})`
+        : `${methodLabel}${extraLabel}`;
     } else if (item.type === 'transferencia_iban') {
-      const bank = sanitizeLine(item.bankOrEntity, 80) || sanitizeLine(item.label, 80);
-      methodDetailLine = `${methodLabel} — ${bank} (${sanitizeLine(item.accountValue, 64)})`;
+      const bank =
+        cleanBankOrEntity || (!isRedundantMethodLabel(item.type, cleanLabel) ? cleanLabel : '');
+      const extraBank = bank && !isRedundantMethodLabel(item.type, bank) ? ` — ${bank}` : '';
+      methodDetailLine = cleanAccount
+        ? `${methodLabel}${extraBank} (${cleanAccount})`
+        : `${methodLabel}${extraBank}`;
     } else {
-      methodDetailLine = `${methodLabel} — ${sanitizeLine(item.label, 80)} (Ent. ${sanitizeLine(item.bankOrEntity, 32)} · Ref. ${sanitizeLine(item.accountValue, 40)})`;
+      const extraLabel = !isRedundantMethodLabel(item.type, cleanLabel) ? ` — ${cleanLabel}` : '';
+      const refParts = [
+        cleanBankOrEntity ? `Ent. ${cleanBankOrEntity}` : '',
+        cleanAccount ? `Ref. ${cleanAccount}` : '',
+      ].filter(Boolean);
+      methodDetailLine =
+        refParts.length > 0
+          ? `${methodLabel}${extraLabel} (${refParts.join(' · ')})`
+          : `${methodLabel}${extraLabel}`;
     }
   }
 

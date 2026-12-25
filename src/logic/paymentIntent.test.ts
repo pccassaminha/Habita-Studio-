@@ -13,8 +13,15 @@ test('buildPaymentMethodDescriptor distinguishes multiple Express, IBAN, and Ref
     label: 'Express Principal',
     accountValue: '923 456 789',
   });
-  assert.match(express, /Express Principal/);
+  assert.doesNotMatch(express, /Express Principal/);
   assert.match(express, /923 456 789/);
+
+  const expressCustom = buildPaymentMethodDescriptor('multicaixa_express', {
+    label: 'Express Alternativo',
+    accountValue: '944 000 111',
+  });
+  assert.match(expressCustom, /Express Alternativo/);
+  assert.match(expressCustom, /944 000 111/);
 
   const iban = buildPaymentMethodDescriptor('transferencia_iban', {
     label: 'Conta Empresas',
@@ -169,4 +176,13 @@ test('describeCapturedPaymentMethod produces crisp admin labels for all origins'
   assert.equal(confirmed.source, 'confirmed');
   assert.equal(confirmed.badgeText, 'Confirmado');
   assert.equal(confirmed.isEstimated, false);
+
+  const legacyRedundant = describeCapturedPaymentMethod({
+    selectedPaymentMethod: 'multicaixa_express',
+    paymentReference: 'HS-MUL-99|Multicaixa Express Principal (921 167 980)',
+    paymentConfirmedAt: '2026-12-25T09:37:00.000Z',
+  });
+  assert.equal(legacyRedundant.shortSummary, 'Multicaixa Express (921 167 980)');
+  assert.doesNotMatch(legacyRedundant.shortSummary, /Principal/i);
+  assert.doesNotMatch(legacyRedundant.tooltip, /Principal/i);
 });

@@ -5,7 +5,9 @@ import {
   PAYMENT_METHOD_SHORT_LABELS,
   buildWhatsAppDirectChatUrl,
   getActivePaymentMethods,
+  isRedundantMethodLabel,
   normalizeWhatsAppDigits,
+  type PaymentMethodItem,
   type PaymentSettings,
 } from './paymentSettings.ts';
 import { PLAN_DEFAULTS, formatShortPlanDate, type PlanTier } from './plans.ts';
@@ -116,9 +118,9 @@ export function formatElapsedDuration(elapsedMinutes: number): string {
 export function getStageLabel(stage: AdminAlertStage): string {
   switch (stage) {
     case 'overdue_next_day_12h':
-      return 'Dia seguinte 12h';
+      return 'Expirado';
     case 'overdue_3h':
-      return '3h+ em atraso';
+      return 'Expirado';
     case 'overdue_1h':
       return '1h+ em atraso';
     default:
@@ -314,6 +316,24 @@ export function buildPaymentPageUrl(origin?: string): string {
   return `${cleanOrigin}/?area=pagamentos`;
 }
 
+function formatRecoveryPaymentMethodLine(item: PaymentMethodItem): string {
+  const shortType = PAYMENT_METHOD_SHORT_LABELS[item.type] ?? item.type;
+  const parts: string[] = [];
+  if (item.label && !isRedundantMethodLabel(item.type, item.label)) {
+    parts.push(item.label);
+  }
+  if (
+    item.bankOrEntity &&
+    !parts.some((p) => p.toLowerCase() === item.bankOrEntity.toLowerCase())
+  ) {
+    parts.push(item.type === 'referencia' ? `Ent. ${item.bankOrEntity}` : item.bankOrEntity);
+  }
+  if (item.accountValue) {
+    parts.push(item.type === 'referencia' ? `Ref. ${item.accountValue}` : item.accountValue);
+  }
+  return parts.length > 0 ? `• ${shortType}: ${parts.join(' · ')}` : `• ${shortType}`;
+}
+
 /**
  * Builds a ready-to-send lead recovery email (and direct Gmail compose link)
  * for pending users, attaching the payment page link, active payment details,
@@ -357,14 +377,7 @@ export function buildPendingPaymentRecoveryEmail(params: {
     : '';
 
   const activeMethods = getActivePaymentMethods(settings).slice(0, 4);
-  const paymentDetailLines = activeMethods.map((item) => {
-    const shortType = PAYMENT_METHOD_SHORT_LABELS[item.type] ?? item.type;
-    const parts: string[] = [];
-    if (item.label) parts.push(item.label);
-    if (item.bankOrEntity) parts.push(item.bankOrEntity);
-    if (item.accountValue) parts.push(item.accountValue);
-    return `• ${shortType}: ${parts.join(' · ')}`;
-  });
+  const paymentDetailLines = activeMethods.map((item) => formatRecoveryPaymentMethodLine(item));
 
   const waDigits = normalizeWhatsAppDigits(settings.whatsappSupportNumber ?? '');
   const supportLine = waDigits
@@ -466,14 +479,7 @@ export function buildPendingPaymentRecoveryWhatsApp(params: {
       : `*Plano Mensal* (${formatKwanza(monthlyPrice)} · 30 dias)`;
 
   const activeMethods = getActivePaymentMethods(settings).slice(0, 3);
-  const paymentLines = activeMethods.map((item) => {
-    const shortType = PAYMENT_METHOD_SHORT_LABELS[item.type] ?? item.type;
-    const parts: string[] = [];
-    if (item.label) parts.push(item.label);
-    if (item.bankOrEntity) parts.push(item.bankOrEntity);
-    if (item.accountValue) parts.push(item.accountValue);
-    return `• ${shortType}: ${parts.join(' · ')}`;
-  });
+  const paymentLines = activeMethods.map((item) => formatRecoveryPaymentMethodLine(item));
 
   const lines: string[] = [
     greeting,

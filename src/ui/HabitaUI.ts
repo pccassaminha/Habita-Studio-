@@ -3213,6 +3213,7 @@ export class HabitaUI {
               : 'bg-[#EEF6F8] border-[#BFD9DF] text-[#165B68]'
         }`;
         badge.textContent = wait.isOverdue ? getStageLabel(wait.stage) : wait.label;
+        badge.title = `Pendente ${wait.label}`;
 
         row.append(info, badge);
         row.addEventListener('click', () => this.openAdminPendingUser(u.id));

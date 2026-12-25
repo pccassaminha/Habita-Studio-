@@ -7,6 +7,8 @@ import {
   PAYMENT_METHOD_SHORT_LABELS,
   buildWhatsAppDirectChatUrl,
   createEmptyPaymentMethodItem,
+  getCleanPaymentMethodLabel,
+  isRedundantMethodLabel,
   isValidPaymentMethod,
   resolvePaymentMethodsList,
   sanitizePaymentSettingsInput,
@@ -1181,7 +1183,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         mode === 'pending'
           ? `Fila de Aprovações Pendentes (${users.length})`
           : mode === 'awaiting_payment'
-            ? `Aguardando Pagamento (${users.length})`
+            ? `Expirados (${users.length})`
             : mode === 'archived'
               ? `Arquivados / Recusados (${users.length})`
               : `Clientes Ativos e Faturados (${users.length})`;
@@ -1189,7 +1191,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       p.className = 'text-xs text-[#606B76]';
       p.textContent =
         mode === 'pending'
-          ? 'Pedidos recentes (menos de 3h). Após 3 horas sem aprovação, passam automaticamente para Aguardando Pagamento.'
+          ? 'Pedidos recentes (menos de 3h). Após 3 horas sem aprovação, passam automaticamente para Expirados.'
           : mode === 'awaiting_payment'
             ? 'Pedidos que passaram de 3 horas sem aprovação. Envie recuperação pelo WhatsApp ou Gmail, aprove ao confirmar o talão ou recuse para arquivar.'
             : mode === 'archived'
@@ -1212,7 +1214,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
       mode === 'archived'
         ? 'Buscar nos arquivados...'
         : mode === 'awaiting_payment'
-          ? 'Buscar em aguardando pagamento...'
+          ? 'Buscar nos expirados...'
           : 'Buscar nome, telefone ou e-mail...';
     searchInput.setAttribute('aria-label', 'Buscar usuário');
     searchInput.className =
@@ -1251,7 +1253,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         mode === 'pending'
           ? 'Nenhum pedido pendente recente (menos de 3h).'
           : mode === 'awaiting_payment'
-            ? 'Nenhum pedido aguardando pagamento (+3h) neste momento.'
+            ? 'Nenhum pedido expirado (+3h) neste momento.'
             : mode === 'archived'
               ? 'Nenhuma transação recusada ou arquivada.'
               : 'Nenhum cliente ativo encontrado com este filtro.';
@@ -1294,16 +1296,24 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
 
         if (isPendingLike && waitInfo) {
           const waitTag = document.createElement('span');
-          const waitCls =
-            waitInfo.stage === 'overdue_next_day_12h' || waitInfo.stage === 'overdue_3h'
-              ? 'bg-[#FDF2F2] border-[#E6B8B5] text-[#B93B32]'
-              : waitInfo.stage === 'overdue_1h'
-                ? 'bg-[#FFF5E8] border-[#E7CFAF] text-[#9A5A16]'
-                : 'bg-[#EEF6F8] border-[#BFD9DF] text-[#165B68]';
+          const isExpiredWait =
+            mode === 'awaiting_payment' ||
+            waitInfo.stage === 'overdue_3h' ||
+            waitInfo.stage === 'overdue_next_day_12h';
+          const waitCls = isExpiredWait
+            ? 'bg-[#FDF2F2] border-[#E6B8B5] text-[#B93B32]'
+            : waitInfo.stage === 'overdue_1h'
+              ? 'bg-[#FFF5E8] border-[#E7CFAF] text-[#9A5A16]'
+              : 'bg-[#EEF6F8] border-[#BFD9DF] text-[#165B68]';
           waitTag.className = `rounded-md border px-2 py-0.5 font-mono-tech text-[10px] font-semibold whitespace-nowrap ${waitCls}`;
-          waitTag.textContent = waitInfo.isOverdue
-            ? `${getStageLabel(waitInfo.stage)} (${waitInfo.label})`
-            : `Inscrito ${waitInfo.label}`;
+          if (isExpiredWait) {
+            waitTag.textContent = 'Expirado';
+            waitTag.title = `Pendente ${waitInfo.label}`;
+          } else {
+            waitTag.textContent = waitInfo.isOverdue
+              ? `${getStageLabel(waitInfo.stage)} (${waitInfo.label})`
+              : `Inscrito ${waitInfo.label}`;
+          }
           topRow.append(waitTag);
         }
 
@@ -1795,12 +1805,14 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           ? `<div class="rounded-xl border border-dashed border-[#D4CFC4] bg-white p-3.5 text-[#64707C]">Nenhum método ativo. Ative ou adicione pelo menos um método.</div>`
           : activeItems
               .map((m) => {
+                const cleanTitle = getCleanPaymentMethodLabel(m.type, m.label);
+                const showTypeBadge = !isRedundantMethodLabel(m.type, m.label);
                 if (m.type === 'multicaixa_express') {
                   return `
                     <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1">
                       <div class="flex items-center justify-between gap-2">
-                        <span class="font-semibold text-[#1D232A]">${escapeHtml(m.label || 'Multicaixa Express')}</span>
-                        <span class="rounded bg-[#EEF6F8] px-1.5 py-0.5 font-mono-tech text-[10px] font-semibold text-[#165B68]">Express</span>
+                        <span class="font-semibold text-[#1D232A]">${escapeHtml(cleanTitle)}</span>
+                        ${showTypeBadge ? '<span class="rounded bg-[#EEF6F8] px-1.5 py-0.5 font-mono-tech text-[10px] font-semibold text-[#165B68]">Express</span>' : ''}
                       </div>
                       <div class="font-mono-tech text-sm font-bold text-[#165B68] tabular-nums">${escapeHtml(m.accountValue || '—')}</div>
                       ${m.holderName ? `<div class="text-[11px] text-[#55606B]">${escapeHtml(m.holderName)}</div>` : ''}
@@ -1811,8 +1823,8 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
                   return `
                     <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1">
                       <div class="flex items-center justify-between gap-2">
-                        <span class="font-semibold text-[#1D232A]">${escapeHtml(m.label || 'Transferência (IBAN)')}</span>
-                        <span class="rounded bg-[#F4F0E8] px-1.5 py-0.5 font-mono-tech text-[10px] font-semibold text-[#4E5A65]">IBAN</span>
+                        <span class="font-semibold text-[#1D232A]">${escapeHtml(cleanTitle)}</span>
+                        ${showTypeBadge ? '<span class="rounded bg-[#F4F0E8] px-1.5 py-0.5 font-mono-tech text-[10px] font-semibold text-[#4E5A65]">IBAN</span>' : ''}
                       </div>
                       <div class="font-mono-tech text-xs text-[#165B68] break-all">${escapeHtml(m.accountValue || '—')}</div>
                       <div class="text-xs font-medium text-[#1D232A]">${escapeHtml(m.holderName || '—')}</div>
@@ -1823,8 +1835,8 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
                 return `
                   <div class="rounded-xl border border-[#EAE5DA] bg-white p-3.5 space-y-1">
                     <div class="flex items-center justify-between gap-2">
-                      <span class="font-semibold text-[#1D232A]">${escapeHtml(m.label || 'Referência')}</span>
-                      <span class="rounded bg-[#FBF6EC] px-1.5 py-0.5 font-mono-tech text-[10px] font-semibold text-[#9A5A16]">Ref.</span>
+                      <span class="font-semibold text-[#1D232A]">${escapeHtml(cleanTitle)}</span>
+                      ${showTypeBadge ? '<span class="rounded bg-[#FBF6EC] px-1.5 py-0.5 font-mono-tech text-[10px] font-semibold text-[#9A5A16]">Ref.</span>' : ''}
                     </div>
                     <div class="font-mono-tech text-xs text-[#1D232A] tabular-nums">Entidade: ${escapeHtml(m.bankOrEntity || '—')} · Ref: ${escapeHtml(m.accountValue || '—')}</div>
                     <div class="text-[11px] text-[#9A5A16] font-semibold">${escapeHtml(m.holderName || '—')}</div>
@@ -2092,18 +2104,21 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
         titleLine.className = 'flex flex-wrap items-center gap-1.5';
         const titleTxt = document.createElement('span');
         titleTxt.className = 'text-xs font-semibold text-[#1D232A] truncate';
-        titleTxt.textContent = item.label.trim() || PAYMENT_METHOD_SHORT_LABELS[item.type];
+        titleTxt.textContent = getCleanPaymentMethodLabel(item.type, item.label);
+        titleLine.append(titleTxt);
 
-        const typePill = document.createElement('span');
-        typePill.className =
-          'rounded bg-[#EFECE5] px-1.5 py-0.5 font-mono-tech text-[10px] text-[#55606B] whitespace-nowrap';
-        typePill.textContent =
-          item.type === 'multicaixa_express'
-            ? 'Express'
-            : item.type === 'transferencia_iban'
-              ? 'IBAN'
-              : 'Referência';
-        titleLine.append(titleTxt, typePill);
+        if (!isRedundantMethodLabel(item.type, item.label)) {
+          const typePill = document.createElement('span');
+          typePill.className =
+            'rounded bg-[#EFECE5] px-1.5 py-0.5 font-mono-tech text-[10px] text-[#55606B] whitespace-nowrap';
+          typePill.textContent =
+            item.type === 'multicaixa_express'
+              ? 'Express'
+              : item.type === 'transferencia_iban'
+                ? 'IBAN'
+                : 'Referência';
+          titleLine.append(typePill);
+        }
 
         const subLine = document.createElement('div');
         subLine.className = 'font-mono-tech text-[11px] text-[#606B76] truncate';
@@ -3292,7 +3307,7 @@ export function createAdminView(callbacks: AdminViewCallbacks): {
           pendingSubView === 'awaiting_payment'
             ? 'min-h-[40px] rounded-xl bg-[#165B68] px-4 py-2 text-xs font-semibold text-white normal-case whitespace-nowrap'
             : 'min-h-[40px] rounded-xl border border-[#D4CFC4] bg-white px-4 py-2 text-xs font-semibold text-[#4E5A65] hover:bg-[#EFECE3] normal-case whitespace-nowrap';
-        awaitingViewBtn.textContent = `Aguardando Pagamento (${awaitingPaymentUsers.length})`;
+        awaitingViewBtn.textContent = `Expirados (${awaitingPaymentUsers.length})`;
         awaitingViewBtn.addEventListener('click', () => {
           if (pendingSubView === 'awaiting_payment') return;
           pendingSubView = 'awaiting_payment';

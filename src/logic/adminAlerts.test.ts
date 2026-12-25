@@ -10,6 +10,7 @@ import {
   computePendingWaitInfo,
   evaluateDueAdminAlerts,
   formatSmsE164,
+  getStageLabel,
   isAwaitingPaymentPending,
   partitionPendingUsers,
   type AdminAlertCandidate,
@@ -285,6 +286,51 @@ test('partitionPendingUsers moves pending requests >= 3 hours into awaitingPayme
   );
 });
 
+test('getStageLabel returns Expirado once a pending request passes 3 hours', () => {
+  assert.equal(getStageLabel('new'), 'Nova inscrição');
+  assert.equal(getStageLabel('overdue_1h'), '1h+ em atraso');
+  assert.equal(getStageLabel('overdue_3h'), 'Expirado');
+  assert.equal(getStageLabel('overdue_next_day_12h'), 'Expirado');
+});
 
+test('recovery WhatsApp and Email messages omit redundant Multicaixa Express Principal labels', () => {
+  const settingsWithRedundantLabel = {
+    paymentMethods: [
+      {
+        id: 'mcx_1',
+        type: 'multicaixa_express' as const,
+        label: 'Multicaixa Express Principal',
+        enabled: true,
+        accountValue: '921 167 980',
+        holderName: 'Habita Studio Angola',
+        bankOrEntity: '',
+        instructions: '',
+      },
+    ],
+  };
+  const userWithLegacyRedundant: AdminAlertCandidate = {
+    ...baseUser,
+    selectedPaymentMethod: 'multicaixa_express',
+    paymentReference: 'HS-MUL-1|Multicaixa Express Principal (921 167 980)',
+    paymentConfirmedAt: '2026-12-25T09:37:00.000Z',
+  };
 
+  const wa = buildPendingPaymentRecoveryWhatsApp({
+    user: userWithLegacyRedundant,
+    paymentSettings: settingsWithRedundantLabel,
+    origin: 'https://habita.ao',
+  });
+  assert.match(wa.message, /Método: Multicaixa Express \(921 167 980\)/);
+  assert.match(wa.message, /• Multicaixa Express: 921 167 980/);
+  assert.doesNotMatch(wa.message, /Multicaixa Express Principal/);
+  assert.equal(/\p{Extended_Pictographic}/u.test(wa.message), false);
 
+  const email = buildPendingPaymentRecoveryEmail({
+    user: userWithLegacyRedundant,
+    paymentSettings: settingsWithRedundantLabel,
+    origin: 'https://habita.ao',
+  });
+  assert.match(email.body, /Método: Multicaixa Express \(921 167 980\)/);
+  assert.match(email.body, /• Multicaixa Express: 921 167 980/);
+  assert.doesNotMatch(email.body, /Multicaixa Express Principal/);
+});

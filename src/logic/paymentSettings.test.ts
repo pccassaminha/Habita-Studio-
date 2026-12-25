@@ -7,6 +7,8 @@ import {
   buildWhatsAppPaymentMessage,
   buildWhatsAppPaymentUrl,
   getActivePaymentMethods,
+  getCleanPaymentMethodLabel,
+  isRedundantMethodLabel,
   isValidPaymentMethod,
   normalizeWhatsAppDigits,
   resolvePaymentMethodsList,
@@ -212,4 +214,38 @@ test('validates multi-method constraints (requires >= 1 enabled, enforces cap, l
   });
   assert.equal(overCap.valid, false);
   assert.ok(overCap.errors.paymentMethods);
+});
+
+test('omits redundant method labels like Multicaixa Express Principal in titles and WhatsApp messages', () => {
+  assert.equal(isRedundantMethodLabel('multicaixa_express', 'Multicaixa Express Principal'), true);
+  assert.equal(isRedundantMethodLabel('multicaixa_express', 'Express Alternativo'), false);
+  assert.equal(
+    getCleanPaymentMethodLabel('multicaixa_express', 'Multicaixa Express Principal'),
+    'Multicaixa Express',
+  );
+  assert.equal(
+    getCleanPaymentMethodLabel('multicaixa_express', 'Express Alternativo'),
+    'Express Alternativo',
+  );
+
+  const msg = buildWhatsAppPaymentMessage({
+    displayName: 'José Peterson',
+    phone: '+244923486031',
+    email: 'jose@exemplo.ao',
+    method: 'multicaixa_express',
+    planPriceKz: 3500,
+    selectedMethodItem: {
+      id: 'mcx_1',
+      type: 'multicaixa_express',
+      label: 'Multicaixa Express Principal',
+      enabled: true,
+      accountValue: '921 167 980',
+      holderName: 'Habita Studio Angola',
+      bankOrEntity: '',
+      instructions: '',
+    },
+  });
+  assert.match(msg, /Método: Multicaixa Express \(921 167 980\)/);
+  assert.doesNotMatch(msg, /Multicaixa Express Principal/);
+  assert.equal(/\p{Extended_Pictographic}/u.test(msg), false);
 });

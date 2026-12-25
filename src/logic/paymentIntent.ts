@@ -1,6 +1,7 @@
 import {
   PAYMENT_METHOD_LABELS,
   PAYMENT_METHOD_SHORT_LABELS,
+  isRedundantMethodLabel,
   isValidPaymentMethod,
   type PaymentMethod,
   type PaymentMethodItem,
@@ -63,30 +64,93 @@ export function buildPaymentMethodDescriptor(
   const accountValue = sanitizePipeFree(item.accountValue ?? '', 36);
 
   if (method === 'multicaixa_express') {
+    const distinctLabel = !isRedundantMethodLabel(method, label) ? label : '';
     if (accountValue) {
-      return label && !label.toLowerCase().includes(accountValue.toLowerCase())
-        ? `${label} (${accountValue})`
-        : `Express ${accountValue}`;
+      return distinctLabel && !distinctLabel.toLowerCase().includes(accountValue.toLowerCase())
+        ? `${distinctLabel} (${accountValue})`
+        : accountValue;
     }
-    return label || 'Multicaixa Express';
+    return distinctLabel;
   }
 
   if (method === 'transferencia_iban') {
     const tail = accountValue.replace(/\s+/g, '').slice(-4);
-    const base = label || (bankOrEntity ? `IBAN ${bankOrEntity}` : 'IBAN');
-    if (bankOrEntity && !base.toLowerCase().includes(bankOrEntity.toLowerCase())) {
-      return tail ? `${base} · ${bankOrEntity} (…${tail})` : `${base} · ${bankOrEntity}`;
+    const distinctLabel = !isRedundantMethodLabel(method, label) ? label : '';
+    const distinctBank = !isRedundantMethodLabel(method, bankOrEntity) ? bankOrEntity : '';
+    const base = distinctLabel || distinctBank;
+    if (base) {
+      if (distinctBank && !base.toLowerCase().includes(distinctBank.toLowerCase())) {
+        return tail ? `${base} · ${distinctBank} (…${tail})` : `${base} · ${distinctBank}`;
+      }
+      return tail && !base.includes(tail) ? `${base} (…${tail})` : base;
     }
-    return tail && !base.includes(tail) ? `${base} (…${tail})` : base;
+    return tail ? `(…${tail})` : '';
   }
 
   // referencia
+  const distinctRefLabel = !isRedundantMethodLabel(method, label) ? label : '';
   if (bankOrEntity) {
-    return label && !label.includes(bankOrEntity)
-      ? `${label} (Ent. ${bankOrEntity})`
-      : `Ref. Ent. ${bankOrEntity}`;
+    return distinctRefLabel && !distinctRefLabel.includes(bankOrEntity)
+      ? `${distinctRefLabel} (Ent. ${bankOrEntity})`
+      : `Ent. ${bankOrEntity}`;
   }
-  return label || 'Referência';
+  return distinctRefLabel;
+}
+
+function cleanMethodDetailForDisplay(method: PaymentMethod, rawDetail: string): string {
+  const detail = sanitizePipeFree(rawDetail, 72);
+  if (!detail) return '';
+  if (isRedundantMethodLabel(method, detail)) return '';
+
+  let cleaned = detail;
+  if (method === 'multicaixa_express') {
+    const m = cleaned.match(
+      /^(?:multicaixa(?:\s+express)?|express)(?:\s+(?:principal|padr[aã]o|default))?(?:\s*[-·:]\s*|\s+)(.+)$/i,
+    );
+    if (m && m[1]) {
+      const rest = m[1].trim();
+      // Strip the redundant prefix when what remains is a phone/number or parenthesized detail
+      if (/^[(\d+]/.test(rest)) {
+        cleaned = rest;
+      }
+    }
+  } else if (method === 'referencia') {
+    const m = cleaned.match(
+      /^(?:pagamento\s+por\s+)?(?:refer[eê]ncia|ref\.?)(?:\s+(?:principal|padr[aã]o|default))?(?:\s*[-·:]\s*|\s+)(.+)$/i,
+    );
+    if (m && m[1]) {
+      const rest = m[1].trim();
+      if (/^(?:\(|ent\.?\b|\d)/i.test(rest)) {
+        cleaned = rest;
+      }
+    }
+  } else if (method === 'transferencia_iban') {
+    const m = cleaned.match(
+      /^(?:transfer[eê]ncia(?:\s+banc[aá]ria)?(?:\s*\(iban\))?|iban)(?:\s+(?:principal|padr[aã]o|default))?(?:\s*[-·:]\s*|\s+)(.+)$/i,
+    );
+    if (m && m[1]) {
+      cleaned = m[1].trim();
+    }
+  }
+
+  if (!cleaned || isRedundantMethodLabel(method, cleaned)) return '';
+  return cleaned;
+}
+
+function formatShortMethodSummary(method: PaymentMethod, baseLabel: string, shortBase: string, rawDetail: string): string {
+  const detail = cleanMethodDetailForDisplay(method, rawDetail);
+  if (!detail) return baseLabel;
+  if (detail.startsWith('(') && detail.endsWith(')')) {
+    return `${shortBase} ${detail}`;
+  }
+  // Bare phone number or "Ent. ..." fits neatly in parentheses without an extra separator
+  if (
+    (method === 'multicaixa_express' && /^[\d+\s()-]+$/.test(detail)) ||
+    (method === 'referencia' && /^ent\.?\s/i.test(detail))
+  ) {
+    return `${shortBase} (${detail})`;
+  }
+  return `${shortBase} · ${detail}`;
 }
 
 /**
@@ -228,7 +292,7 @@ export function describeCapturedPaymentMethod(input: {
 
   const baseLabel = PAYMENT_METHOD_LABELS[method];
   const shortBase = PAYMENT_METHOD_SHORT_LABELS[method];
-  const detail = parsed.detailLabel;
+  const detail = cleanMethodDetailForDisplay(method, parsed.detailLabel);
 
   let source: PaymentMethodSignalSource = parsed.source;
   if (source === 'unknown') {
@@ -242,7 +306,7 @@ export function describeCapturedPaymentMethod(input: {
         ? 'Copiou dados'
         : 'Selecionou';
 
-  const shortDetail = detail ? `${shortBase} · ${detail}` : baseLabel;
+  const shortDetail = formatShortMethodSummary(method, baseLabel, shortBase, detail);
   const shortSummary =
     source === 'confirmed'
       ? shortDetail
@@ -250,12 +314,17 @@ export function describeCapturedPaymentMethod(input: {
         ? `Copiou ${shortDetail}`
         : `Selecionou ${shortDetail}`;
 
+  const tooltipDetail = detail
+    ? detail.startsWith('(') && detail.endsWith(')')
+      ? ` ${detail}`
+      : ` (${detail})`
+    : '';
   const tooltip =
     source === 'confirmed'
-      ? `O cliente confirmou o pagamento por ${baseLabel}${detail ? ` (${detail})` : ''}.`
+      ? `O cliente confirmou o pagamento por ${baseLabel}${tooltipDetail}.`
       : source === 'copied'
-        ? `Assinatura detectada: o cliente tocou para copiar os dados de ${baseLabel}${detail ? ` (${detail})` : ''}.`
-        : `Assinatura detectada: o cliente abriu/selecionou a opção ${baseLabel}${detail ? ` (${detail})` : ''}.`;
+        ? `Assinatura detectada: o cliente tocou para copiar os dados de ${baseLabel}${tooltipDetail}.`
+        : `Assinatura detectada: o cliente abriu/selecionou a opção ${baseLabel}${tooltipDetail}.`;
 
   return {
     hasMethod: true,
