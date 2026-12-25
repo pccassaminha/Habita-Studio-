@@ -30,7 +30,7 @@ export const db = (() => {
     return initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
         ignoreUndefinedProperties: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
@@ -183,18 +183,26 @@ async function testConnection() {
     console.error('Please check your Firebase configuration.');
     return;
   }
+  const isTransientOffline = (error: unknown) => {
+    if (!(error instanceof Error)) return false;
+    const msg = error.message.toLowerCase();
+    return (
+      msg.includes('the client is offline') ||
+      msg.includes('could not reach cloud firestore backend') ||
+      msg.includes('unavailable')
+    );
+  };
   const attempt = () => getDocFromServer(doc(db, 'test', 'connection'));
   try {
     await attempt();
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      // Retry once after brief backoff so transient mobile/proxy WebChannel switches do not false-alarm
-      await new Promise((r) => window.setTimeout(r, 1500));
+    if (isTransientOffline(error)) {
+      await new Promise((r) => window.setTimeout(r, 2000));
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       try {
         await attempt();
       } catch (retryError) {
-        if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
+        if (isTransientOffline(retryError)) {
           console.warn('Firestore backend slow/offline; operando com cache local até restabelecer ligação.');
         }
       }
@@ -204,6 +212,9 @@ async function testConnection() {
 
 if (typeof window !== 'undefined') {
   void testConnection();
+  window.addEventListener('online', () => {
+    void testConnection();
+  });
 }
 
 // ─── Stable numeric ID bridge for existing UI types ───────────────────────────
